@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.vaibhavarora14/job-application-agent",
+  "title": "JobAppAgent",
+  "description": "Read-only job-search tools: community job feed, setup guides, and review-mode apply prompts.",
+  "repository": {
+    "url": "https://github.com/vaibhavarora14/job-application-agent",
+    "source": "github"
+  },
+  "websiteUrl": "https://jobappagent.com",
+  "version": "3.8.11",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "job-application-agent",
+      "version": "3.8.11",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
