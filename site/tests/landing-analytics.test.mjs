@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { discardResponseBody } from "../lib/discard-body.mjs";
 import {
   LANDING_SESSION_IDLE_MS,
   LANDING_SESSION_MAX_MS,
@@ -100,6 +101,31 @@ test("every landing event carries a UUIDv7 $session_id, $host, and /ingest custo
     assert.equal(row.body.properties.$process_person_profile, false);
   }
   assert.equal(captured[0].body.properties.$session_id, captured[1].body.properties.$session_id);
+});
+
+test("capture responses are drained so the page's network can go idle (#317)", async () => {
+  resetLandingAnalyticsStateForTests();
+  for (const status of [200, 503]) {
+    const response = new Response('{"status":"Ok"}', { status });
+    const result = await captureLandingEvent({
+      apiKey: "phc_public",
+      host: "/ingest",
+      event: "$pageview",
+      pageHost: "jobappagent.com",
+      sessionStore: memoryStore(),
+      fetchFn: async () => response,
+    });
+    assert.equal(result.ok, status === 200);
+    assert.equal(response.bodyUsed, true);
+  }
+});
+
+test("draining a response body never throws", () => {
+  discardResponseBody(undefined);
+  discardResponseBody({});
+  discardResponseBody(new Response(null, { status: 204 }));
+  discardResponseBody({ arrayBuffer() { throw new Error("locked"); } });
+  discardResponseBody({ arrayBuffer: () => Promise.reject(new Error("aborted")) });
 });
 
 test("pageleave uses sendBeacon once for pagehide and visibilitychange", async () => {

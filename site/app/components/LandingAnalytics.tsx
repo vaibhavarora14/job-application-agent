@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { onCLS, onINP, onLCP } from "web-vitals";
+import { discardResponseBody } from "../../lib/discard-body.mjs";
 import {
   FOUNDING_EVENTS,
   bindLandingPageleave,
@@ -45,7 +46,10 @@ export function LandingAnalyticsProvider({ children }: { children: ReactNode }) 
           if (jobsFlag || window.location.pathname.startsWith("/jobs")) return;
         }
         const response = await fetch("/api/analytics-config", { credentials: "omit" });
-        if (!active || response.status === 204 || !response.ok) return;
+        if (!active || response.status === 204 || !response.ok) {
+          discardResponseBody(response);
+          return;
+        }
         const body = await response.json() as { apiKey?: string; host?: string };
         const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
         if (!apiKey || !active) return;
