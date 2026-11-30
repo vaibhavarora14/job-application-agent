@@ -96,7 +96,7 @@ Gemini skill directories when present.
 
 ### Use as an MCP server
 
-`job-application-agent mcp` is a local [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, in 3.8.12 and later. It needs Node.js 20 or newer and does not require the skill to be installed first.
+`job-application-agent mcp` is a local [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, in 3.8.13 and later. It needs Node.js 20 or newer and does not require the skill to be installed first.
 
 Claude Desktop (`claude_desktop_config.json`), Cursor (`~/.cursor/mcp.json`), and Windsurf (`~/.codeium/windsurf/mcp_config.json`):
 
