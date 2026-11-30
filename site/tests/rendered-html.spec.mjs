@@ -480,9 +480,14 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(closedHtml, /Agent-ready/);
     assert.doesNotMatch(closedHtml, /you may need to finish on the employer site/);
     assert.match(closedHtml, /application\/ld\+json/);
-    assert.match(closedHtml, /validThrough/);
+    assert.doesNotMatch(closedHtml, /"@type":"JobPosting"|validThrough/);
     assert.doesNotMatch(closedHtml, /npx job-application-agent@latest install/);
     assert.doesNotMatch(withoutRscReferences(closedHtml), /\$49|Reserve for \$49|Founding reservation/i);
+
+    const openNoCountry = await (await render("/jobs/example-mark-frontend-engineer-react-cccccccccccccccc")).text();
+    assert.match(openNoCountry, /Frontend Engineer \(React\)/);
+    assert.match(openNoCountry, /application\/ld\+json/);
+    assert.doesNotMatch(openNoCountry, /"@type":"JobPosting"/);
 
     const open = await render("/jobs/example-labs-senior-backend-engineer-aaaaaaaaaaaaaaaa");
     assert.equal(open.status, 200);
@@ -510,6 +515,17 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(openHtml, /application\/ld\+json/);
     assert.match(openHtml, /validThrough/);
     assert.match(openHtml, /TELECOMMUTE|applicantLocationRequirements/);
+    const jobLdBlocks = [...openHtml.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+    assert.ok(jobLdBlocks.length >= 2);
+    for (const raw of jobLdBlocks) {
+      assert.equal(raw.includes("<"), false);
+      assert.equal(raw.includes(">"), false);
+      assert.equal(raw.includes("&"), false);
+      JSON.parse(raw);
+    }
+    const jobPosting = jobLdBlocks.map((raw) => JSON.parse(raw)).find((node) => node["@type"] === "JobPosting");
+    assert.equal(jobPosting?.jobLocationType, "TELECOMMUTE");
+    assert.deepEqual(jobPosting?.applicantLocationRequirements, { "@type": "Country", name: "India" });
     // Unknown pay: no Pay row and no placeholder text; other unknown facts are omitted too.
     assert.doesNotMatch(openHtml, /<dt>Pay<\/dt>/);
     assert.doesNotMatch(openHtml, /Pay not listed|Not listed/);
@@ -518,6 +534,16 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
 
     // Design-approved pay bands: muted "Name:" then the bold range as its own unsplittable span.
     const threeBands = await (await render("/jobs/example-pay-platform-engineer-payments-bbbbbbbbbbbbbbbb")).text();
+    const hybridLd = [...threeBands.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
+      .map((match) => {
+        assert.equal(match[1].includes("<"), false);
+        return JSON.parse(match[1]);
+      })
+      .find((node) => node["@type"] === "JobPosting");
+    assert.deepEqual(hybridLd?.jobLocation, {
+      "@type": "Place",
+      address: { "@type": "PostalAddress", addressCountry: "IN", addressLocality: "Bengaluru" },
+    });
     assert.match(threeBands, /class="_?payBandName[^"]*">Engineer II:<\/span> <span class="_?payBandRange[^"]*">\$150K–\$180K USD<\/span>/);
     assert.match(threeBands, /class="_?payBandRange[^"]*">\$150K–\$250K USD OTE<\/span>/);
     assert.match(threeBands, /<dt>Pay<\/dt>/);

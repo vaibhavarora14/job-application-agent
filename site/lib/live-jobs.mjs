@@ -1,4 +1,4 @@
-import { attachLocations, countryLabel } from './job-locations.mjs';
+import { attachLocations, countryCodeOf, countryLabel } from './job-locations.mjs';
 
 const JOB_ID = /^community-job-[0-9a-f]{16}$/;
 const CHANNELS = new Set(['linkedin', 'greenhouse', 'lever', 'ashby', 'workable', 'comeet', 'workday', 'rippling', 'smartrecruiters', 'google-form', 'company', 'email', 'other']);
@@ -316,14 +316,30 @@ export function attachBoardLocations(jobs, locationIndex, now = Date.now()) {
   return attachLocations(jobs, locationIndex, now);
 }
 
-const ISO_COUNTRY_ALIASES = { USA: 'US', 'UNITED STATES': 'US', 'UNITED STATES OF AMERICA': 'US', UK: 'GB', 'UNITED KINGDOM': 'GB' };
+const NON_COUNTRY_CODES = new Set(['EU', 'EZ', 'UN', 'QO', 'XA', 'XB', 'ZZ', 'AA', 'XX']);
+const NON_COUNTRY_NAMES = new Set([
+  'WORLDWIDE', 'GLOBAL', 'ANYWHERE', 'REMOTE', 'REMOTE IN EUROPE',
+  'EUROPE', 'EUROPEAN UNION', 'EMEA', 'NAMER', 'APAC', 'LATAM',
+  'NORTH AMERICA', 'SOUTH AMERICA', 'LATIN AMERICA', 'AMERICAS', 'INTERNATIONAL',
+]);
+const ISO_COUNTRY_ALIASES = {
+  USA: 'US', US: 'US', 'U.S.': 'US', 'U.S.A.': 'US', 'UNITED STATES': 'US', 'UNITED STATES OF AMERICA': 'US', AMERICA: 'US',
+  UK: 'GB', 'U.K.': 'GB', 'UNITED KINGDOM': 'GB', 'GREAT BRITAIN': 'GB', ENGLAND: 'GB', SCOTLAND: 'GB', WALES: 'GB',
+  FX: 'FR', YU: 'RS',
+};
+const CITY_STATE_CODES = new Set(['SG', 'MC', 'VA', 'LU', 'DJ', 'KW']);
 
-/** ISO alpha-2 from a stored code (or the few aliases older snapshots used); anything else → null. */
+/** ISO alpha-2 from a stored code, alias, or stated country name; non-countries → null. */
 function isoCountry(value) {
   if (typeof value !== 'string') return null;
-  const upper = value.trim().toUpperCase();
+  const clean = value.trim().replace(/\.$/, '');
+  if (!clean) return null;
+  const upper = clean.toUpperCase();
   if (ISO_COUNTRY_ALIASES[upper]) return ISO_COUNTRY_ALIASES[upper];
-  return /^[A-Z]{2}$/.test(upper) ? upper : null;
+  if (NON_COUNTRY_NAMES.has(upper)) return null;
+  if (/^[A-Z]{2}$/.test(upper)) return NON_COUNTRY_CODES.has(upper) ? null : upper;
+  const resolved = countryCodeOf(clean);
+  return resolved ? (ISO_COUNTRY_ALIASES[resolved] ?? resolved) : null;
 }
 
 /** Employer publish date (ISO) when the source stated one; otherwise null. */
@@ -417,11 +433,144 @@ export function openPostingDates(job) {
   };
 }
 
+function normalizePlace(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const country = isoCountry(raw.country);
+  const locality = statedAddressPart(raw.locality);
+  const region = statedAddressPart(raw.region);
+  const postalCode = statedAddressPart(raw.postalCode);
+  const streetAddress = statedAddressPart(raw.streetAddress);
+  if (!country && !locality && !region && !postalCode && !streetAddress) return null;
+  return { country, locality, region, postalCode, streetAddress };
+}
+
+function isRemoteAdminArea(place) {
+  if (!place?.region || place.locality || place.postalCode || place.streetAddress) return false;
+  const upper = place.region.toUpperCase();
+  if (NON_COUNTRY_CODES.has(upper) || NON_COUNTRY_NAMES.has(upper)) return false;
+  if (place.country) {
+    if (upper === place.country) return false;
+    if (place.region.toLowerCase() === countryLabel(place.country).toLowerCase()) return false;
+    if (isoCountry(place.region) === place.country) return false;
+  } else if (isoCountry(place.region)) {
+    return false;
+  }
+  return true;
+}
+
+function remoteLocationRequirements(normalizedPlaces, codes) {
+  const requirements = [];
+  const seen = new Set();
+  const pushRequirement = (type, name) => {
+    if (!name) return;
+    const key = `${type}|${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    requirements.push({ '@type': type, name });
+  };
+
+  for (const code of codes) {
+    const countryPlaces = normalizedPlaces.filter((place) => place.country === code);
+    const allRegionOnly = countryPlaces.length > 0 && countryPlaces.every(isRemoteAdminArea);
+    if (allRegionOnly) {
+      const countryName = countryLabel(code);
+      for (const place of countryPlaces) {
+        pushRequirement('AdministrativeArea', `${place.region}, ${countryName}`);
+      }
+    } else {
+      pushRequirement('Country', countryLabel(code));
+    }
+  }
+
+  for (const place of normalizedPlaces) {
+    if (!place.country && isRemoteAdminArea(place)) {
+      pushRequirement('AdministrativeArea', place.region);
+    }
+  }
+  return requirements;
+}
+
+function usableCity(city, singleCode) {
+  const text = statedAddressPart(city);
+  if (!text) return '';
+  const upper = text.toUpperCase();
+  if (NON_COUNTRY_NAMES.has(upper) || NON_COUNTRY_CODES.has(upper)) return '';
+  const asCountry = isoCountry(text);
+  if (asCountry && asCountry === singleCode && !CITY_STATE_CODES.has(singleCode)) return '';
+  return text;
+}
+
+function usableRegion(region, singleCode) {
+  const text = statedAddressPart(region);
+  if (!text) return '';
+  const upper = text.toUpperCase();
+  if (NON_COUNTRY_NAMES.has(upper) || NON_COUNTRY_CODES.has(upper)) return '';
+  if (isoCountry(text) === singleCode) return '';
+  return text;
+}
+
+function physicalJobLocations(location, placesWithCountry, codes) {
+  const physical = (placesWithCountry.length > 0
+    ? placesWithCountry
+    : codes.map((country) => ({ country, locality: '', region: '', postalCode: '', streetAddress: '' }))
+  ).map((place) => ({ ...place }));
+
+  if (physical.length === 0) return [];
+
+  if (codes.length === 1) {
+    const singleCode = codes[0];
+    const rawCities = Array.isArray(location?.cities) ? location.cities : [];
+    const cleanCities = [...new Set(rawCities.map((city) => usableCity(city, singleCode)).filter(Boolean))];
+    if (cleanCities.length === 1 && physical.every((place) => place.country === singleCode && !place.locality)) {
+      for (const place of physical) place.locality = cleanCities[0];
+    }
+    const rawRegions = Array.isArray(location?.regions)
+      ? location.regions
+      : (location?.region ? [location.region] : []);
+    const cleanRegions = [...new Set(rawRegions.map((region) => usableRegion(region, singleCode)).filter(Boolean))];
+    if (cleanRegions.length === 1 && physical.every((place) => place.country === singleCode && !place.region)) {
+      for (const place of physical) place.region = cleanRegions[0];
+    }
+  }
+
+  return physical.slice(0, 10).map((place) => ({ '@type': 'Place', address: jobLocationAddress(place) }));
+}
+
+/**
+ * Build Schema.org JobPosting JSON-LD for a job, or null when the job has no
+ * valid location (Country/AdministrativeArea for TELECOMMUTE, or Place for jobLocation).
+ * @returns {Record<string, unknown> | null}
+ */
 export function jobPostingJsonLd(job, { siteUrl = 'https://jobappagent.com' } = {}) {
+  const location = job?.location ?? null;
+  if (!job || !location) return null;
+
+  const remote = location.workplace === 'remote';
+  const normalizedPlaces = (Array.isArray(location.places) ? location.places : [])
+    .map(normalizePlace)
+    .filter(Boolean);
+  const placesWithCountry = normalizedPlaces.filter((place) => place.country);
+  const hasCountryCodes = Array.isArray(location.countryCodes) && location.countryCodes.length > 0;
+  const codes = [...new Set([
+    ...(hasCountryCodes ? location.countryCodes : []),
+    ...(hasCountryCodes ? [] : (Array.isArray(location.countries) ? location.countries : [])),
+    ...placesWithCountry.map((place) => place.country),
+  ].map(isoCountry).filter(Boolean))];
+
+  let applicantLocationRequirements = null;
+  let jobLocation = null;
+  if (remote) {
+    const requirements = remoteLocationRequirements(normalizedPlaces, codes);
+    if (requirements.length === 0) return null;
+    applicantLocationRequirements = requirements.length === 1 ? requirements[0] : requirements;
+  } else {
+    const jobLocations = physicalJobLocations(location, placesWithCountry, codes);
+    if (jobLocations.length === 0) return null;
+    jobLocation = jobLocations.length === 1 ? jobLocations[0] : jobLocations;
+  }
+
   const url = `${siteUrl}/jobs/${job.slug}`;
   const closed = job.livenessStatus === 'closed';
-  const location = job.location ?? null;
-  const remote = location?.workplace === 'remote';
   const posting = {
     '@context': 'https://schema.org',
     '@type': 'JobPosting',
@@ -448,25 +597,11 @@ export function jobPostingJsonLd(job, { siteUrl = 'https://jobappagent.com' } = 
     Object.assign(posting, openPostingDates(job));
   }
 
-  // Only places with an explicit country from the source; no guessed or "Worldwide" values.
-  const places = (Array.isArray(location?.places) ? location.places : [])
-    .map((place) => ({ ...place, country: isoCountry(place?.country) }))
-    .filter((place) => place.country);
-  const codes = [...new Set([
-    ...(Array.isArray(location?.countryCodes) ? location.countryCodes : []),
-    ...(Array.isArray(location?.countryCodes) ? [] : (Array.isArray(location?.countries) ? location.countries : [])),
-    ...places.map((place) => place.country),
-  ].map(isoCountry).filter(Boolean))];
-
-  if (remote && codes.length > 0) {
-    // Google: TELECOMMUTE needs at least one eligible country; without one we emit neither.
+  if (remote) {
     posting.jobLocationType = 'TELECOMMUTE';
-    const requirements = codes.map((code) => ({ '@type': 'Country', name: countryLabel(code) }));
-    posting.applicantLocationRequirements = requirements.length === 1 ? requirements[0] : requirements;
-  } else if (!remote) {
-    const physical = places.length > 0 ? places : codes.map((country) => ({ country }));
-    const jobLocations = physical.slice(0, 10).map((place) => ({ '@type': 'Place', address: jobLocationAddress(place) }));
-    if (jobLocations.length) posting.jobLocation = jobLocations.length === 1 ? jobLocations[0] : jobLocations;
+    posting.applicantLocationRequirements = applicantLocationRequirements;
+  } else {
+    posting.jobLocation = jobLocation;
   }
 
   const salary = employerSalary(job);
