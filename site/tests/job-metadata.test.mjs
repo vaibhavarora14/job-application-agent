@@ -113,18 +113,25 @@ test('location labels only yield places with an explicit country', () => {
   assert.equal(countryCodeOf('United Kingdom'), 'GB');
 });
 
-test('JSON-LD: TELECOMMUTE only with a stated country, never Worldwide', () => {
+test('JSON-LD: TELECOMMUTE only with a stated country or region, never Worldwide', () => {
   const remoteNoCountry = { ...base, url: 'https://jobs.ashbyhq.com/acme/1', location: { label: 'Remote', cities: [], countries: [], countryCodes: [], places: [], workplace: 'remote' } };
-  const ld = jobPostingJsonLd(remoteNoCountry);
-  assert.equal(ld.jobLocationType, undefined);
-  assert.equal(ld.applicantLocationRequirements, undefined);
-  assert.equal(ld.jobLocation, undefined);
-  assert.equal(JSON.stringify(ld).includes('Worldwide'), false);
+  assert.equal(jobPostingJsonLd(remoteNoCountry), null);
+  for (const label of ['Worldwide', 'Global', 'Anywhere', 'European Union', 'EMEA']) {
+    assert.equal(jobPostingJsonLd({ ...remoteNoCountry, location: { ...remoteNoCountry.location, label, countries: [label] } }), null);
+  }
 
   const remoteUs = { ...remoteNoCountry, location: { ...remoteNoCountry.location, countryCodes: ['US'] } };
   const remoteLd = jobPostingJsonLd(remoteUs);
   assert.equal(remoteLd.jobLocationType, 'TELECOMMUTE');
   assert.deepEqual(remoteLd.applicantLocationRequirements, { '@type': 'Country', name: 'United States' });
+
+  const remoteState = { ...remoteNoCountry, location: { ...remoteNoCountry.location, countryCodes: ['US'], places: [{ country: 'US', region: 'California' }] } };
+  const remoteStateLd = jobPostingJsonLd(remoteState);
+  assert.equal(remoteStateLd.jobLocationType, 'TELECOMMUTE');
+  assert.deepEqual(remoteStateLd.applicantLocationRequirements, { '@type': 'AdministrativeArea', name: 'California, United States' });
+
+  const remoteRegionOnly = { ...remoteNoCountry, location: { ...remoteNoCountry.location, places: [{ region: 'California' }] } };
+  assert.deepEqual(jobPostingJsonLd(remoteRegionOnly).applicantLocationRequirements, { '@type': 'AdministrativeArea', name: 'California' });
 });
 
 test('JSON-LD: jobLocation, baseSalary, employmentType and datePosted come from the source', () => {
@@ -151,7 +158,7 @@ test('JSON-LD: jobLocation, baseSalary, employmentType and datePosted come from 
   assert.equal(unstated.baseSalary, undefined);
   assert.equal(unstated.employmentType, undefined);
   assert.equal(unstated.datePosted, '2026-10-01');
-  assert.equal(jobPostingJsonLd({ ...base, url: job.url, location: null }).jobLocation, undefined);
+  assert.equal(jobPostingJsonLd({ ...base, url: job.url, location: null }), null);
 });
 
 test('attachLocationToJob keeps stated nulls and never re-adds title defaults', () => {
@@ -411,7 +418,7 @@ test('JSON-LD emits baseSalary and address subfields only when the source stated
   assert.equal(ld.jobLocation[1].address.streetAddress, undefined);
   assert.deepEqual(ld.baseSalary, { '@type': 'MonetaryAmount', currency: 'USD', value: { '@type': 'QuantitativeValue', minValue: 130000, maxValue: 195000, unitText: 'YEAR' } });
 
-  const countryOnly = jobPostingJsonLd({ ...job, location: { ...job.location, places: [{ country: 'US' }], salary: null } });
+  const countryOnly = jobPostingJsonLd({ ...job, location: { ...job.location, cities: [], places: [{ country: 'US' }], salary: null } });
   assert.deepEqual(countryOnly.jobLocation.address, { '@type': 'PostalAddress', addressCountry: 'US' });
   assert.equal(countryOnly.baseSalary, undefined);
 
@@ -419,6 +426,7 @@ test('JSON-LD emits baseSalary and address subfields only when the source stated
     ...job,
     location: {
       ...job.location,
+      cities: [],
       salary: { ...salary, isEstimated: true },
       places: [{ country: 'US', locality: '  ', region: 'TX', postalCode: '48\n201', streetAddress: '<script>555</script>' }],
     },
@@ -457,4 +465,129 @@ test('Ashby postalAddress keeps street and postal code, and drops blanks', () =>
   assert.equal(ld.jobLocation[2].address.postalCode, undefined);
   assert.equal(ld.jobLocation[2].address.streetAddress, undefined);
   assert.equal(ld.jobLocation[2].address.addressRegion, 'Utah');
+});
+
+test('JSON-LD: hybrid, city fill when unambiguous, and omission without usable location', () => {
+  const hybrid = jobPostingJsonLd({
+    ...base,
+    url: 'https://jobs.ashbyhq.com/acme/hybrid',
+    location: { label: 'Bengaluru · Hybrid', cities: ['Bengaluru'], countries: ['IN'], workplace: 'hybrid' },
+  });
+  assert.equal(hybrid.jobLocationType, undefined);
+  assert.deepEqual(hybrid.jobLocation, {
+    '@type': 'Place',
+    address: { '@type': 'PostalAddress', addressCountry: 'IN', addressLocality: 'Bengaluru' },
+  });
+
+  const hybridCountryOnly = jobPostingJsonLd({
+    ...base,
+    url: 'https://jobs.ashbyhq.com/acme/hybrid-country',
+    location: { label: 'India · Hybrid', cities: [], countries: ['India'], countryCodes: ['IN'], places: [{ country: 'IN' }], workplace: 'hybrid' },
+  });
+  assert.equal(hybridCountryOnly.jobLocationType, undefined);
+  assert.deepEqual(hybridCountryOnly.jobLocation, {
+    '@type': 'Place',
+    address: { '@type': 'PostalAddress', addressCountry: 'IN' },
+  });
+
+  const withRegionAndCity = jobPostingJsonLd({
+    ...base,
+    url: 'https://jobs.ashbyhq.com/acme/tx',
+    location: { label: 'Austin, TX', cities: ['Austin'], countries: ['United States'], countryCodes: ['US'], places: [{ country: 'US', region: 'TX' }], workplace: 'onsite' },
+  });
+  assert.deepEqual(withRegionAndCity.jobLocation, {
+    '@type': 'Place',
+    address: { '@type': 'PostalAddress', addressCountry: 'US', addressLocality: 'Austin', addressRegion: 'TX' },
+  });
+
+  const multiCountryCity = jobPostingJsonLd({
+    ...base,
+    url: 'https://jobs.ashbyhq.com/acme/multi',
+    location: {
+      label: 'Palo Alto · Europe · Australia',
+      cities: ['Palo Alto'],
+      countries: ['United States', 'Australia'],
+      countryCodes: ['US', 'AU'],
+      places: [{ country: 'US', locality: 'Palo Alto', region: 'California' }, { country: 'AU' }],
+      workplace: 'hybrid',
+    },
+  });
+  assert.deepEqual(multiCountryCity.jobLocation, [
+    { '@type': 'Place', address: { '@type': 'PostalAddress', addressCountry: 'US', addressLocality: 'Palo Alto', addressRegion: 'California' } },
+    { '@type': 'Place', address: { '@type': 'PostalAddress', addressCountry: 'AU' } },
+  ]);
+
+  const multiCityBareCountry = jobPostingJsonLd({
+    ...base,
+    url: 'https://jobs.ashbyhq.com/acme/multi-city',
+    location: { label: 'US', cities: ['Seattle', 'Austin'], countries: ['United States'], countryCodes: ['US'], places: [{ country: 'US' }], workplace: 'onsite' },
+  });
+  assert.deepEqual(multiCityBareCountry.jobLocation, {
+    '@type': 'Place',
+    address: { '@type': 'PostalAddress', addressCountry: 'US' },
+  });
+
+  const countryAsCity = jobPostingJsonLd({
+    ...base,
+    url: 'https://jobs.ashbyhq.com/acme/country-city',
+    location: { label: 'United States', cities: ['United States'], countries: ['United States'], countryCodes: ['US'], places: [{ country: 'US' }], workplace: 'onsite' },
+  });
+  assert.deepEqual(countryAsCity.jobLocation, {
+    '@type': 'Place',
+    address: { '@type': 'PostalAddress', addressCountry: 'US' },
+  });
+
+  const unknownNoPlace = { ...base, url: 'https://jobs.ashbyhq.com/acme/unknown', location: { label: 'Chicago Office', cities: [], countries: [], countryCodes: [], places: [], workplace: 'unknown' } };
+  assert.equal(jobPostingJsonLd(unknownNoPlace), null);
+  assert.equal(jobPostingJsonLd({ ...base, url: unknownNoPlace.url, location: { workplace: 'onsite', places: [], countries: [], countryCodes: [] } }), null);
+  assert.equal(jobPostingJsonLd({ ...base, url: unknownNoPlace.url, location: undefined }), null);
+});
+
+/** Audit JobPosting location validity and omission reasons across a job-locations snapshot. */
+export function auditJobLocationsSnapshot(records) {
+  const counts = { total: records.length, emitted: 0, emittedRemote: 0, emittedPhysical: 0, omittedTotal: 0, omittedByReason: {} };
+  const recordOmission = (reason) => {
+    counts.omittedTotal += 1;
+    counts.omittedByReason[reason] = (counts.omittedByReason[reason] ?? 0) + 1;
+  };
+  for (const record of records) {
+    const job = { ...base, jobId: record.jobId, url: record.url, company: record.company, role: record.role, slug: `slug-${record.jobId}`, location: record };
+    const ld = jobPostingJsonLd(job);
+    if (!ld) {
+      if (record.workplace === 'remote') {
+        const reason = record.countries?.length ? `remote_non_country:${record.countries.join(',')}` : 'remote_no_country_or_region';
+        recordOmission(reason);
+      } else {
+        recordOmission(`non_remote_no_location:${record.workplace}`);
+      }
+      continue;
+    }
+    counts.emitted += 1;
+    if (ld.jobLocationType === 'TELECOMMUTE') {
+      counts.emittedRemote += 1;
+      assert.ok(ld.applicantLocationRequirements);
+      assert.equal(ld.jobLocation, undefined);
+      const serialized = JSON.stringify(ld.applicantLocationRequirements);
+      assert.equal(/Worldwide|Global|Anywhere/i.test(serialized), false);
+    } else {
+      counts.emittedPhysical += 1;
+      const locs = Array.isArray(ld.jobLocation) ? ld.jobLocation : [ld.jobLocation];
+      assert.ok(locs.length > 0);
+      for (const loc of locs) {
+        assert.equal(loc['@type'], 'Place');
+        assert.match(loc.address.addressCountry, /^[A-Z]{2}$/);
+      }
+    }
+  }
+  return counts;
+}
+
+test('snapshot audit: every emitted JobPosting has a valid location and locationless jobs are omitted', async () => {
+  const index = JSON.parse(await readFile(new URL('../data/job-locations.json', import.meta.url), 'utf8'));
+  const audit = auditJobLocationsSnapshot(index.records);
+  assert.equal(audit.emitted + audit.omittedTotal, index.records.length);
+  assert.ok(audit.omittedTotal > 0);
+  const boltNew = index.records.find((record) => record.jobId === 'community-job-87f6b979c13be4db');
+  assert.ok(boltNew);
+  assert.equal(jobPostingJsonLd({ ...base, ...boltNew, slug: 'bolt-new-87f6b979c13be4db', location: boltNew }), null);
 });
