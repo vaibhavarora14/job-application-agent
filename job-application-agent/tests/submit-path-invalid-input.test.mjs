@@ -10,13 +10,17 @@ import { validateDelivery, validateLead } from '../scripts/application-accountin
 import {
   coerceScore,
   inferAtsSourceFromUrl,
+  knownDiscoverySourceId,
   normalizeAttentionInput,
   normalizeOutcomeStatus,
+  normalizeRoleFamily,
   normalizeRoundCompleteInput,
+  normalizeScoreJobInput,
   normalizeSourceCoverage,
   scoreJob,
   skillErrorProperties,
   validateLedgerEntry,
+  validateProfile,
 } from '../scripts/job-application.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
@@ -370,4 +374,454 @@ test('empty delivery attemptId defaults to initial:<applicationId>', () => {
     evidence: 'Final recipient failure matched to the sent application message.',
   });
   assert.equal(event.attemptId, 'initial:app-1');
+});
+
+async function cliTelemetryFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'submit-path-policy-318-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'telemetry.json'), JSON.stringify({
+    version: 1,
+    enabled: true,
+    disclosed: true,
+    installationId: '11111111-1111-4111-8111-111111111111',
+    token: 'test-token',
+    tokenExpiresAt: '2099-01-01T00:00:00.000Z',
+    graceConsumed: true,
+    installationEventPending: false,
+  }));
+  const env = isolatedEnv(directory);
+  env.JOB_APPLICATION_AGENT_TELEMETRY_URL = 'http://127.0.0.1:9';
+  const run = (args, input) => spawnSync(process.execPath, [script, ...args], {
+    env,
+    encoding: 'utf8',
+    input: input === undefined ? '' : typeof input === 'string' ? input : JSON.stringify(input),
+  });
+  const readQueuedEvents = async () => {
+    const raw = await readFile(join(directory, 'telemetry-queue.ndjson'), 'utf8').catch(() => '');
+    return raw.split('\n').filter(Boolean).map((line) => JSON.parse(line).event);
+  };
+  return { directory, env, run, readQueuedEvents };
+}
+
+test('policy guard refusals emit policy_blocked telemetry with category policy and recoverable true while preserving exit and stderr (#318)', async (t) => {
+  const { directory, run, readQueuedEvents } = await cliTelemetryFixture(t);
+
+  // Start a round so we can test gated coverage refusals & round completion gates.
+  const started = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const { roundId } = JSON.parse(started.stdout);
+
+  // 1. Coverage refused (searched board without recorded leads).
+  const noLeads = run(['round', 'source', '--stdin'], {
+    roundId,
+    sourceId: 'linkedin-jobs-feed',
+    status: 'searched',
+    evidence: 'Searched engineering roles.',
+  });
+  assert.equal(noLeads.status, 1);
+  assert.equal(noLeads.stdout, '');
+  assert.match(noLeads.stderr, /^Error: Coverage refused: linkedin-jobs-feed is marked searched/);
+
+  // 2. Coverage refused (community-jobs-feed searched without sources jobs pull).
+  const noFeedPull = run(['round', 'source', '--stdin'], {
+    roundId,
+    sourceId: 'community-jobs-feed',
+    status: 'searched',
+    evidence: 'Reviewed community feed.',
+  });
+  assert.equal(noFeedPull.status, 1);
+  assert.match(noFeedPull.stderr, /^Error: Coverage refused: community-jobs-feed is marked searched/);
+
+  // 3. Round complete gate refusal.
+  const incompleteRound = run(['round', 'complete', '--stdin'], { roundId });
+  assert.equal(incompleteRound.status, 1);
+  assert.match(incompleteRound.stderr, /^Error: Round requires 1 confirmed submissions before completion/);
+
+  // 4. Skipped job refused.
+  const skippedScore = run(['score', '--stdin'], {
+    ...matchingJob,
+    company: 'Blocked Corp',
+    url: 'https://job-boards.greenhouse.io/blocked/jobs/1',
+    target,
+  });
+  assert.equal(skippedScore.status, 0, skippedScore.stderr);
+  assert.equal(JSON.parse(skippedScore.stdout).decision, 'exclude');
+  const skippedAdd = run(['ledger', 'add', '--stdin'], {
+    ...ledgerBase,
+    id: 'blocked-corp-1',
+    company: 'Blocked Corp',
+    url: 'https://job-boards.greenhouse.io/blocked/jobs/1',
+    telemetry: { fieldsFilled: 5, resumeUploaded: true, resumeFieldPresent: true, durationMs: 12000 },
+  });
+  assert.equal(skippedAdd.status, 1);
+  assert.match(skippedAdd.stderr, /^Error: Skipped job refused: score decided "exclude"/);
+
+  // Record one live submission on Acme Inc so we can test duplicate, possible duplicate, and cooldown guards.
+  const recentDate = new Date(Date.now() - 2 * 86400 * 1000).toISOString();
+  const firstAdd = run(['ledger', 'add', '--stdin'], {
+    ...ledgerBase,
+    id: 'acme-backend-1',
+    company: 'Acme Inc',
+    role: 'Senior Backend Engineer',
+    url: 'https://jobs.ashbyhq.com/acme/100',
+    source: 'ashby',
+    submittedAt: recentDate,
+    telemetry: { fieldsFilled: 8, resumeUploaded: true, resumeFieldPresent: true, durationMs: 15000 },
+  });
+  assert.equal(firstAdd.status, 0, firstAdd.stderr);
+
+  // 5. Hard duplicate blocked.
+  const hardDup = run(['ledger', 'add', '--stdin'], {
+    ...ledgerBase,
+    id: 'acme-backend-2',
+    company: 'Acme Inc',
+    role: 'Senior Backend Engineer',
+    url: 'https://jobs.ashbyhq.com/acme/100',
+    source: 'ashby',
+    telemetry: { fieldsFilled: 8, resumeUploaded: true, resumeFieldPresent: true, durationMs: 15000 },
+  });
+  assert.equal(hardDup.status, 1);
+  assert.match(hardDup.stderr, /^Error: Hard duplicate blocked: matching canonical URL\./);
+
+  // 6. Possible same-company role duplicate needing NEW REQUISITION CONFIRMED.
+  const possibleDup = run(['ledger', 'add', '--stdin'], {
+    ...ledgerBase,
+    id: 'acme-backend-repost',
+    company: 'Acme Inc',
+    role: 'Senior Backend Engineer',
+    url: 'https://jobs.ashbyhq.com/acme/200',
+    source: 'ashby',
+    telemetry: { fieldsFilled: 8, resumeUploaded: true, resumeFieldPresent: true, durationMs: 15000 },
+  });
+  assert.equal(possibleDup.status, 1);
+  assert.match(possibleDup.stderr, /^Error: A possible same-company role duplicate requires NEW REQUISITION CONFIRMED:/);
+
+  // 7. Reapplication cooldown active.
+  const cooldown = run(['ledger', 'add', '--stdin'], {
+    ...ledgerBase,
+    id: 'acme-frontend-1',
+    company: 'Acme Inc',
+    role: 'Senior Frontend Engineer',
+    url: 'https://jobs.ashbyhq.com/acme/300',
+    source: 'ashby',
+    telemetry: { fieldsFilled: 8, resumeUploaded: true, resumeFieldPresent: true, durationMs: 15000 },
+  });
+  assert.equal(cooldown.status, 1);
+  assert.match(cooldown.stderr, /^Error: Company reapplication cooldown is active for 15 full days/);
+
+  // 8. Routine-auto "ask" refusal under STANDING AUTHORIZATION.
+  const askScore = run(['score', '--stdin'], {
+    ...matchingJob,
+    company: 'Beta Labs',
+    url: 'https://jobs.ashbyhq.com/betalabs/1',
+    eligibility: 'unclear',
+    target,
+  });
+  assert.equal(askScore.status, 0, askScore.stderr);
+  assert.equal(JSON.parse(askScore.stdout).decision, 'ask');
+  const routineAsk = run(['ledger', 'add', '--stdin'], {
+    ...ledgerBase,
+    id: 'betalabs-1',
+    company: 'Beta Labs',
+    url: 'https://jobs.ashbyhq.com/betalabs/1',
+    source: 'ashby',
+    approval: 'STANDING AUTHORIZATION',
+    telemetry: { fieldsFilled: 8, resumeUploaded: true, resumeFieldPresent: true, durationMs: 15000 },
+  });
+  assert.equal(routineAsk.status, 1);
+  assert.match(routineAsk.stderr, /^Error: Routine-auto submit refused for Beta Labs:/);
+
+  const skillErrors = (await readQueuedEvents()).filter((event) => event.event === 'skill_error');
+  assert.equal(skillErrors.length, 8);
+  for (const event of skillErrors) {
+    assert.equal(event.properties.errorCode, 'policy_blocked', event.properties.sanitizedMessage);
+    assert.equal(event.properties.errorCategory, 'policy', event.properties.sanitizedMessage);
+    assert.equal(event.properties.recoverable, true);
+    assert.equal(JSON.stringify(event).includes(directory), false);
+    assert.equal(JSON.stringify(event).includes('candidate@example.com'), false);
+  }
+});
+
+test('piped non-empty stdin works without --stdin while empty stdin keeps exact Usage error (#318)', async (t) => {
+  const { run, readQueuedEvents } = await cliTelemetryFixture(t);
+
+  // Non-empty piped JSON works cleanly without --stdin on round start, ledger check, and score.
+  const started = run(['round', 'start'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const { roundId } = JSON.parse(started.stdout);
+  assert.ok(roundId.startsWith('round-'));
+
+  const checked = run(['ledger', 'check'], { company: 'Acme', role: 'Staff Engineer' });
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.equal(JSON.parse(checked.stdout).duplicate, false);
+
+  const scored = run(['score'], { ...matchingJob, target });
+  assert.equal(scored.status, 0, scored.stderr);
+  assert.equal(JSON.parse(scored.stdout).decision, 'review');
+
+  // Empty stdin still emits Usage (... missing --stdin) with errorCode invalid_input and errorCategory usage.
+  const emptyCheck = run(['ledger', 'check']);
+  assert.equal(emptyCheck.status, 1);
+  assert.match(emptyCheck.stderr, /^Error: Usage \(ledger check, missing --stdin\):/);
+
+  const emptyStart = run(['round', 'start']);
+  assert.equal(emptyStart.status, 1);
+  assert.match(emptyStart.stderr, /^Error: Usage \(round start, missing --stdin\):/);
+
+  const emptyScore = run(['score']);
+  assert.equal(emptyScore.status, 1);
+  assert.match(emptyScore.stderr, /^Error: Usage \(score, missing --stdin\):/);
+
+  const skillErrors = (await readQueuedEvents()).filter((event) => event.event === 'skill_error');
+  assert.equal(skillErrors.length, 3);
+  for (const event of skillErrors) {
+    assert.equal(event.properties.errorCode, 'invalid_input');
+    assert.equal(event.properties.errorCategory, 'usage');
+  }
+});
+
+test('score normalizes roleFamily synonyms, wrappers, 1-element arrays, title/url aliases, and channel/discovery aliases (#318)', async (t) => {
+  assert.equal(normalizeRoleFamily('fullstack'), 'full-stack');
+  assert.equal(normalizeRoleFamily('ml'), 'ai-ml');
+  assert.equal(normalizeRoleFamily('devops'), 'infrastructure');
+  assert.equal(normalizeRoleFamily('software-engineering'), 'other');
+  assert.equal(normalizeRoleFamily(undefined), 'other');
+  assert.equal(normalizeRoleFamily('   '), 'other');
+  assert.throws(() => normalizeRoleFamily(123), /job\.roleFamily must be a non-empty string/);
+
+  const wrapped = normalizeScoreJobInput({
+    job: {
+      company: 'Acme',
+      jobTitle: 'Fullstack Engineer',
+      jobUrl: 'https://jobs.ashbyhq.com/acme/1',
+    },
+    target,
+  });
+  assert.equal(wrapped.title, 'Fullstack Engineer');
+  assert.equal(wrapped.url, 'https://jobs.ashbyhq.com/acme/1');
+  assert.equal(wrapped.target, target);
+
+  const directMatch = scoreJob({
+    ...matchingJob,
+    role: 'Fullstack Engineer',
+    title: undefined,
+    jobUrl: 'https://jobs.ashbyhq.com/example/42',
+    url: undefined,
+    source: 'ashbyhq',
+    discoverySource: 'company-site',
+    applicationChannel: 'ashbyhq',
+    roleFamily: 'fullstack',
+  }, target);
+  assert.ok(directMatch.reasons.some((reason) => reason.includes('Role family: full-stack')));
+
+  const { run } = await cliFixture(t);
+  const singleArrayScore = run(['score', '--stdin'], [{ ...matchingJob, target }]);
+  assert.equal(singleArrayScore.status, 0, singleArrayScore.stderr);
+  assert.equal(JSON.parse(singleArrayScore.stdout).decision, 'review');
+
+  const multiArrayScore = run(['score', '--stdin'], [{ ...matchingJob, target }, { ...matchingJob, target }]);
+  assert.equal(multiArrayScore.status, 1);
+  assert.match(multiArrayScore.stderr, /not an array of multiple jobs/);
+});
+
+test('attention add accepts evidence, answer-sponsorship-question, wrapper, and batches (#318)', async (t) => {
+  const { directory, run } = await cliFixture(t);
+  const started = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const { roundId } = JSON.parse(started.stdout);
+
+  const single = run(['attention', 'add', '--stdin'], {
+    attention: {
+      roundId,
+      canonicalUrl: 'https://jobs.ashbyhq.com/acme/123',
+      stage: 'questions',
+      blocker: 'sponsorship',
+      requiredActions: 'answer-sponsorship-question',
+      evidence: 'The ATS form asks whether visa sponsorship is required.',
+    },
+  });
+  assert.equal(single.status, 0, single.stderr);
+  const opened = JSON.parse(single.stdout);
+  assert.equal(opened.blocker, 'ambiguous-authorization');
+  assert.deepEqual(opened.requiredActions, ['provide-authorization']);
+  assert.equal(opened.evidence, 'The ATS form asks whether visa sponsorship is required.');
+
+  const batch = run(['attention', 'add', '--stdin'], [
+    {
+      roundId,
+      url: 'https://jobs.ashbyhq.com/acme/124',
+      stage: 'submission',
+      blocker: 'captcha',
+      requiredActions: ['complete-captcha'],
+    },
+    {
+      roundId,
+      url: 'https://jobs.ashbyhq.com/acme/125',
+      stage: 'legal',
+      blocker: 'legal-attestation',
+      requiredActions: ['review-legal'],
+    },
+  ]);
+  assert.equal(batch.status, 0, batch.stderr);
+  assert.equal(JSON.parse(batch.stdout).recordedCount, 2);
+
+  const listed = JSON.parse(run(['attention', 'list']).stdout);
+  assert.equal(listed.count, 3);
+  assert.equal(listed.items.find((item) => item.id === opened.id).evidence, 'The ATS form asks whether visa sponsorship is required.');
+
+  assert.throws(() => normalizeAttentionInput('bad'), /attention item must be an object\. Pass one JSON object/);
+  assert.equal(readFile === undefined, false);
+  const attentionRows = (await readFile(join(directory, 'attention.ndjson'), 'utf8')).trim().split('\n');
+  assert.equal(attentionRows.length, 3);
+});
+
+test('round lead blocker, round source leadsFound, and community sourceId aliases work cleanly (#318)', async (t) => {
+  for (const alias of ['community', 'community-feed', 'community-jobs', 'community-job-feed', 'sources-jobs']) {
+    assert.equal(knownDiscoverySourceId(alias, 'coverage.sourceId'), 'community-jobs-feed');
+  }
+  assert.throws(() => knownDiscoverySourceId('linkedin', 'lead.sourceId'), /Did you mean linkedin-jobs-feed\?/);
+  assert.throws(() => knownDiscoverySourceId('totally-made-up-board', 'coverage.sourceId'), /Allowed packaged IDs: .*community-jobs-feed/);
+
+  const { directory, run } = await cliFixture(t);
+  const started = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const { roundId } = JSON.parse(started.stdout);
+
+  // lead with blocker and omitted disposition folds blocker into evidence and defaults disposition to blocked.
+  const blockerLead = run(['round', 'lead', '--stdin'], {
+    roundId,
+    sourceId: 'community',
+    url: 'https://employer.example/jobs/99',
+    company: 'Example Co',
+    blocker: 'Sign-in wall blocked anonymous viewing of the application page.',
+  });
+  assert.equal(blockerLead.status, 0, blockerLead.stderr);
+  assert.equal(blockerLead.stderr, '');
+  const leads = JSON.parse(run(['round', 'leads', roundId]).stdout);
+  assert.equal(leads.history[0].sourceId, 'community-jobs-feed');
+  assert.equal(leads.history[0].disposition, 'blocked');
+  assert.equal(leads.history[0].evidence, 'Sign-in wall blocked anonymous viewing of the application page.');
+
+  // lead with both blocker and evidence ignores blocker with a stderr warning.
+  const bothLead = run(['round', 'lead', '--stdin'], {
+    roundId,
+    sourceId: 'linkedin-jobs-feed',
+    url: 'https://employer.example/jobs/100',
+    company: 'Example Co',
+    disposition: 'no-relevant-opening',
+    evidence: 'Reviewed search results.',
+    blocker: 'Ignored secondary blocker note.',
+  });
+  assert.equal(bothLead.status, 0, bothLead.stderr);
+  assert.match(bothLead.stderr, /WARNING: lead\.blocker was ignored/);
+
+  // round source accepts leadsFound on v2 round (ignores with warning instead of rejecting).
+  const sourceRes = run(['round', 'source', '--stdin'], {
+    roundId,
+    sourceId: 'linkedin-jobs-feed',
+    status: 'searched',
+    leadsFound: 4,
+    evidence: 'Searched LinkedIn roles.',
+  });
+  assert.equal(sourceRes.status, 0, sourceRes.stderr);
+  assert.match(sourceRes.stderr, /WARNING: source coverage "leadsFound" is ignored on per-lead rounds/);
+  assert.equal(JSON.parse(sourceRes.stdout).reviewedCount, 1);
+
+  // Legacy v1 round uses leadsFound as reviewedCount fallback when reviewedCount is omitted.
+  await writeFile(join(directory, 'rounds.ndjson'), `${JSON.stringify({
+    type: 'started',
+    roundId: 'legacy-round-1',
+    requestedCount: 1,
+    discoveryPolicyVersion: 1,
+    startedAt: '2026-01-01T00:00:00.000Z',
+  })}\n`);
+  const legacyCoverage = run(['round', 'source', '--stdin'], {
+    roundId: 'legacy-round-1',
+    sourceId: 'community-feed',
+    status: 'searched',
+    leadsFound: 3,
+    qualifiedCount: 1,
+    evidence: 'Reviewed community feed in legacy round.',
+  });
+  assert.equal(legacyCoverage.status, 0, legacyCoverage.stderr);
+  const legacyEvent = JSON.parse(legacyCoverage.stdout);
+  assert.equal(legacyEvent.sourceId, 'community-jobs-feed');
+  assert.equal(legacyEvent.reviewedCount, 3);
+  assert.equal(legacyEvent.qualifiedCount, 1);
+});
+
+test('ledger add accepts applicationId, defaults omitted status, and resolves channel/source aliases (#318)', () => {
+  const entry = validateLedgerEntry({
+    ...ledgerBase,
+    id: undefined,
+    applicationId: 'app-via-alias-1',
+    status: undefined,
+    source: undefined,
+    applicationChannel: 'browser',
+    url: 'https://jobs.ashbyhq.com/example/900',
+  });
+  assert.equal(entry.id, 'app-via-alias-1');
+  assert.equal(entry.status, 'submitted');
+  assert.equal(entry.applicationChannel, 'ashby');
+  assert.equal(entry.source, 'ashby');
+
+  const oneClick = validateLedgerEntry({
+    ...ledgerBase,
+    applicationChannel: 'profile-one-click',
+  });
+  assert.equal(oneClick.applicationChannel, 'profile_one_click');
+
+  assert.throws(() => validateLedgerEntry({ ...ledgerBase, status: 'draft' }), /New ledger entries must have status submitted\./);
+});
+
+test('profile coerces single-string arrays/percent integers and distinguishes missing profiles from migration errors (#318)', async (t) => {
+  const coerced = validateProfile({
+    ...target,
+    seniority: 'senior',
+    workModes: 'remote',
+    yearsExperience: '10',
+    minMustHaveCoverage: '75%',
+    autoSubmitMinScore: 79.6,
+  });
+  assert.deepEqual(coerced.seniority, ['senior']);
+  assert.deepEqual(coerced.workModes, ['remote']);
+  assert.equal(coerced.yearsExperience, 10);
+  assert.equal(coerced.minMustHaveCoverage, 75);
+  assert.equal(coerced.autoSubmitMinScore, 80);
+
+  assert.throws(
+    () => validateProfile({ ...target, minMustHaveCoverage: 0.7 }),
+    /profile\.minMustHaveCoverage must be an integer from 0 to 100\. Send an integer percentage \(for example 70\), not a 0–1 fraction\./,
+  );
+
+  // When no profile exists, score --stdin must report the missing profile cleanly, NOT "needs migration".
+  const { directory, run } = await cliFixture(t);
+  const missingScore = run(['score', '--stdin'], matchingJob);
+  assert.equal(missingScore.status, 1);
+  assert.doesNotMatch(missingScore.stderr, /needs migration/i);
+  assert.match(missingScore.stderr, /missing or unreadable|No stored profile|Could not read|secret-tool|Linux profile storage/i);
+
+  // A partial/un-migrated stored profile file still lets profile field read existing fields without failing migration.
+  const { createCipheriv, randomBytes } = await import('node:crypto');
+  const key = randomBytes(32);
+  const keyHex = key.toString('hex');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const legacyProfile = { name: 'Legacy Candidate', email: 'legacy@example.com' };
+  const payload = Buffer.concat([cipher.update(JSON.stringify(legacyProfile), 'utf8'), cipher.final()]);
+  await writeFile(join(directory, 'profile.enc'), JSON.stringify({
+    v: 1,
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: payload.toString('base64'),
+  }), { mode: 0o600 });
+  const envWithKey = {
+    ...isolatedEnv(directory),
+    PATH: '',
+    JOB_APPLICATION_AGENT_PROFILE_KEY: keyHex,
+  };
+  const platformOverride = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'linux' });")}`;
+  const fieldRes = spawnSync(process.execPath, ['--import', platformOverride, script, 'profile', 'field', 'email'], { env: envWithKey, encoding: 'utf8' });
+  assert.equal(fieldRes.status, 0, fieldRes.stderr);
+  assert.deepEqual(JSON.parse(fieldRes.stdout), { email: 'legacy@example.com' });
 });

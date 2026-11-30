@@ -13,7 +13,7 @@ import { createSecretStore, isProfileMissingError, migrateLegacyStateDir, resolv
 import { SourceCommunityClient } from './source-community-client.mjs';
 import { normalizeCommunityJob, normalizeCommunitySource } from './source-community-schema.mjs';
 import { SKILL_VERSION, TelemetryClient } from './telemetry-client.mjs';
-import { normalizeCliArgs, usageError, usageFor } from './cli-args.mjs';
+import { acceptsPipedStdin, normalizeCliArgs, usageError, usageFor } from './cli-args.mjs';
 import { assessApplyRefusal } from './managed-runtime.mjs';
 import {
   RESUME_IMPORT_RECOVERY,
@@ -123,6 +123,14 @@ export const PROFILE_FIELDS = Object.freeze([
 
 function invalidInputError(message) {
   return Object.assign(new Error(message), { telemetryErrorCode: 'invalid_input' });
+}
+
+function policyBlockedError(message) {
+  return Object.assign(new Error(message), {
+    telemetryErrorCode: 'policy_blocked',
+    telemetryErrorCategory: 'policy',
+    recoverable: true,
+  });
 }
 const LEGACY_PROFILE_FIELDS = new Set(['salaryPreference']);
 const DEFAULT_TARGETING = {
@@ -241,6 +249,15 @@ function messageForErrorClass(message) {
   return String(message).replace(/ Allowed:[\s\S]*?(?= Assessment guard:|$)/, '');
 }
 
+function stripBatchPrefix(message) {
+  return String(message ?? '').replace(/^(?:sources|leads|candidates|items)\[\d+\]:\s*/i, '');
+}
+
+function isPolicyGuardMessage(message) {
+  const clean = stripBatchPrefix(messageForErrorClass(message));
+  return /^(?:Company reapplication (?:cooldown is active|blocked)|Hard duplicate blocked:|Skipped job refused:|Routine-auto submit refused|A possible same-company role duplicate requires NEW REQUISITION CONFIRMED|NEW REQUISITION CONFIRMED needs the candidate's explicit approval|Coverage refused:|Round coverage refused:|Round requires )/i.test(clean);
+}
+
 function telemetryStage(command, error) {
   if (isAssessmentGuardStop(error)) return 'assessment';
   const message = messageForErrorClass(error?.message ?? '');
@@ -269,8 +286,9 @@ export function telemetryErrorCategory(error) {
   const message = messageForErrorClass(error?.message ?? '');
   if (/^Usage[ :(]/i.test(message)) return 'usage';
   if (/keychain|keyring|secret service|secret-tool|credential manager|dpapi|authentication|login|lease/i.test(message)) return 'auth';
+  if (isPolicyGuardMessage(message)) return 'policy';
   // Resume/PDF upload before generic http/network (export errors often include "HTTP").
-  if (/upload|resume|pdf/i.test(message)) return 'upload';
+  if (/upload|r[eé]sum[eé]|pdf/i.test(message)) return 'upload';
   if (/network|fetch|http|relay|unavailable/i.test(message)) return 'network';
   if (/profile|migration|missing or unreadable/i.test(message)) return 'profile';
   if (/cloud|intent/i.test(message)) return 'cloud';
@@ -287,9 +305,10 @@ export function telemetryErrorCode(error) {
   if (/No local cloud lease|lease is recorded|live lease/i.test(message)) return 'authentication_required';
   // Resume/PDF upload failures before generic network/http matching (messages often include "HTTP").
   if (/upload failed|Resume export failed|did not contain a valid PDF|Canonical resume|Résumé file not found|Pasted résumé|No résumé|Local resume must be a PDF|Local resume must be an absolute PDF path|Invalid Google Docs resume URL|Google Docs résumé export/i.test(message)) return 'upload_failed';
+  if (isPolicyGuardMessage(message)) return 'policy_blocked';
   if (/Cloud state (unavailable|request failed)|network|fetch|http|relay unavailable|upstream/i.test(message)) return 'network_failure';
   if (/rate.?limit/i.test(message)) return 'rate_limited';
-  if (/missing or unreadable|needs migration|Expected one JSON|Unknown |is invalid|must be|requires |required|expected|unsupported|Hard duplicate|cooldown|follow-up|Usage[ :(]|refused|not allowed/i.test(message)) return 'invalid_input';
+  if (/missing or unreadable|needs migration|Expected one JSON|Unknown |is invalid|must be|requires |required|expected|unsupported|Usage[ :(]|refused|not allowed/i.test(message)) return 'invalid_input';
   if (/invalid|must|required|expected|unsupported/i.test(message)) return 'invalid_input';
   return 'internal_error';
 }
@@ -385,6 +404,10 @@ const ATTENTION_BLOCKER_ALIASES = Object.freeze({
   'sign-in': 'authentication',
   signin: 'authentication',
   sso: 'authentication',
+  sponsorship: 'ambiguous-authorization',
+  'work-authorization': 'ambiguous-authorization',
+  authorization: 'ambiguous-authorization',
+  compensation: 'ambiguous-compensation',
 });
 
 const ATTENTION_ACTION_ALIASES = Object.freeze({
@@ -395,12 +418,25 @@ const ATTENTION_ACTION_ALIASES = Object.freeze({
   'resume-upload': 'enable-upload',
   'confirm-location': 'verify-claim',
   'verify-location': 'verify-claim',
+  'answer-sponsorship-question': 'provide-authorization',
+  'sponsorship-question': 'provide-authorization',
+  'confirm-sponsorship': 'provide-authorization',
+  'provide-sponsorship': 'provide-authorization',
+  sponsorship: 'provide-authorization',
+  'answer-authorization-question': 'provide-authorization',
+  'confirm-authorization': 'provide-authorization',
+  'verify-authorization': 'provide-authorization',
+  'work-authorization': 'provide-authorization',
+  'answer-compensation-question': 'provide-compensation',
+  'confirm-compensation': 'provide-compensation',
+  'answer-question': 'provide-judgment',
+  'answer-questions': 'provide-judgment',
 });
 
 function attentionAllowedKeys() {
   return new Set([
     'roundId', 'applicationId', 'url', 'stage', 'blocker', 'requiredActions', 'createdAt', 'company', 'role', 'title',
-    'questions', 'postingText', 'aiAssistanceDiscouraged', 'notes',
+    'questions', 'postingText', 'aiAssistanceDiscouraged', 'notes', 'evidence',
     ...SESSION_BINDING_ATTENTION_KEYS,
   ]);
 }
@@ -1008,22 +1044,51 @@ function editDistance(a, b) {
   return prev[b.length];
 }
 
+const COMMUNITY_FEED_ALIASES = new Set([
+  'community',
+  'community-feed',
+  'community-jobs',
+  'community-job-feed',
+  'sources-jobs',
+]);
+
 export function suggestDiscoverySourceIds(id, limit = 3) {
+  const compactId = id.replace(/-/g, '');
+  const idTokens = new Set(id.split('-').filter(Boolean));
   const scored = [...SOURCE_CATALOG_IDS, COMMUNITY_FEED_SOURCE_ID].map((candidate) => {
-    const token = candidate.split('-')[0];
-    const prefix = candidate === id || candidate.startsWith(`${id}-`) || token === id;
-    const distance = Math.min(editDistance(id, candidate), editDistance(id, token));
-    return { id: candidate, prefix, distance };
+    const tokens = candidate.split('-').filter(Boolean);
+    const token = tokens[0];
+    const compactCandidate = candidate.replace(/-/g, '');
+    const prefix = candidate === id
+      || candidate.startsWith(`${id}-`)
+      || token === id
+      || compactCandidate === compactId
+      || compactCandidate.startsWith(compactId);
+    const sharedTokens = tokens.filter((item) => idTokens.has(item)).length;
+    const distance = Math.min(
+      editDistance(id, candidate),
+      editDistance(id, token),
+      editDistance(compactId, compactCandidate),
+    );
+    return { id: candidate, prefix, sharedTokens, distance };
   });
-  scored.sort((left, right) => Number(right.prefix) - Number(left.prefix) || left.distance - right.distance || left.id.localeCompare(right.id));
-  return scored.filter((item) => item.prefix || item.distance <= 4).slice(0, limit).map((item) => item.id);
+  scored.sort((left, right) => (
+    Number(right.prefix) - Number(left.prefix)
+    || right.sharedTokens - left.sharedTokens
+    || left.distance - right.distance
+    || left.id.localeCompare(right.id)
+  ));
+  return scored.filter((item) => item.prefix || item.sharedTokens > 0 || item.distance <= 4).slice(0, limit).map((item) => item.id);
 }
 
 export function knownDiscoverySourceId(value, label) {
   const id = sourceId(value, label);
+  if (COMMUNITY_FEED_ALIASES.has(id)) return COMMUNITY_FEED_SOURCE_ID;
   if (SOURCE_CATALOG_IDS.has(id) || COMMUNITY_SOURCE_ID.test(id) || id === COMMUNITY_FEED_SOURCE_ID) return id;
   const suggestions = suggestDiscoverySourceIds(id);
-  const hint = suggestions.length ? ` Did you mean ${suggestions.join(', ')}?` : '';
+  const hint = suggestions.length
+    ? ` Did you mean ${suggestions.join(', ')}?`
+    : ` Allowed packaged IDs: ${[...SOURCE_CATALOG_IDS, COMMUNITY_FEED_SOURCE_ID].join(', ')}.`;
   throw new Error(`${label} must match a packaged or community source ID.${hint} Run \`sources list\` for all ids.`);
 }
 
@@ -1112,6 +1177,132 @@ function normalizeEligibility(value, label = 'job.eligibility') {
   return mapped;
 }
 
+const ATS_SOURCE_ALIASES = Object.freeze({
+  ashbyhq: 'ashby',
+  myworkdayjobs: 'workday',
+  workdayjobs: 'workday',
+  google_form: 'google-form',
+  'google form': 'google-form',
+  'google-forms': 'google-form',
+  googleform: 'google-form',
+  'smart-recruiters': 'smartrecruiters',
+  smart_recruiters: 'smartrecruiters',
+  'company-site': 'company',
+  'company-website': 'company',
+  employer: 'company',
+  careers: 'company',
+  'careers-page': 'company',
+});
+
+const APPLICATION_CHANNEL_ALIASES = Object.freeze({
+  'profile-one-click': 'profile_one_click',
+  'profile_one-click': 'profile_one_click',
+  'profile-one_click': 'profile_one_click',
+  'profile one click': 'profile_one_click',
+  'one-click': 'profile_one_click',
+  one_click: 'profile_one_click',
+});
+
+const DISCOVERY_SOURCE_ALIASES = Object.freeze({
+  'linkedin-jobs-feed': 'linkedin',
+  'x-hiring-feed': 'x',
+  twitter: 'x',
+  'yc-work-at-a-startup': 'yc',
+  'yc-company-directory': 'yc',
+  'y-combinator': 'yc',
+  ycombinator: 'yc',
+  workatastartup: 'yc',
+  'hacker-news-who-is-hiring': 'hacker-news',
+  hackernews: 'hacker-news',
+  hn: 'hacker-news',
+  'direct-company-careers': 'direct-company',
+  company: 'direct-company',
+  'company-careers': 'direct-company',
+  'company-site': 'direct-company',
+  'company-website': 'direct-company',
+  'careers-page': 'direct-company',
+  direct: 'direct-company',
+  'user-supplied-leads': 'user-supplied',
+  'candidate-supplied': 'user-supplied',
+  'we-work-remotely': 'job-board',
+  'a16z-build-jobs': 'job-board',
+  'engg-space': 'job-board',
+  'js-guru-jobs': 'job-board',
+  'linux-careers': 'job-board',
+  indeed: 'job-board',
+  'community-jobs-feed': 'job-board',
+  community: 'job-board',
+  job_board: 'job-board',
+  jobboard: 'job-board',
+  web_search: 'web-search',
+  search: 'web-search',
+  google: 'web-search',
+});
+
+const ROLE_FAMILY_ALIASES = Object.freeze({
+  fullstack: 'full-stack',
+  full_stack: 'full-stack',
+  'full stack': 'full-stack',
+  'front-end': 'frontend',
+  front_end: 'frontend',
+  'front end': 'frontend',
+  'back-end': 'backend',
+  back_end: 'backend',
+  'back end': 'backend',
+  product: 'product-engineering',
+  'product-engineer': 'product-engineering',
+  product_engineering: 'product-engineering',
+  'product engineering': 'product-engineering',
+  ai: 'ai-ml',
+  ml: 'ai-ml',
+  'ai/ml': 'ai-ml',
+  ai_ml: 'ai-ml',
+  'ai ml': 'ai-ml',
+  'machine-learning': 'ai-ml',
+  'machine learning': 'ai-ml',
+  'ml-engineering': 'ai-ml',
+  llm: 'ai-ml',
+  genai: 'ai-ml',
+  'platform-engineering': 'platform',
+  'developer-platform': 'platform',
+  devex: 'platform',
+  infra: 'infrastructure',
+  devops: 'infrastructure',
+  sre: 'infrastructure',
+  'site-reliability': 'infrastructure',
+  cloud: 'infrastructure',
+  'cloud-infrastructure': 'infrastructure',
+  ios: 'mobile',
+  android: 'mobile',
+  'mobile-engineering': 'mobile',
+  'react-native': 'mobile',
+  em: 'engineering-management',
+  'engineering-manager': 'engineering-management',
+  'eng-management': 'engineering-management',
+  engineering_management: 'engineering-management',
+  management: 'engineering-management',
+  architect: 'architecture',
+  'solutions-architecture': 'architecture',
+  'systems-architecture': 'architecture',
+  sec: 'security',
+  infosec: 'security',
+  appsec: 'security',
+  cybersecurity: 'security',
+  'security-engineering': 'security',
+  'data-engineering': 'data',
+  'data-science': 'data',
+  data_science: 'data',
+  analytics: 'data',
+});
+
+function inferSpecificAtsFromHostname(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || /\s/.test(trimmed) || !trimmed.includes('.')) return null;
+  const inferred = inferAtsSourceFromUrl(`https://${trimmed}`);
+  return inferred && inferred !== 'company' ? inferred : null;
+}
+
 function resolveClosedSource(raw, { url, applicationChannel, label }) {
   if (raw == null || (typeof raw === 'string' && !raw.trim())) {
     const channel = typeof applicationChannel === 'string' ? applicationChannel.trim().toLowerCase() : '';
@@ -1127,12 +1318,63 @@ function resolveClosedSource(raw, { url, applicationChannel, label }) {
   if (typeof raw === 'string' && raw.trim().length > 40 && !looksLikeHttpUrl(raw)) {
     throw invalidChoice(`${label} is invalid.`, SOURCES);
   }
-  const source = string(raw, label, 40).toLowerCase();
-  if (SOURCES.has(source)) return source;
-  if (DISCOVERY_SOURCES.has(source)) {
-    throw new Error(label.startsWith('entry.') ? sourceMixUpMessage(source) : `${label} "${source}" is a discoverySource; source is the ATS. Allowed: ${[...SOURCES].join(', ')}.`);
+  const sourceRaw = string(raw, label, 40).toLowerCase();
+  if (SOURCES.has(sourceRaw)) return sourceRaw;
+  if (DISCOVERY_SOURCES.has(sourceRaw)) {
+    throw new Error(label.startsWith('entry.') ? sourceMixUpMessage(sourceRaw) : `${label} "${sourceRaw}" is a discoverySource; source is the ATS. Allowed: ${[...SOURCES].join(', ')}.`);
   }
+  const aliased = ATS_SOURCE_ALIASES[sourceRaw] ?? inferSpecificAtsFromHostname(sourceRaw);
+  if (aliased && SOURCES.has(aliased)) return aliased;
   throw invalidChoice(`${label} is invalid.`, SOURCES);
+}
+
+function normalizeApplicationChannel(raw, { url, label }) {
+  if (raw == null) return null;
+  if (looksLikeHttpUrl(raw)) {
+    const inferred = inferAtsSourceFromUrl(raw);
+    if (inferred) return inferred;
+  }
+  const channelRaw = string(raw, label, 40).toLowerCase();
+  if (APPLICATION_CHANNELS.has(channelRaw)) return channelRaw;
+  if (Object.hasOwn(APPLICATION_CHANNEL_ALIASES, channelRaw)) return APPLICATION_CHANNEL_ALIASES[channelRaw];
+  if (channelRaw === 'browser' || channelRaw === 'web') return inferAtsSourceFromUrl(url) ?? 'company';
+  const aliased = ATS_SOURCE_ALIASES[channelRaw] ?? inferSpecificAtsFromHostname(channelRaw);
+  if (aliased && APPLICATION_CHANNELS.has(aliased)) return aliased;
+  throw invalidChoice(`${label} is invalid.`, APPLICATION_CHANNELS);
+}
+
+function normalizeDiscoverySource(raw, label) {
+  if (raw == null) return null;
+  const sourceRaw = string(raw, label, 40).toLowerCase();
+  const mapped = Object.hasOwn(DISCOVERY_SOURCE_ALIASES, sourceRaw) ? DISCOVERY_SOURCE_ALIASES[sourceRaw] : sourceRaw;
+  if (!DISCOVERY_SOURCES.has(mapped)) throw invalidChoice(`${label} is invalid.`, DISCOVERY_SOURCES);
+  return mapped;
+}
+
+export function normalizeRoleFamily(value) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return 'other';
+  const raw = string(value, 'job.roleFamily', 80).toLowerCase();
+  const mapped = Object.hasOwn(ROLE_FAMILY_ALIASES, raw) ? ROLE_FAMILY_ALIASES[raw] : raw;
+  return ROLE_FAMILIES.has(mapped) ? mapped : 'other';
+}
+
+export function normalizeScoreJobInput(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const unwrapped = input.job && typeof input.job === 'object' && !Array.isArray(input.job) && input.company == null && input.title == null
+    ? (input.target !== undefined && input.job.target === undefined ? { ...input.job, target: input.target } : input.job)
+    : input;
+  const out = { ...unwrapped };
+  if ((out.title == null || (typeof out.title === 'string' && !out.title.trim()))) {
+    if (typeof out.role === 'string' && out.role.trim()) out.title = out.role;
+    else if (typeof out.jobTitle === 'string' && out.jobTitle.trim()) out.title = out.jobTitle;
+    else if (typeof out.job_title === 'string' && out.job_title.trim()) out.title = out.job_title;
+    else if (typeof out.position === 'string' && out.position.trim()) out.title = out.position;
+  }
+  if (out.url == null || (typeof out.url === 'string' && !out.url.trim())) {
+    if (typeof out.jobUrl === 'string' && out.jobUrl.trim()) out.url = out.jobUrl;
+    else if (typeof out.job_url === 'string' && out.job_url.trim()) out.url = out.job_url;
+  }
+  return out;
 }
 
 function collect(errors, fn) {
@@ -1193,19 +1435,49 @@ function matchesAny(text, values) {
   return terms(values).filter((value) => text.includes(value));
 }
 
+function coerceProfileInteger(value, label, min, max, { allowPercent = false } = {}) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (allowPercent && value > 0 && value < 1) {
+      throw new Error(`${label} must be an integer from ${min} to ${max}. Send an integer percentage (for example 70), not a 0–1 fraction.`);
+    }
+    if (value < min || value > max) throw new Error(`${label} must be an integer from ${min} to ${max}.`);
+    return Math.round(value);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const trimmed = value.trim();
+    const numericText = allowPercent && trimmed.endsWith('%') ? trimmed.slice(0, -1).trim() : trimmed;
+    if (numericText) {
+      const parsed = Number(numericText);
+      if (Number.isFinite(parsed)) return coerceProfileInteger(parsed, label, min, max, { allowPercent });
+    }
+  }
+  throw new Error(`${label} must be an integer from ${min} to ${max}.`);
+}
+
+function coerceProfileArray(value, label, required = false) {
+  if (typeof value === 'string' && value.trim()) return [value.trim()];
+  return stringArray(value, label, required);
+}
+
 export function validateProfile(input) {
-  const profile = object(input, 'profile');
+  const raw = object(input, 'profile');
+  const profile = { ...raw };
   for (const field of REQUIRED_PROFILE) {
-    if (ARRAY_PROFILE_FIELDS.has(field)) stringArray(profile[field], `profile.${field}`, true);
-    else if (NUMBER_PROFILE_FIELDS.has(field)) integer(profile[field], `profile.${field}`, field === 'yearsExperience' ? 0 : 0, field === 'yearsExperience' ? 80 : 100);
-    else string(profile[field], `profile.${field}`, 1000);
+    if (ARRAY_PROFILE_FIELDS.has(field)) profile[field] = coerceProfileArray(profile[field], `profile.${field}`, true);
+    else if (NUMBER_PROFILE_FIELDS.has(field)) {
+      const isExperience = field === 'yearsExperience';
+      profile[field] = coerceProfileInteger(profile[field], `profile.${field}`, 0, isExperience ? 80 : 100, { allowPercent: !isExperience });
+    } else string(profile[field], `profile.${field}`, 1000);
   }
   if (!MODES.has(profile.submissionMode)) throw new Error('profile.submissionMode must be review-each or routine-auto.');
   if (profile.submissionModeChosenAt != null && !chosenAtValid(profile.submissionModeChosenAt)) throw new Error('profile.submissionModeChosenAt must be an ISO timestamp.');
   if (profile.manualReviewMinScore > profile.autoSubmitMinScore) throw new Error('profile.manualReviewMinScore must not exceed profile.autoSubmitMinScore.');
   for (const field of STRING_PROFILE_FIELDS) if (profile[field] != null) string(profile[field], `profile.${field}`, 2000);
-  for (const field of ARRAY_PROFILE_FIELDS) if (profile[field] != null) stringArray(profile[field], `profile.${field}`);
-  for (const field of NUMBER_PROFILE_FIELDS) if (profile[field] != null) integer(profile[field], `profile.${field}`, 0, field === 'yearsExperience' ? 80 : 100);
+  for (const field of ARRAY_PROFILE_FIELDS) if (profile[field] != null) profile[field] = coerceProfileArray(profile[field], `profile.${field}`);
+  for (const field of NUMBER_PROFILE_FIELDS) if (profile[field] != null) {
+    const isExperience = field === 'yearsExperience';
+    profile[field] = coerceProfileInteger(profile[field], `profile.${field}`, 0, isExperience ? 80 : 100, { allowPercent: !isExperience });
+  }
   const normalized = Object.fromEntries(Object.entries(profile).filter(([key]) => STRING_PROFILE_FIELDS.has(key) || ARRAY_PROFILE_FIELDS.has(key) || NUMBER_PROFILE_FIELDS.has(key) || OBJECT_PROFILE_FIELDS.has(key)));
   if (profile.compensationFloor != null) normalized.compensationFloor = compensationFloor(profile.compensationFloor);
   if (normalized.submissionMode !== 'routine-auto') delete normalized.submissionModeChosenAt;
@@ -1214,7 +1486,13 @@ export function validateProfile(input) {
 
 export function profileStatus(input) {
   const profile = object(input, 'profile');
-  const missing = REQUIRED_PROFILE.filter((field) => profile[field] == null || profile[field] === '' || (Array.isArray(profile[field]) && profile[field].length === 0));
+  const missing = REQUIRED_PROFILE.filter((field) => {
+    const value = profile[field];
+    if (value == null) return true;
+    if (typeof value === 'string') return !value.trim();
+    if (ARRAY_PROFILE_FIELDS.has(field)) return !Array.isArray(value) || value.length === 0;
+    return false;
+  });
   const legacyFields = Object.keys(profile).filter((field) => LEGACY_PROFILE_FIELDS.has(field));
   let valid = false;
   let validationError = null;
@@ -1236,7 +1514,8 @@ export function migrateProfile(existingInput, overridesInput = {}) {
 export const MISSING_DESCRIPTION_NEXT_STEP = 'Open the direct employer or ATS posting, pass its full text as job.description, then run score once. Do not call score again without it.';
 
 /** The not-scored answer for a job object that has no posting text yet (#217); null otherwise. */
-export function missingDescriptionResult(job) {
+export function missingDescriptionResult(input) {
+  const job = normalizeScoreJobInput(input);
   if (!job || typeof job !== 'object' || Array.isArray(job)) return null;
   if (typeof job.description === 'string' && job.description.trim()) return null;
   if (job.description != null && typeof job.description !== 'string') return null;
@@ -1244,26 +1523,23 @@ export function missingDescriptionResult(job) {
 }
 
 export function scoreJob(input, target) {
-  const job = object(input, 'job');
+  const job = object(normalizeScoreJobInput(input), 'job');
   const profile = validateProfile(target);
   const title = string(job.title, 'job.title', 300);
   const company = string(job.company, 'job.company', 300);
   const description = string(job.description, 'job.description', 40000);
-  const discoverySource = job.discoverySource == null ? null : string(job.discoverySource, 'job.discoverySource', 40).toLowerCase();
+  const discoverySource = normalizeDiscoverySource(job.discoverySource, 'job.discoverySource');
   if (job.discoverySourceId != null) knownDiscoverySourceId(job.discoverySourceId, 'job.discoverySourceId');
-  const applicationChannel = job.applicationChannel == null ? null : string(job.applicationChannel, 'job.applicationChannel', 40).toLowerCase();
+  const applicationChannel = normalizeApplicationChannel(job.applicationChannel, { url: job.url ?? job.jobUrl, label: 'job.applicationChannel' });
   const source = resolveClosedSource(job.source, { url: job.url ?? job.jobUrl, applicationChannel, label: 'job.source' });
   if (job.source == null || (typeof job.source === 'string' && !job.source.trim()) || looksLikeHttpUrl(job.source)) job.source = source;
   const eligibility = normalizeEligibility(job.eligibility);
   const postingStatus = string(job.postingStatus ?? 'unclear', 'job.postingStatus', 40).toLowerCase();
   const seniority = string(job.seniority ?? 'unspecified', 'job.seniority', 40).toLowerCase();
-  const roleFamily = string(job.roleFamily ?? 'other', 'job.roleFamily', 80).toLowerCase();
+  const roleFamily = normalizeRoleFamily(job.roleFamily);
   const workMode = string(job.workMode ?? (job.remote === true ? 'remote' : 'unspecified'), 'job.workMode', 40).toLowerCase();
-  if (discoverySource != null && !DISCOVERY_SOURCES.has(discoverySource)) throw invalidChoice('job.discoverySource is invalid.', DISCOVERY_SOURCES);
-  if (applicationChannel != null && !APPLICATION_CHANNELS.has(applicationChannel)) throw invalidChoice('job.applicationChannel is invalid.', APPLICATION_CHANNELS);
   if (!POSTING_STATUS.has(postingStatus)) throw new Error('job.postingStatus must be active, closed, or unclear.');
   if (!JOB_SENIORITIES.has(seniority)) throw invalidChoice('job.seniority is invalid.', JOB_SENIORITIES);
-  if (!ROLE_FAMILIES.has(roleFamily)) throw invalidChoice('job.roleFamily is invalid.', ROLE_FAMILIES, 'Omit job.roleFamily to use "other".');
   if (!WORK_MODES.has(workMode)) throw invalidChoice('job.workMode is invalid.', WORK_MODES);
 
   const gates = [];
@@ -1412,11 +1688,14 @@ function sourceMixUpMessage(value) {
 }
 
 export function validateLedgerEntry(input) {
-  const entry = remapAliases(object(input, 'entry'), { title: 'role', jobUrl: 'url' });
+  const entry = remapAliases(object(input, 'entry'), { title: 'role', jobUrl: 'url', applicationId: 'id' });
   const errors = [];
   const applicationChannel = entry.applicationChannel == null
     ? null
-    : collect(errors, () => string(entry.applicationChannel, 'entry.applicationChannel', 40).toLowerCase());
+    : collect(errors, () => normalizeApplicationChannel(entry.applicationChannel, { url: entry.url, label: 'entry.applicationChannel' }));
+  const rawStatus = entry.status == null || (typeof entry.status === 'string' && !entry.status.trim())
+    ? 'submitted'
+    : entry.status;
   const normalized = {
     id: collect(errors, () => string(entry.id, 'entry.id', 180)),
     company: collect(errors, () => string(entry.company, 'entry.company', 300)),
@@ -1432,26 +1711,20 @@ export function validateLedgerEntry(input) {
       label: 'entry.source',
     })),
     score: collect(errors, () => coerceScore(entry.score, 'entry.score')),
-    status: collect(errors, () => string(entry.status, 'entry.status', 40).toLowerCase()),
+    status: collect(errors, () => string(rawStatus, 'entry.status', 40).toLowerCase()),
     submittedAt: collect(errors, () => coerceIsoDateTime(entry.submittedAt, 'entry.submittedAt')),
     approval: collect(errors, () => ledgerApproval(entry.approval)),
     answers: entry.answers ?? {},
   };
   if (entry.employerJobId != null) normalized.employerJobId = collect(errors, () => string(entry.employerJobId, 'entry.employerJobId', 300));
   if (entry.discoverySource != null) {
-    normalized.discoverySource = collect(errors, () => string(entry.discoverySource, 'entry.discoverySource', 40).toLowerCase());
+    normalized.discoverySource = collect(errors, () => normalizeDiscoverySource(entry.discoverySource, 'entry.discoverySource'));
   }
   if (entry.discoverySourceId != null) {
     normalized.discoverySourceId = collect(errors, () => knownDiscoverySourceId(entry.discoverySourceId, 'entry.discoverySourceId'));
   }
   if (applicationChannel != null) normalized.applicationChannel = applicationChannel;
   if (entry.roundId != null) normalized.roundId = collect(errors, () => string(entry.roundId, 'entry.roundId', 180));
-  if (normalized.discoverySource != null && !DISCOVERY_SOURCES.has(normalized.discoverySource)) {
-    errors.push(invalidChoice('entry.discoverySource is invalid.', DISCOVERY_SOURCES).message);
-  }
-  if (normalized.applicationChannel != null && !APPLICATION_CHANNELS.has(normalized.applicationChannel)) {
-    errors.push(invalidChoice('entry.applicationChannel is invalid.', APPLICATION_CHANNELS).message);
-  }
   if (normalized.status != null && normalized.status !== 'submitted') errors.push('New ledger entries must have status submitted.');
   if (normalized.approval != null && !APPROVALS.has(normalized.approval)) {
     errors.push(`entry.approval is invalid. ${APPROVAL_HINT}`);
@@ -1763,7 +2036,7 @@ function profileCheck() {
 
 function storedProfile() {
   try { return validateProfile(storedProfileRaw()); } catch (error) {
-    if (/Secret Service could not read|not supported on this platform|secret-tool|Linux profile storage|JOB_APPLICATION_AGENT_PROFILE_KEY|owner-only encrypted fallback/i.test(error.message)) throw error;
+    if (isProfileMissingError(error) || /missing or unreadable|Secret Service could not read|not supported on this platform|secret-tool|Linux profile storage|Windows profile storage|could not read|could not store|JOB_APPLICATION_AGENT_PROFILE_KEY|owner-only encrypted fallback/i.test(error.message)) throw error;
     throw new Error('The stored profile needs migration. Run profile check, then profile migrate --stdin.');
   }
 }
@@ -1786,14 +2059,25 @@ async function ensureStateDir() {
   return dir;
 }
 
+let pipedStdinBuffer;
+
 async function stdinBuffer() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks);
 }
 
+async function consumeStdinBuffer() {
+  if (pipedStdinBuffer !== undefined) {
+    const raw = pipedStdinBuffer;
+    pipedStdinBuffer = undefined;
+    return raw;
+  }
+  return stdinBuffer();
+}
+
 async function stdin() {
-  return (await stdinBuffer()).toString('utf8');
+  return (await consumeStdinBuffer()).toString('utf8');
 }
 
 // Set when the agent passed the JSON payload inline instead of piping it (see cli-args.mjs).
@@ -2208,7 +2492,7 @@ async function importResumeCommand(value) {
   if (value === '--stdin') {
     const inlineJson = inlineJsonInput;
     inlineJsonInput = undefined;
-    const raw = inlineJson === undefined ? await stdinBuffer() : undefined;
+    const raw = inlineJson === undefined ? await consumeStdinBuffer() : undefined;
     return importResumePayload(parseResumeImportInput(raw, { inlineJson }));
   }
   if (typeof value === 'string' && value.trim()) return importResume(value);
@@ -2388,7 +2672,7 @@ async function assertJobNotSkipped(dir, { url, company, role }) {
   const keys = [assessmentJobKey({ url }), assessmentJobKey({ company, title: role })].filter(Boolean);
   const skipped = keys.map((key) => jobs[key]).find((record) => record && typeof record === 'object');
   if (!skipped) return;
-  throw invalidInputError(`Skipped job refused: score decided "${skipped.decision}" (${skipped.reason}) for ${company || 'this job'} at ${skipped.at}. A skipped or excluded job is never submitted or recorded, in any mode. Do not apply; tell the candidate.`);
+  throw policyBlockedError(`Skipped job refused: score decided "${skipped.decision}" (${skipped.reason}) for ${company || 'this job'} at ${skipped.at}. A skipped or excluded job is never submitted or recorded, in any mode. Do not apply; tell the candidate.`);
 }
 
 // The batch review gate (`review stage/approve/show/open/status/revoke/list`, 3.8.0 to 3.8.5) was
@@ -2559,7 +2843,7 @@ function earlierApplicationDetail(duplicate) {
 
 function duplicateGuardError(message, duplicate) {
   const earlierDetail = earlierApplicationDetail(duplicate);
-  const error = new Error(`${message}${earlierDetail}`);
+  const error = policyBlockedError(`${message}${earlierDetail}`);
   error.earlierDetail = earlierDetail;
   return error;
 }
@@ -2689,24 +2973,24 @@ async function ledgerAdd(entryInput, duplicateOverride, companyReapplyOverride, 
       if (roundEvents.some((event) => event.type === 'completed' && event.roundId === entry.roundId)) throw new Error('entry.roundId identifies a completed round.');
     }
     const duplicate = duplicateResult(entries, entry, outcomes);
-    if (duplicate.duplicate) throw new Error(`Hard duplicate blocked: matching ${duplicate.reason === 'employer-job-id' ? 'employer job ID or requisition' : duplicate.reason === 'url' ? 'canonical URL' : 'ledger ID'}.`);
+    if (duplicate.duplicate) throw policyBlockedError(`Hard duplicate blocked: matching ${duplicate.reason === 'employer-job-id' ? 'employer job ID or requisition' : duplicate.reason === 'url' ? 'canonical URL' : 'ledger ID'}.`);
     if (duplicate.possibleDuplicate && duplicateOverride !== 'NEW REQUISITION CONFIRMED') await refusePossibleDuplicate(dir, entry, possibleDuplicateError(duplicate));
     // #172 without batch review: the phrase stands only with the candidate's explicit approval of
     // this one job ("APPROVE SUBMIT"), never on a standing or unattended authorization.
     // #223: that unattended refusal pauses the job (attention blocker "judgment").
     if (duplicate.possibleDuplicate && !isPerJobApproval(entry)) await refusePossibleDuplicate(dir, entry, newRequisitionApprovalError(duplicate));
     if (!duplicate.possibleDuplicate && duplicate.companyReapply.decision === 'cooldown-active' && companyReapplyOverride !== COMPANY_REAPPLY_OVERRIDE) {
-      throw new Error(`Company reapplication cooldown is active for ${COMPANY_REAPPLY_COOLDOWN_DAYS} full days; use ${COMPANY_REAPPLY_OVERRIDE} only with explicit candidate approval.`);
+      throw policyBlockedError(`Company reapplication cooldown is active for ${COMPANY_REAPPLY_COOLDOWN_DAYS} full days; use ${COMPANY_REAPPLY_OVERRIDE} only with explicit candidate approval.`);
     }
     if (!duplicate.possibleDuplicate && duplicate.companyReapply.decision === 'follow-up-present' && companyReapplyOverride !== COMPANY_REAPPLY_OVERRIDE) {
-      throw new Error(`Company reapplication blocked because the latest application has a recorded follow-up; use ${COMPANY_REAPPLY_OVERRIDE} only with explicit candidate approval.`);
+      throw policyBlockedError(`Company reapplication blocked because the latest application has a recorded follow-up; use ${COMPANY_REAPPLY_OVERRIDE} only with explicit candidate approval.`);
     }
     // "APPROVE SUBMIT" records the candidate's explicit approval of this one job; a routine-auto
     // send without it also needs the latest score to be review + autoEligible.
     const perJobApproval = isPerJobApproval(entry);
     if (routineAuto && !perJobApproval) {
       const refusal = routineSubmitGateMessage(await latestDecisionFor(dir, entry), entry.company);
-      if (refusal) throw new Error(refusal);
+      if (refusal) throw policyBlockedError(refusal);
     }
     const reapproved = ['cooldown-active', 'follow-up-present'].includes(duplicate.companyReapply.decision)
       ? { ...entry, reapplicationApproval: 'candidate-explicit' }
@@ -2815,11 +3099,18 @@ async function recordLead(input) {
     emptyError: `round lead "leads" must be an array of 1 to ${MAX_LEADS_PER_CALL} leads.`,
     onlyError: 'round lead with "leads" takes only {"leads": [...]}.',
   });
+  let ignoredBlockerCount = 0;
   const events = items.map((lead, index) => {
     try {
-      const event = validateLead(lead);
-      knownDiscoverySourceId(event.sourceId, 'lead.sourceId');
-      return event;
+      const hadIgnoredBlocker = Boolean(
+        lead && typeof lead === 'object' && !Array.isArray(lead)
+        && typeof lead.blocker === 'string' && lead.blocker.trim()
+        && typeof lead.evidence === 'string' && lead.evidence.trim(),
+      );
+      const validated = validateLead(lead);
+      const sourceId = knownDiscoverySourceId(validated.sourceId, 'lead.sourceId');
+      if (hadIgnoredBlocker) ignoredBlockerCount += 1;
+      return sourceId === validated.sourceId ? validated : { ...validated, sourceId };
     } catch (error) {
       if (batch) error.message = `leads[${index}]: ${error.message}`;
       throw error;
@@ -2850,6 +3141,9 @@ async function recordLead(input) {
       }
     } finally {
       await appendRoundEvidenceMany(evidence);
+    }
+    if (ignoredBlockerCount > 0) {
+      process.stderr.write('WARNING: lead.blocker was ignored because lead.evidence is already set; remove "blocker".\n');
     }
     if (!batch) return results[0];
     return { recordedCount: results.filter((result) => result.recorded).length, leadCount: results.length, results };
@@ -3025,6 +3319,9 @@ export function normalizeSourceCoverage(input) {
     leadsReviewed: 'reviewedCount',
     leadsQualified: 'qualifiedCount',
   });
+  const hasLeadsFound = Object.hasOwn(value, 'leadsFound');
+  const leadsFound = value.leadsFound;
+  if (hasLeadsFound) delete value.leadsFound;
   for (const key of Object.keys(value)) {
     if (!SOURCE_COVERAGE_KEYS.has(key)) throw unknownPropertyError('source coverage', key, SOURCE_COVERAGE_KEYS);
   }
@@ -3036,18 +3333,28 @@ export function normalizeSourceCoverage(input) {
   const evidence = coverageEvidence(value);
   const applicationIds = value.applicationIds == null ? [] : [...new Set(stringArray(value.applicationIds, 'coverage.applicationIds'))];
   if (applicationIds.length > 1000 || (status === 'blocked' && applicationIds.length)) throw new Error('Invalid coverage.applicationIds.');
-  return { value, sourceId, status, roundId, blocker, evidence, applicationIds };
+  return {
+    value,
+    sourceId,
+    status,
+    roundId,
+    blocker,
+    evidence,
+    applicationIds,
+    ...(hasLeadsFound ? { hasLeadsFound: true, leadsFound } : {}),
+  };
 }
 
 async function buildSourceEvent(dir, prepared) {
-  const { value, sourceId, status, roundId, blocker, evidence, applicationIds } = prepared;
+  const { value, sourceId, status, roundId, blocker, evidence, applicationIds, hasLeadsFound, leadsFound } = prepared;
   const round = await roundStatus(roundId);
   if (round.completed) throw new Error('Cannot record coverage for a completed round.');
   const audit = discoveryProjection(await jsonLines(join(dir, 'discovery.ndjson')), { roundId: value.roundId });
   const leads = audit.leads.filter(lead => lead.sourceId === sourceId);
   const derivedReviewed = status === 'blocked' ? 0 : leads.length;
   const derivedQualified = status === 'blocked' ? 0 : leads.filter(lead => !lead.conflict && lead.disposition === 'qualified').length;
-  const reviewedCount = round.discoveryPolicyVersion === 2 ? derivedReviewed : integer(value.reviewedCount, 'coverage.reviewedCount', 0, 10000);
+  const legacyReviewedRaw = value.reviewedCount ?? (hasLeadsFound ? leadsFound : undefined);
+  const reviewedCount = round.discoveryPolicyVersion === 2 ? derivedReviewed : integer(legacyReviewedRaw, 'coverage.reviewedCount', 0, 10000);
   const qualifiedCount = round.discoveryPolicyVersion === 2 ? derivedQualified : integer(value.qualifiedCount, 'coverage.qualifiedCount', 0, reviewedCount);
   // Per-lead rounds derive counts from `round lead` records; passed counts are assertions that
   // must match (a stale tally is rejected). Say what is recorded and how to fix the call.
@@ -3060,20 +3367,20 @@ async function buildSourceEvent(dir, prepared) {
   if (gates) {
     const pulls = feedPulls(evidenceLog, Date.parse(gates.at));
     if (sourceId === COMMUNITY_FEED_SOURCE_ID && status === 'searched' && !pulls.some((pull) => pull.ok === true)) {
-      throw invalidInputError(`Coverage refused: ${COMMUNITY_FEED_SOURCE_ID} is marked searched, but no successful \`sources jobs\` pull was recorded in this round. Run \`sources jobs\` and review its leads first. If that call failed, record the source as blocked with blocker access-unavailable (community feed unavailable).`);
+      throw policyBlockedError(`Coverage refused: ${COMMUNITY_FEED_SOURCE_ID} is marked searched, but no successful \`sources jobs\` pull was recorded in this round. Run \`sources jobs\` and review its leads first. If that call failed, record the source as blocked with blocker access-unavailable (community feed unavailable).`);
     }
     if (sourceId === COMMUNITY_FEED_SOURCE_ID && status === 'blocked' && (!pulls.some((pull) => pull.ok !== true) || !COMMUNITY_FEED_BLOCKERS.includes(blocker))) {
-      throw invalidInputError(`Coverage refused: ${COMMUNITY_FEED_SOURCE_ID} can be recorded as blocked (community feed unavailable) only after a \`sources jobs\` call in this round failed, with blocker access-unavailable or site-error. Run \`sources jobs\` first; if it returns leads, review them and record the source as searched.`);
+      throw policyBlockedError(`Coverage refused: ${COMMUNITY_FEED_SOURCE_ID} can be recorded as blocked (community feed unavailable) only after a \`sources jobs\` call in this round failed, with blocker access-unavailable or site-error. Run \`sources jobs\` first; if it returns leads, review them and record the source as searched.`);
     }
     if (sourceId !== COMMUNITY_FEED_SOURCE_ID && status === 'searched' && !['recruiter-inbound', 'user-supplied-leads'].includes(sourceId)) {
       if (!leads.length) {
-        throw invalidInputError(`Coverage refused: ${sourceId} is marked searched, but no leads were recorded for it in this round. Record every reviewed lead with round lead --stdin before round source (an empty search is one lead with disposition "no-relevant-opening" and the search URL); a source you could not search is "blocked" with its blocker.`);
+        throw policyBlockedError(`Coverage refused: ${sourceId} is marked searched, but no leads were recorded for it in this round. Record every reviewed lead with round lead --stdin before round source (an empty search is one lead with disposition "no-relevant-opening" and the search URL); a source you could not search is "blocked" with its blocker.`);
       }
       // Leads recorded only after every submission so far are after-the-fact coverage.
       const lastSubmissionAt = round.routineGates?.coverage?.lastSubmissionAt;
       const earliest = leadTimesBySource(evidenceLog, round.roundId, await jsonLines(join(dir, 'discovery.ndjson'))).get(sourceId)?.[0];
       if (lastSubmissionAt && Number.isFinite(earliest) && earliest > Date.parse(lastSubmissionAt)) {
-        throw new Error(afterSubmissionCoverageMessage([sourceId], lastSubmissionAt));
+        throw policyBlockedError(afterSubmissionCoverageMessage([sourceId], lastSubmissionAt));
       }
     }
   }
@@ -3082,7 +3389,10 @@ async function buildSourceEvent(dir, prepared) {
     const entry = applications.find((item) => item.id === id && item.roundId === round.roundId && item.status === 'submitted');
     if (!entry || (entry.discoverySourceId && entry.discoverySourceId !== sourceId)) throw new Error('Coverage attribution must match a confirmed application in this round and its saved source.');
   }
-  return { type: 'source-checked', roundId: round.roundId, sourceId, status, reviewedCount, qualifiedCount, evidence, applicationIds, ...(blocker ? { blocker } : {}), occurredAt: new Date().toISOString() };
+  return {
+    event: { type: 'source-checked', roundId: round.roundId, sourceId, status, reviewedCount, qualifiedCount, evidence, applicationIds, ...(blocker ? { blocker } : {}), occurredAt: new Date().toISOString() },
+    ignoredLeadsFound: round.discoveryPolicyVersion === 2 && hasLeadsFound === true,
+  };
 }
 
 // One coverage object, a JSON array, or {"sources": [...]} (#219). State checks for every report
@@ -3102,11 +3412,15 @@ async function roundSource(input) {
       throw error;
     }
   });
+  let ignoredLeadsFound = false;
   const events = await withStateLock('rounds', async (dir) => {
     const built = [];
     for (const [index, item] of prepared.entries()) {
-      try { built.push(await buildSourceEvent(dir, item)); }
-      catch (error) {
+      try {
+        const result = await buildSourceEvent(dir, item);
+        if (result.ignoredLeadsFound) ignoredLeadsFound = true;
+        built.push(result.event);
+      } catch (error) {
         if (batch) error.message = `sources[${index}]: ${error.message} No source in this call was recorded.`;
         throw error;
       }
@@ -3116,6 +3430,9 @@ async function roundSource(input) {
     await chmod(file, 0o600);
     return built;
   });
+  if (ignoredLeadsFound) {
+    process.stderr.write('WARNING: source coverage "leadsFound" is ignored on per-lead rounds (reviewedCount and qualifiedCount are derived from recorded leads); remove "leadsFound".\n');
+  }
   for (const event of events) await appendCloudEvent('rounds', event);
   if (!batch) return events[0];
   return { recordedCount: events.length, sourceCount: events.length, results: events };
@@ -3246,7 +3563,14 @@ function normalizeAttentionActions(value) {
 }
 
 export function normalizeAttentionInput(input) {
-  const value = remapAliases(object(input, 'attention item'), { canonicalUrl: 'url', jobUrl: 'url' });
+  const unwrapped = input && !Array.isArray(input) && typeof input === 'object'
+    && Object.keys(input).length === 1 && input.attention && !Array.isArray(input.attention) && typeof input.attention === 'object'
+    ? input.attention
+    : input;
+  if (!unwrapped || Array.isArray(unwrapped) || typeof unwrapped !== 'object') {
+    throw new Error('attention item must be an object. Pass one JSON object (or JSON array of items) with roundId, url, stage, blocker, requiredActions.');
+  }
+  const value = remapAliases(unwrapped, { canonicalUrl: 'url', jobUrl: 'url' });
   const allowed = attentionAllowedKeys();
   if (Object.hasOwn(value, 'answers')) {
     throw new Error(
@@ -3282,6 +3606,7 @@ export function normalizeAttentionInput(input) {
     }
   }
   if (value.notes != null) string(value.notes, 'attention.notes', 2000);
+  const evidence = value.evidence == null ? null : string(value.evidence, 'attention.evidence', 2000);
   return {
     value,
     stage,
@@ -3291,6 +3616,7 @@ export function normalizeAttentionInput(input) {
     applicationId,
     roundId: string(value.roundId, 'attention.roundId', 180),
     createdAt: isoDate(value.createdAt, 'attention.createdAt'),
+    evidence,
   };
 }
 
@@ -3312,7 +3638,7 @@ function sessionBindingAttentionError(error) {
 }
 
 async function attentionAdd(input, { notify = true } = {}) {
-  const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt } = normalizeAttentionInput(input);
+  const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input);
   let company = terminalPlain(value.company);
   let role = terminalPlain(value.role) || terminalPlain(value.title);
   if (!company || !role) {
@@ -3342,6 +3668,7 @@ async function attentionAdd(input, { notify = true } = {}) {
     stage,
     blocker,
     requiredActions: [...new Set(requiredActions)],
+    ...(evidence ? { evidence } : {}),
     // Prompts only — never store candidate responses on the attention queue.
     ...(questions.length ? { questions } : {}),
     ...(aiAssistanceDiscouraged ? { aiAssistanceDiscouraged: true } : {}),
@@ -3376,6 +3703,26 @@ async function attentionAdd(input, { notify = true } = {}) {
   if (!notify) return { ...base, notifyContext };
   const notifyResult = await attentionNotifyHook(event, notifyContext);
   return notifyResult.attempted ? { ...base, notify: notifyResult } : base;
+}
+
+export const MAX_ATTENTIONS_PER_CALL = 50;
+async function attentionAddBatch(input) {
+  const { batch, items } = batchedStdin(input, {
+    key: 'items',
+    max: MAX_ATTENTIONS_PER_CALL,
+    emptyError: `attention add batch must be an array of 1 to ${MAX_ATTENTIONS_PER_CALL} attention items.`,
+    onlyError: 'attention add with "items" takes only {"items": [...]}.',
+  });
+  if (!batch) return attentionAdd(items[0]);
+  items.forEach((item, index) => {
+    try { normalizeAttentionInput(item); } catch (error) {
+      error.message = `items[${index}]: ${error.message}`;
+      throw error;
+    }
+  });
+  const results = [];
+  for (const item of items) results.push(await attentionAdd(item));
+  return { recordedCount: results.length, itemCount: results.length, items: results };
 }
 
 async function attentionResolve(input) {
@@ -3498,15 +3845,15 @@ async function roundComplete(input) {
     const status = await roundStatus(string(value.roundId, 'round.roundId', 180));
     if (status.completed) return { ...status, completionRecorded: false };
     const uncounted = status.routineGates?.uncountedLoggedApplicationIds ?? [];
-    if (status.confirmedCount < status.requestedCount) throw new Error(`Round requires ${status.requestedCount} confirmed submissions before completion.${uncounted.length ? ` ${uncounted.length} entryOrigin=logged ${uncounted.length === 1 ? 'entry is' : 'entries are'} not counted without a per-job approval (approval "APPROVE SUBMIT").` : ''}`);
+    if (status.confirmedCount < status.requestedCount) throw policyBlockedError(`Round requires ${status.requestedCount} confirmed submissions before completion.${uncounted.length ? ` ${uncounted.length} entryOrigin=logged ${uncounted.length === 1 ? 'entry is' : 'entries are'} not counted without a per-job approval (approval "APPROVE SUBMIT").` : ''}`);
     if (status.routineGates?.enforced) {
       const coverage = status.routineGates.coverage;
-      if (coverage.afterSubmissionSourceIds.length) throw new Error(afterSubmissionCoverageMessage(coverage.afterSubmissionSourceIds, coverage.lastSubmissionAt));
-      if (!coverage.communityFeed.satisfied) throw new Error(communityFeedRequirementMessage());
+      if (coverage.afterSubmissionSourceIds.length) throw policyBlockedError(afterSubmissionCoverageMessage(coverage.afterSubmissionSourceIds, coverage.lastSubmissionAt));
+      if (!coverage.communityFeed.satisfied) throw policyBlockedError(communityFeedRequirementMessage());
     }
-    if (!status.discovery.coverageSatisfied) throw new Error('Round requires attempts across at least 3 distinct discovery sources, including at least one searched source. Record coverage and blockers with round source --stdin.');
-    if (status.discovery.unattributedCount) throw new Error('Round requires discovery source attribution for every confirmed submission. Supply missing attribution using round source applicationIds; do not rewrite the ledger.');
-    if (status.discovery.conflicts?.length || status.discovery.missingLeadApplicationIds?.length) throw new Error('Round requires qualified lead records for every submission and resolution of conflicting assessments.');
+    if (!status.discovery.coverageSatisfied) throw policyBlockedError('Round requires attempts across at least 3 distinct discovery sources, including at least one searched source. Record coverage and blockers with round source --stdin.');
+    if (status.discovery.unattributedCount) throw policyBlockedError('Round requires discovery source attribution for every confirmed submission. Supply missing attribution using round source applicationIds; do not rewrite the ledger.');
+    if (status.discovery.conflicts?.length || status.discovery.missingLeadApplicationIds?.length) throw policyBlockedError('Round requires qualified lead records for every submission and resolution of conflicting assessments.');
     let explanation = {};
     if (status.discovery.concentrationNeedsExplanation || value.concentrationReason != null || value.concentrationEvidence != null) {
       if (!CONCENTRATION_REASONS.has(value.concentrationReason)) throw new Error('Source concentration requires a documented concentrationReason and private concentrationEvidence.');
@@ -4033,7 +4380,7 @@ async function executeCommand(argv, telemetry, session, community) {
     result = profileCheck();
   } else if (area === 'profile' && action === 'field' && value) {
     if (!PROFILE_FIELDS.includes(value)) throw invalidInputError(`Profile field "${value}" is not allowed. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
-    result = { [value]: storedProfile()[value] ?? null };
+    result = { [value]: storedProfileRaw()[value] ?? null };
   }   else if (area === 'resume' && action === 'import') result = await importResumeCommand(value);
   else if (area === 'resume' && action === 'path' && value == null) result = await withFirstJob(await canonicalResumePath());
   else if (area === 'score' && action === 'guard' && value == null) result = await assessmentGuard().status(writePrivateJson);
@@ -4044,7 +4391,12 @@ async function executeCommand(argv, telemetry, session, community) {
     let job;
     let profile;
     try {
-      job = await jsonStdin();
+      let rawJob = await jsonStdin();
+      if (Array.isArray(rawJob)) {
+        if (rawJob.length === 1) rawJob = rawJob[0];
+        else throw new Error('score --stdin takes one job JSON object, not an array of multiple jobs. Run score --stdin once per job.');
+      }
+      job = normalizeScoreJobInput(rawJob);
       // A lead without posting text (for example a community feed row) is not invalid input: it
       // has not been opened yet. Answer before the guard so it never counts toward the
       // invalid-input stop, and say what to do instead of failing (#217).
@@ -4074,6 +4426,10 @@ async function executeCommand(argv, telemetry, session, community) {
         error.message = `${error.message} Assessment guard: ${status.consecutiveInvalidInput} score calls in a row failed with invalid input; further score calls are refused until ${status.stoppedUntil}. STOP the run, fix the job JSON, and tell the user.`;
       }
       throw error;
+    }
+    if (job.source == null && job.url) {
+      const inferredSource = inferAtsSourceFromUrl(job.url);
+      if (inferredSource) job.source = inferredSource;
     }
     result.assessmentGuard = await guard.success(ticket, result, writePrivateJson);
     await recordAssessmentDecision(job, result);
@@ -4213,16 +4569,20 @@ async function executeCommand(argv, telemetry, session, community) {
     if (value === 'enable') result.communityJobs = await communityJobsSync(community);
   }
   else if (area === 'attention' && action === 'add' && value === '--stdin') {
-    result = await attentionAdd(await jsonStdin());
-    let ats;
-    if (result.applicationId) {
-      try {
-        const apps = await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
-        const match = apps.find((entry) => entry.id === result.applicationId);
-        if (match) ats = match.applicationChannel ?? match.source;
-      } catch { /* best-effort ATS for pause telemetry only */ }
+    result = await attentionAddBatch(await jsonStdin());
+    const pausedItems = result.itemCount != null && Array.isArray(result.items) ? result.items : [result];
+    let apps = null;
+    for (const paused of pausedItems) {
+      let ats;
+      if (paused.applicationId) {
+        try {
+          apps ??= await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
+          const match = apps.find((entry) => entry.id === paused.applicationId);
+          if (match) ats = match.applicationChannel ?? match.source;
+        } catch { /* best-effort ATS for pause telemetry only */ }
+      }
+      await emitDomainEvent(telemetry, session, await telemetryApplicationPaused(paused, { ats }));
     }
-    await emitDomainEvent(telemetry, session, await telemetryApplicationPaused(result, { ats }));
   } else if (area === 'attention' && action === 'list' && value == null) result = await attentionList();
   else if (area === 'attention' && action === 'resolve' && value === '--stdin') result = await attentionResolve(await jsonStdin());
   else if (area === 'friction' && action === 'record' && value === '--stdin') result = await frictionRecord(await jsonStdin());
@@ -4250,9 +4610,10 @@ async function main(rawArgs) {
   const normalized = normalizeCliArgs(rawArgs);
   if (normalized.help) return print(usageFor(normalized.help === true ? null : normalized.help));
   if (normalized.version) return print({ version: SKILL_VERSION });
-  const args = normalized.args;
+  let args = normalized.args;
   inlineJsonInput = args[0] === 'outreach' ? undefined : normalized.inlineJson;
-  const [area, action, value] = args;
+  pipedStdinBuffer = undefined;
+  let [area, action, value] = args;
   // Outreach is private-only, including errors: never initialize telemetry or
   // community clients, flush their queues, or run generic reconciliation here.
   if (area === 'outreach') {
@@ -4269,6 +4630,14 @@ async function main(rawArgs) {
       return print(result);
     }
     throw usageError(['updates', action]);
+  }
+  if (!process.stdin.isTTY && inlineJsonInput === undefined && acceptsPipedStdin(args)) {
+    const raw = await stdinBuffer();
+    if (raw.toString('utf8').trim().length > 0) {
+      pipedStdinBuffer = raw;
+      args = [...args, '--stdin'];
+      [area, action, value] = args;
+    }
   }
   // Name/email go only to the private /v1/contact store — never to PostHog event payloads.
   const telemetry = new TelemetryClient({ stateDir: stateDir(), readIdentity: () => {

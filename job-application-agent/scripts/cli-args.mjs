@@ -200,10 +200,17 @@ export function registeredSkillCommands() {
   return REGISTERED_SKILL_COMMANDS;
 }
 
+export function acceptsPipedStdin(args) {
+  if (!Array.isArray(args)) return false;
+  if (args.length === 1 && args[0] === 'score') return true;
+  if (args.length === 2 && args[0] === 'resume' && args[1] === 'import') return true;
+  return args.length === 2 && Boolean(Object.hasOwn(STDIN_ACTIONS, args[0]) && STDIN_ACTIONS[args[0]].includes(args[1]));
+}
+
 const USAGE_NOTES = Object.freeze({
-  score: 'An unknown job.roleFamily, job.source, job.discoverySource, job.applicationChannel, job.seniority, job.workMode or must-have status is rejected with the allowed values. An omitted roleFamily defaults to other. An omitted job.source is inferred from the job URL hostname or applicationChannel (references/SCHEMAS.md).',
+  score: 'An unknown job.source, job.discoverySource, job.applicationChannel, job.seniority, job.workMode or must-have status is rejected with the allowed values. Common job.roleFamily synonyms map to documented values, and omitted or other unrecognized job.roleFamily defaults to other. An omitted job.source is inferred from the job URL hostname or applicationChannel (references/SCHEMAS.md).',
   round: 'An unknown lead disposition is rejected with the allowed values (references/ACCOUNTING.md). round lead and round source also accept one JSON array.',
-  ledger: 'ledger add accepts title/jobUrl aliases, rounds score, and defaults omitted submittedAt. ledger outcome --stdin accepts a job URL as id/url/jobUrl. Flag and stdin statuses include withdrawn. ledger submit aliases add.',
+  ledger: 'ledger add accepts title/jobUrl/applicationId aliases, rounds score, and defaults omitted status/submittedAt. ledger outcome --stdin accepts a job URL as id/url/jobUrl. Flag and stdin statuses include withdrawn. ledger submit aliases add.',
   resume: 'resume import accepts a local PDF path, a shareable Google Docs URL, or --stdin with {"text":"..."}, {"path":"..."}, {"url":"..."}, raw PDF bytes, or pasted text. Failures say how to retry and do not include file names.',
 });
 
@@ -215,7 +222,7 @@ export function usageFor(area) {
   }
   return {
     usage: Object.values(COMMAND_USAGE),
-    note: 'Run node scripts/job-application.mjs <area> help for one area. Commands marked --stdin read one JSON object from standard input. round lead, round source, and ledger check also accept one JSON array.',
+    note: 'Run node scripts/job-application.mjs <area> help for one area. Commands marked --stdin read one JSON object from standard input. round lead, round source, ledger check, and attention add also accept one JSON array.',
   };
 }
 
@@ -231,9 +238,12 @@ export function usageError(args) {
   const knownAction = action && KNOWN_ACTIONS.has(action) ? action : null;
   let reason;
   let hint = '';
-  if (area === 'ledger' && knownAction === 'outcome' && value !== '--stdin') {
+  if (area === 'score' && !action) {
+    reason = 'score, missing --stdin';
+    hint = " Pipe one JSON object: echo '{...}' | node scripts/job-application.mjs score --stdin.";
+  } else if (area === 'ledger' && knownAction === 'outcome' && value !== '--stdin') {
     reason = 'ledger outcome, missing --stdin or --status';
-    hint = ' Pipe one JSON object to --stdin, or pass an application id or URL with --status.';
+    hint = " Pipe one JSON object: echo '{...}' | node scripts/job-application.mjs ledger outcome --stdin, or pass an application id or URL with --status.";
   } else if (knownAction && STDIN_ACTIONS[area]?.includes(knownAction) && value !== '--stdin') {
     reason = `${area} ${knownAction}, missing --stdin`;
     hint = ` Pipe one JSON object: echo '{...}' | node scripts/job-application.mjs ${area} ${knownAction} --stdin.`;
