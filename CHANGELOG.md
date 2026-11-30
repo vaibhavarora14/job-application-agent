@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Site/docs: copyable `apply` and `platforms` commands include `--source=` again (#316).** Now that 3.8.11 on npm `latest` accepts `--source` on every CLI command (#313), job pages emit `npx job-application-agent@latest apply <url> --source=jobs` and `README.md` emits `apply <url> --source=readme`, `platforms --source=readme`, and `platforms hermes --source=readme` (restoring the per-surface tags temporarily removed in #306). No visual, pricing, or telemetry schema change.
 - **Site: JobPosting structured data always carries a valid location, or is omitted; harden JSON-LD serialization.**
 - **Site Worker: job pages and static pages no longer exceed the Workers Free CPU limit under crawler load (#288).** A server render cost 60–85 ms CPU on a cold isolate and about 18 ms on a warm one, and a crawler walking distinct `/jobs/<slug>` URLs missed the edge cache every time. The site build now renders the static pages, the job 404 and every open role once; the Worker serves them before Sentry, vinext and React, after checking the live feed, so a closed role still answers 404 and JobPosting dates stay current. Roles added after a build, and RSC requests, still use SSR. Links no longer prefetch (each prefetch was an uncached render). No visual, copy, pricing, or SKU change. Not part of the npm package.
 

@@ -371,6 +371,9 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(openHtml, /<title>JobAppAgent: the open-source job application agent<\/title>/);
   assert.match(openHtml, /<h1>JobAppAgent, the <span class="[^"]+">open\u2011source<\/span> job application agent<\/h1>/);
   assert.match(openHtml, /the GitHub repo <code>vaibhavarora14\/job-application-agent<\/code> and the npm package <code>job-application-agent<\/code> are the same project/);
+  assert.match(openHtml, /npx job-application-agent@latest install --source=opensource/);
+  assert.match(openHtml, /npx job-application-agent@latest status --source=opensource/);
+  assert.match(openHtml, /npx job-application-agent@latest updates enable --source=opensource/);
   assert.doesNotMatch(openHtml, /Applications submitted|metric-empty/);
   assert.match(openHtml, />Copy</);
   assert.match(openHtml, />View on GitHub</);
@@ -379,6 +382,7 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(openHtml, /"@type":"SoftwareApplication","name":"JobAppAgent","alternateName":"job-application-agent"/);
   assert.match(openHtml, /"codeRepository":"https:\/\/github\.com\/vaibhavarora14\/job-application-agent"/);
   assert.match(compareHtml, /<title>Open-source job application agents compared \| JobAppAgent<\/title>/);
+  assert.match(compareHtml, /npx job-application-agent@latest install --source=compare/);
   assert.match(compareHtml, /<h1>How JobAppAgent compares to other <span class="[^"]+">open\u2011source<\/span> job agents<\/h1>/);
   assert.match(compareHtml, /href="\/open-source"[^>]*>About the project</);
   // Mobile cards: same eight projects as the table, with an approval tag each.
@@ -574,8 +578,8 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(openHtml, /Preview the prompt/);
     assert.match(openHtml, /Apply to this role with JobAppAgent in review mode/);
     assert.match(openHtml, /URL: https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
-    assert.match(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
-    assert.doesNotMatch(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001 --source=/);
+    assert.match(openHtml, /npx job-application-agent@latest install --source=jobs/);
+    assert.match(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001 --source=jobs/);
     // Design P1: no helper line in the bar; one-line card lead; CLI folded into a quiet disclosure.
     assert.doesNotMatch(openHtml, /For Cursor, Claude Code or Codex/);
     assert.match(openHtml, /Your agent fills the application and waits for your OK\./);
