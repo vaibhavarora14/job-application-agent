@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Site Worker: job pages and static pages no longer exceed the Workers Free CPU limit under crawler load (#288).** A server render cost 60–85 ms CPU on a cold isolate and about 18 ms on a warm one, and a crawler walking distinct `/jobs/<slug>` URLs missed the edge cache every time. The site build now renders the static pages, the job 404 and every open role once; the Worker serves them before Sentry, vinext and React, after checking the live feed, so a closed role still answers 404 and JobPosting dates stay current. Roles added after a build, and RSC requests, still use SSR. Links no longer prefetch (each prefetch was an uncached render). No visual, copy, pricing, or SKU change. Not part of the npm package.
+
 ## 3.8.13 — 30 Nov 2026
 
 - **Release: npm and MCP Registry publish actually run.** The 3.8.12 publish workflow failed at startup because `sigstore/cosign-installer` is not on this repo's Actions allowlist, so 3.8.12 was tagged on GitHub but never published to npm. The registry job now pins the `mcp-publisher` archive by SHA-256 instead, and a test keeps the publish workflow on allowlisted, SHA-pinned actions. 3.8.13 carries every 3.8.12 change.

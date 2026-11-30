@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "../../components/SiteLink";
 import { SiteFooter, SiteHeader } from "../../components/SiteChrome";
 import { attentionEnv } from "../../../lib/attention-auth";
 import { buyerAttentionStep } from "../../../lib/attention-buyer-flow.mjs";

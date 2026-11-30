@@ -73,7 +73,7 @@ const RELEASE_STATIC_PATHS = new Set([
 export function isReleaseStaticPath(pathname) {
   return RELEASE_STATIC_PATHS.has(pathname) || PLATFORM_DETAIL.test(pathname);
 }
-/** Debug header: HIT | MISS | STALE | BYPASS */
+/** Debug header: HIT | MISS | STALE | BYPASS, or PRERENDER (lib/prerendered-pages.mjs) */
 export const EDGE_CACHE_STATUS_HEADER = "x-cache";
 /** Vercel-only CDN directive; outranks CDN-Cache-Control and Cache-Control on Vercel. */
 export const SHARED_PROXY_CACHE_CONTROL_HEADER = "vercel-cdn-cache-control";
@@ -260,7 +260,8 @@ export function isEdgeCacheableRequest(request) {
   return edgeCacheBypassReason(request) === null;
 }
 
-function requestHost(request, url) {
+/** Public host of a request (the Vercel proxy forwards it), lower-case, without port. */
+export function requestHost(request, url) {
   const raw = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? url.host;
   return raw.split(",")[0].trim().split(":")[0].toLowerCase().replace(/[^a-z0-9.-]/g, "") || "unknown";
 }
@@ -296,7 +297,8 @@ export function isEdgeStorableResponse(request, response) {
   return response.status === 404 && JOB_DETAIL.test(pathname);
 }
 
-function clientCacheControl(ttlSeconds, swrSeconds) {
+/** Client-facing Cache-Control for a document this module (or the prerender path) serves. */
+export function clientCacheControl(ttlSeconds, swrSeconds) {
   if (swrSeconds > 0) {
     return `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=${swrSeconds}`;
   }
