@@ -101,7 +101,22 @@ jobs:
           done
           echo "npm does not serve job-application-agent@${version} with mcpName yet" >&2
           exit 1
+      # A rerun after the Registry already accepted this version must not fail on a duplicate.
+      - name: Check whether this version is already listed
+        id: registry-check
+        shell: bash
+        run: |
+          name="$(node -p "encodeURIComponent(require('./server.json').name)")"
+          version="$(node -p "require('./server.json').version")"
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}' "https://registry.modelcontextprotocol.io/v0/servers/${name}/versions/${version}")"
+          case "$status" in
+            200) echo "publish_needed=false" >> "$GITHUB_OUTPUT"; echo "Registry already lists ${version}." ;;
+            404) echo "publish_needed=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected Registry status ${status}" >&2; exit 1 ;;
+          esac
       - name: Authenticate to MCP Registry
+        if: steps.registry-check.outputs.publish_needed == 'true'
         run: ./mcp-publisher login github-oidc
       - name: Publish server to MCP Registry
+        if: steps.registry-check.outputs.publish_needed == 'true'
         run: ./mcp-publisher publish

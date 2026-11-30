@@ -45,5 +45,7 @@ test('the MCP Registry listing publishes after npm with GitHub OIDC and a verifi
   assert.match(job, /mcp-publisher publish/);
   assert.ok(job.indexOf('cosign verify-blob') < job.indexOf('mcp-publisher login'), 'verify the binary before using it');
   assert.ok(job.indexOf('npm view') < job.indexOf('mcp-publisher publish'), 'wait for npm before publishing to the registry');
+  assert.match(job, /registry\.modelcontextprotocol\.io\/v0\/servers\/\$\{name\}\/versions\/\$\{version\}/);
+  assert.match(job, /if: steps\.registry-check\.outputs\.publish_needed == 'true'\n\s+run: \.\/mcp-publisher publish/);
   assert.doesNotMatch(job, /secrets\.|MCP_GITHUB_TOKEN|GITHUB_TOKEN/);
 });
