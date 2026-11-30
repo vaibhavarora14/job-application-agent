@@ -52,3 +52,56 @@ jobs:
       - name: Publish new version
         if: steps.version-check.outputs.publish_needed == 'true'
         run: npm publish --access public
+
+  # Lists the released npm package on the official MCP Registry (server.json) after npm has it.
+  # GitHub OIDC proves the io.github.vaibhavarora14 namespace; no stored token.
+  mcp-registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # The publish job already proved package.json matches the release tag on this commit.
+      - name: Verify server.json matches the released package
+        shell: bash
+        run: |
+          package_version="$(node -p "require('./package.json').version")"
+          test "$(node -p "require('./server.json').version")" = "$package_version"
+          test "$(node -p "require('./server.json').packages[0].version")" = "$package_version"
+          test "$(node -p "require('./server.json').name")" = "$(node -p "require('./package.json').mcpName")"
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Wait for npm to serve the release
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          for i in $(seq 1 30); do
+            if npm view "job-application-agent@${version}" mcpName 2>/dev/null | grep -qx "io.github.vaibhavarora14/job-application-agent"; then exit 0; fi
+            sleep 10
+          done
+          echo "npm does not serve job-application-agent@${version} with mcpName yet" >&2
+          exit 1
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+      - name: Publish server to MCP Registry
+        run: ./mcp-publisher publish
