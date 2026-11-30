@@ -12,6 +12,7 @@ import {
   liveSessionFrameSrcOrigins,
 } from "../lib/attention-live-session.mjs";
 import { isPostHogIngestPath, proxyPostHogIngest } from "../lib/posthog-ingest-proxy.mjs";
+import { pricingRedirect } from "../lib/pricing-redirect.mjs";
 import { captureApiServerError, siteSentryOptions } from "../lib/sentry.mjs";
 import { serveFreshEdgeCacheHit, serveWithEdgeCache, withSharedProxyNoStore } from "../lib/edge-cache.mjs";
 import { workersDefaultCache } from "../lib/workers-cache";
@@ -87,6 +88,9 @@ export default {
     if (isPostHogIngestPath(new URL(request.url).pathname)) {
       return withSharedProxyNoStore(await proxyPostHogIngest(request, { env }));
     }
+    // /pricing -> /#cloud. Never enters the edge cache or SSR; carries its own security headers.
+    const pricing = pricingRedirect(request);
+    if (pricing) return withSharedProxyNoStore(pricing);
     // Fresh edge-cache hits skip Sentry's per-request setup and the app wrapper (CPU on
     // Workers Free). Same response as the HIT branch of serveWithEdgeCache; anything else
     // (stale, miss, bypass, errors) takes the full Sentry-wrapped path below.
