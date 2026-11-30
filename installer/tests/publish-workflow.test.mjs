@@ -29,3 +29,23 @@ test('npm publishing requires a published release and skips versions already on 
   assert.match(workflow, /npm publish --access public/);
   assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN/);
 });
+
+test('the MCP Registry listing publishes after npm with GitHub OIDC and a verified, pinned mcp-publisher', async () => {
+  const workflow = await readFile(workflowUrl, 'utf8');
+  const job = workflow.slice(workflow.indexOf('\n  mcp-registry:'));
+
+  assert.ok(job.length > 1, 'mcp-registry job exists');
+  assert.match(job, /needs:\s*publish/);
+  assert.match(job, /id-token:\s*write/);
+  assert.match(job, /MCP_PUBLISHER_VERSION:\s*v\d+\.\d+\.\d+/);
+  assert.doesNotMatch(job, /releases\/latest/);
+  assert.match(job, /cosign verify-blob/);
+  assert.match(job, /require\('\.\/server\.json'\)\.version/);
+  assert.match(job, /mcp-publisher login github-oidc/);
+  assert.match(job, /mcp-publisher publish/);
+  assert.ok(job.indexOf('cosign verify-blob') < job.indexOf('mcp-publisher login'), 'verify the binary before using it');
+  assert.ok(job.indexOf('npm view') < job.indexOf('mcp-publisher publish'), 'wait for npm before publishing to the registry');
+  assert.match(job, /registry\.modelcontextprotocol\.io\/v0\/servers\/\$\{name\}\/versions\/\$\{version\}/);
+  assert.match(job, /if: steps\.registry-check\.outputs\.publish_needed == 'true'\r?\n\s+run: \.\/mcp-publisher publish/);
+  assert.doesNotMatch(job, /secrets\.|MCP_GITHUB_TOKEN|GITHUB_TOKEN/);
+});
