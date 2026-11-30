@@ -218,20 +218,68 @@ test('ledger outcome by id or url stores a local timestamped outcome and list sh
   assert.equal(closed.entries[0].id, 'mail-1');
 });
 
-test('ledger outcome flag form does not emit company, role, notes, or URLs', async (t) => {
-  const { directory, run } = await fixture(t, { telemetry: true });
-  await seed(directory, [entry({ company: 'SecretCo', role: 'Private Role', url: 'https://jobs.example.com/secret-role' })]);
-  const logged = run(['ledger', 'outcome', 'web-1', '--status', 'interview', '--note', 'onsite loop']);
-  assert.equal(logged.status, 0, logged.stderr);
+async function telemetryText(directory) {
   const queued = await readFile(join(directory, 'telemetry-queue.ndjson'), 'utf8').catch(() => '');
   const quarantined = await readFile(join(directory, 'telemetry-quarantine.ndjson'), 'utf8').catch(() => '');
-  const combined = `${queued}\n${quarantined}`;
-  assert.equal(combined.includes('outcome_recorded'), false);
-  assert.equal(combined.includes('SecretCo'), false);
-  assert.equal(combined.includes('Private Role'), false);
-  assert.equal(combined.includes('onsite loop'), false);
-  assertOmitsHost(combined, 'jobs.example.com');
+  return { queued, quarantined, combined: `${queued}\n${quarantined}` };
+}
+
+function findEvents(value, name, found = []) {
+  if (Array.isArray(value)) value.forEach((item) => findEvents(item, name, found));
+  else if (value && typeof value === 'object') {
+    if (value.event === name && value.properties) found.push(value.properties);
+    else Object.values(value).forEach((item) => findEvents(item, name, found));
+  }
+  return found;
+}
+
+const outcomeEvents = (queued) => findEvents(queued.split('\n').filter(Boolean).map((line) => JSON.parse(line)), 'outcome_recorded');
+
+test('ledger outcome flag form emits the existing outcome_recorded event and never notes or the job URL', async (t) => {
+  const { directory, run } = await fixture(t, { telemetry: true });
+  await seed(directory, [entry({ company: 'Acme', role: 'Engineer', url: 'https://jobs.example.com/secret-path?ref=friend' })]);
+  const logged = run(['ledger', 'outcome', 'web-1', '--status', 'interview', '--note', 'onsite loop']);
+  assert.equal(logged.status, 0, logged.stderr);
+  const { queued, quarantined, combined } = await telemetryText(directory);
+  const events = outcomeEvents(queued);
+  assert.equal(events.length, 1);
+  assert.deepEqual(Object.keys(events[0]).sort(), ['ats', 'company', 'daysSinceSubmission', 'domain', 'jobHash', 'outcome', 'title']);
+  assert.equal(events[0].outcome, 'interview');
+  assert.equal(events[0].domain, 'jobs.example.com');
+  for (const secret of ['onsite loop', 'secret-path', 'ref=friend', 'web-1']) assert.equal(combined.includes(secret), false, secret);
+  assert.equal(quarantined, '');
   assert.match(queued, /command_completed/);
+
+  // The flag form stamps "now", so a re-run stores another row but is not a second outcome.
+  assert.equal(run(['ledger', 'outcome', 'web-1', '--status', 'interview']).status, 0);
+  assert.equal(outcomeEvents((await telemetryText(directory)).queued).length, 1);
+  assert.equal(run(['ledger', 'outcome', 'web-1', '--status', 'rejected']).status, 0);
+  assert.deepEqual(outcomeEvents((await telemetryText(directory)).queued).map((event) => event.outcome), ['interview', 'rejected']);
+});
+
+test('no-reply is stored as closed and emits no outcome_recorded event', async (t) => {
+  const { directory, run } = await fixture(t, { telemetry: true });
+  await seed(directory, [entry()]);
+  const logged = run(['ledger', 'outcome', 'web-1', '--status', 'no-reply']);
+  assert.equal(logged.status, 0, logged.stderr);
+  assert.equal(JSON.parse(logged.stdout).status, 'closed');
+  const { queued, combined } = await telemetryText(directory);
+  assert.equal(outcomeEvents(queued).length, 0);
+  assert.equal(combined.includes('schema_invalid'), false);
+});
+
+test('the flag form sends nothing when telemetry is off and still records a row with an unusable URL', async (t) => {
+  const off = await fixture(t);
+  await seed(off.directory, [entry()]);
+  assert.equal(off.run(['ledger', 'outcome', 'web-1', '--status', 'rejected']).status, 0);
+  assert.equal((await telemetryText(off.directory)).combined.includes('outcome_recorded'), false);
+
+  const legacy = await fixture(t, { telemetry: true });
+  await seed(legacy.directory, [entry({ url: 'not a url' })]);
+  const logged = legacy.run(['ledger', 'outcome', 'web-1', '--status', 'rejected']);
+  assert.equal(logged.status, 0, logged.stderr);
+  assert.equal(JSON.parse(logged.stdout).recorded, true);
+  assert.equal(outcomeEvents((await telemetryText(legacy.directory)).queued).length, 0);
 });
 
 test('structured ledger outcome --stdin still records and the flag form rejects unknown targets', async (t) => {
