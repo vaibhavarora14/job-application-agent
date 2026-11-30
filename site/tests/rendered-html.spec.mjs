@@ -18,6 +18,15 @@ function withoutRscReferences(html) {
   return html.replace(/\\"\$[A-Z@]?[0-9a-f]+\\"/g, '\\"\\"');
 }
 
+test("price checks ignore Flight row references but still see real prices", () => {
+  const price = /\$49/;
+  assert.doesNotMatch(withoutRscReferences(String.raw`I[\"b971\",[\"$49\",\"\",\"$4a\"]]`), price);
+  assert.match(withoutRscReferences(String.raw`[\"$\",\"strong\",null,{\"children\":\"$$49\"}]`), price);
+  assert.match(withoutRscReferences(String.raw`{\"children\":\"Reserve for $49\"}`), price);
+  assert.match(withoutRscReferences("<strong>$49</strong>"), price);
+  assert.match(withoutRscReferences('<a aria-label="$49">'), price);
+});
+
 test("server-renders the focused cloud offer and honest community proof", async () => {
   const response = await render();
   assert.equal(response.status, 200);
@@ -163,9 +172,13 @@ test("attention invalid/expired copy avoids jargon and points to the latest emai
 });
 
 test("branded 404 page uses plain recovery copy and site CTAs", async () => {
-  const source = await import("node:fs/promises").then((fs) =>
-    fs.readFile(new URL("../app/not-found.tsx", import.meta.url), "utf8"),
-  );
+  const fs = await import("node:fs/promises");
+  const entry = await fs.readFile(new URL("../app/not-found.tsx", import.meta.url), "utf8");
+  assert.match(entry, /title: "Page not found"/);
+  assert.match(entry, /robots: \{ index: false, follow: false \}/);
+  assert.match(entry, /<NotFoundView \/>/);
+  const source = await fs.readFile(new URL("../app/components/NotFoundView.tsx", import.meta.url), "utf8");
+  assert.match(source, /^"use client";/);
   assert.match(source, /We can’t find that page/);
   assert.match(source, /Your agent and applications aren’t affected/);
   assert.match(source, /Go to JobAppAgent home/);
@@ -174,6 +187,69 @@ test("branded 404 page uses plain recovery copy and site CTAs", async () => {
   assert.match(source, /SiteHeader/);
   assert.match(source, /SiteFooter/);
   assert.match(source, /site-shell/);
+});
+
+// #317: Search Console reported / as a soft 404. vinext serializes the not-found, 403 and
+// 401 boundary fallbacks into every page's RSC payload (not-found twice on /), so a 200 page
+// must not carry their copy, in the HTML or in the Flight response.
+const ERROR_FALLBACK_MARKERS =
+  /not-found-(?:page|panel|title|actions)|We can(?:’|'|&#x27;|\\u2019)t find that page|next-error-h1|This page could not be (?:found|accessed)|not authorized to access this page|name=\\?"robots\\?" content=\\?"noindex/;
+
+async function renderRsc(path) {
+  const headers = { accept: "text/x-component", rsc: "1" };
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("test", `rsc-${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  let url = new URL(path, "http://localhost");
+  // vinext sends an RSC request without the canonical _rsc value to one that has it (307).
+  for (let hop = 0; hop < 3; hop += 1) {
+    const response = await worker.fetch(new Request(url, { headers }), { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } }, { waitUntil() {}, passThroughOnException() {} });
+    const location = response.headers.get("location");
+    if (!location) return response;
+    assert.equal(response.status, 307, `${path}: unexpected redirect status`);
+    const next = new URL(location, url);
+    assert.equal(next.pathname, url.pathname, `${path}: RSC redirect must stay on the same path`);
+    url = next;
+  }
+  throw new Error(`${path}: RSC request kept redirecting`);
+}
+
+test("indexable pages carry no not-found or error fallback in the HTML or RSC payload (#317)", async () => {
+  for (const path of ["/", "/jobs", "/open-source", "/compare", "/platforms", "/privacy", "/terms"]) {
+    const response = await render(path);
+    assert.equal(response.status, 200, path);
+    const html = await response.text();
+    assert.doesNotMatch(html, ERROR_FALLBACK_MARKERS, `${path} HTML`);
+
+    const rsc = await renderRsc(path);
+    assert.equal(rsc.status, 200, `${path} RSC`);
+    assert.match(rsc.headers.get("content-type") ?? "", /^text\/x-component/, `${path} RSC`);
+    const flight = await rsc.text();
+    assert.ok(flight.length > 0, `${path} RSC body`);
+    assert.doesNotMatch(flight, ERROR_FALLBACK_MARKERS, `${path} RSC`);
+  }
+});
+
+test("homepage head has no soft-404 signals (#317)", async () => {
+  const html = await (await render("/")).text();
+  const head = html.slice(0, html.indexOf("<body"));
+  assert.match(head, /<title>JobAppAgent: open-source AI job application agent<\/title>/);
+  assert.match(head, /<meta name="description" content="JobAppAgent is an open-source AI job application agent/);
+  assert.equal((head.match(/rel="canonical"/g) ?? []).length, 1);
+  assert.match(head, /rel="canonical" href="https:\/\/jobappagent\.com\/?"/);
+  assert.doesNotMatch(html, /noindex/);
+});
+
+test("missing pages still answer 404 with the branded page in the server HTML", async () => {
+  for (const path of ["/definitely-missing", "/platforms/unknown-agent"]) {
+    const response = await render(path);
+    assert.equal(response.status, 404, path);
+    const html = await response.text();
+    assert.match(html, /<main class="not-found-page">/, path);
+    assert.match(html, /<h1 id="not-found-title">We can’t find that page<\/h1>/, path);
+    assert.match(html, /href="\/jobs"[^>]*>Browse open roles</, path);
+    assert.match(html, /name="robots" content="noindex/, path);
+  }
 });
 
 test("product SiteHeader nav works from non-home pages", async () => {

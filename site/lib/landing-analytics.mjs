@@ -3,6 +3,7 @@
  * Anonymous distinct_id only — no email, forms, résumés, or cookies beyond localStorage.
  */
 
+import { discardResponseBody } from "./discard-body.mjs";
 import { getOrCreateLandingSessionId, resetLandingSessionForTests } from "./landing-session.mjs";
 import {
   BROWSER_POSTHOG_INGEST_PATH,
@@ -122,6 +123,7 @@ export async function sendLandingCapture(url, body, options = {}) {
       mode,
       credentials: "omit",
     });
+    discardResponseBody(upstream);
     if (!upstream.ok) return { ok: false, skipped: false, status: upstream.status, transport: "fetch" };
     return { ok: true, skipped: false, transport: "fetch" };
   } catch {
