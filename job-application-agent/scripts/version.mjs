@@ -1,1 +1,1 @@
-export const SKILL_VERSION = '3.8.12';
+export const SKILL_VERSION = '3.8.13';

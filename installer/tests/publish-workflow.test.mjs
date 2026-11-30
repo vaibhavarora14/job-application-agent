@@ -39,13 +39,23 @@ test('the MCP Registry listing publishes after npm with GitHub OIDC and a verifi
   assert.match(job, /id-token:\s*write/);
   assert.match(job, /MCP_PUBLISHER_VERSION:\s*v\d+\.\d+\.\d+/);
   assert.doesNotMatch(job, /releases\/latest/);
-  assert.match(job, /cosign verify-blob/);
+  assert.match(job, /MCP_PUBLISHER_SHA256:\s*[0-9a-f]{64}/);
+  assert.match(job, /sha256sum --check --strict/);
   assert.match(job, /require\('\.\/server\.json'\)\.version/);
   assert.match(job, /mcp-publisher login github-oidc/);
   assert.match(job, /mcp-publisher publish/);
-  assert.ok(job.indexOf('cosign verify-blob') < job.indexOf('mcp-publisher login'), 'verify the binary before using it');
+  assert.ok(job.indexOf('sha256sum --check') < job.indexOf('mcp-publisher login'), 'verify the binary before using it');
   assert.ok(job.indexOf('npm view') < job.indexOf('mcp-publisher publish'), 'wait for npm before publishing to the registry');
   assert.match(job, /registry\.modelcontextprotocol\.io\/v0\/servers\/\$\{name\}\/versions\/\$\{version\}/);
   assert.match(job, /if: steps\.registry-check\.outputs\.publish_needed == 'true'\r?\n\s+run: \.\/mcp-publisher publish/);
   assert.doesNotMatch(job, /secrets\.|MCP_GITHUB_TOKEN|GITHUB_TOKEN/);
+});
+
+test('publish workflow only uses actions this repo allows (actions/*, SHA-pinned)', async () => {
+  const workflow = await readFile(workflowUrl, 'utf8');
+  const uses = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)].map(match => match[1]);
+  assert.ok(uses.length > 0);
+  for (const ref of uses) {
+    assert.match(ref, /^actions\/(checkout|setup-node)@[0-9a-f]{40}$/, `${ref} is not on the repo Actions allowlist or not SHA-pinned`);
+  }
 });
