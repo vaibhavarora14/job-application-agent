@@ -94,6 +94,55 @@ mode (confirm each submit); you can switch on auto-apply when you ask.
 The existing installer also supports Codex, Claude Code, Cursor, Copilot, and
 Gemini skill directories when present.
 
+### Use as an MCP server
+
+`job-application-agent mcp` is a local [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, in releases after 3.8.11. It needs Node.js 20 or newer and does not require the skill to be installed first.
+
+Claude Desktop (`claude_desktop_config.json`), Cursor (`~/.cursor/mcp.json`), and Windsurf (`~/.codeium/windsurf/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "job-application-agent": {
+      "command": "npx",
+      "args": ["-y", "job-application-agent@latest", "mcp"]
+    }
+  }
+}
+```
+
+VS Code (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "job-application-agent": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "job-application-agent@latest", "mcp"]
+    }
+  }
+}
+```
+
+Claude Code:
+
+```bash
+claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp
+```
+
+On Windows, if the client cannot start `npx` directly, use `cmd` as the command and put `/c`, `npx` first in the arguments.
+
+| Tool | What it returns |
+|---|---|
+| `status` | Installed version, server version, and whether automatic updates are on |
+| `platforms_list`, `platform_guide` | The platform setup guides |
+| `community_jobs` | One page of the public community job feed, with optional `query`, `applicationChannel`, `limit`, and `cursor` |
+| `first_job_guide` | Next steps for a first job in `review-each` |
+| `apply_review_prompt` | A review-mode prompt for one HTTPS job URL |
+
+Every tool is read-only. None of them opens a browser, fills or submits an application, sends a message or email, or changes an approval setting. Outreach, profile, résumé, and ledger data are not exposed. `community_jobs` is the only tool that uses the network, and its request carries no candidate data.
+
 On Linux, profile storage uses the Secret Service via the `secret-tool` CLI. Install it with `sudo apt-get install libsecret-tools` (Debian/Ubuntu) or the equivalent package manager command for your distribution.
 
 Unlike macOS Keychain or Windows Credential Manager, the Linux Secret Service has no always-running system daemon: a keyring daemon (GNOME Keyring, KWallet, or similar) must be running in the user session for `secret-tool` to store or read the profile. On a desktop login this is normally already the case; on headless servers, containers, or SSH-only sessions, start one explicitly (e.g. `gnome-keyring-daemon --unlock --components=secrets`) before first use.

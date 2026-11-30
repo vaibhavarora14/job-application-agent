@@ -313,8 +313,10 @@ test('every installer command accepts --source including unknown tags', async ()
     env: {},
     log: () => {},
     launchPrompt: true,
+    serveMcp: async () => {},
     output: () => {},
   };
+  assert.ok(INSTALLER_COMMANDS.some((cmd) => cmd[0] === 'mcp'));
   assert.ok(INSTALLER_COMMANDS.some((cmd) => cmd[0] === 'apply'));
   assert.ok(INSTALLER_COMMANDS.some((cmd) => cmd[0] === 'platforms'));
   for (const cmd of INSTALLER_COMMANDS) {

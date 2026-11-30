@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **CLI: `job-application-agent mcp` starts a read-only MCP server over stdio (#314).** MCP clients get `status`, `platforms_list`, `platform_guide`, `community_jobs`, `first_job_guide`, and `apply_review_prompt`. No tool opens a browser, fills or submits an application, sends a message, writes local state, or changes an approval setting. Outreach is not exposed. `apply_review_prompt` uses the same URL checks and prompt as `apply`. No new runtime dependency. `server.json` and `mcpName` describe the npm package for the MCP Registry; a release must bump `server.json` with `package.json`.
+
 ## 3.8.11 — 27 Nov 2026
 
 - **CLI: `--source` is accepted on every command.** 3.8.10's installer stripped the closed snippet tag on `install`/`update`/`status`, but `apply`, `platforms`, skill-CLI ledger/outcome/`updates check`/outreach, and other subcommands treated it as an extra argument (usage, exit 1). `normalizeCliArgs` now strips `--source` and `--source=<tag>` before dispatch and leaves `process.argv` intact so install-source telemetry can overlay a known tag (`npx-readme`, `npx-jobs`, …). Unknown values are ignored. Copyable `apply`/`platforms` snippets still omit the tag until this version is on npm (#306).

@@ -16,7 +16,7 @@ function updatesLine(status) {
     ? 'Automatic updates: enabled (installs new versions in the background; turn off with `updates disable`)'
     : 'Automatic updates: disabled (notify-only; the skill tells you when a new version exists; opt in with `updates enable`)';
 }
-const USAGE = `Usage:\n  job-application-agent install\n  job-application-agent update\n  job-application-agent status\n  job-application-agent updates enable|disable\n  job-application-agent platforms [hermes|grok|openclaw]\n  job-application-agent outreach <command>\n  job-application-agent apply <url>\n`;
+const USAGE = `Usage:\n  job-application-agent install\n  job-application-agent update\n  job-application-agent status\n  job-application-agent updates enable|disable\n  job-application-agent platforms [hermes|grok|openclaw]\n  job-application-agent outreach <command>\n  job-application-agent apply <url>\n  job-application-agent mcp\n`;
 
 /** One argv prefix per installer command, including platform and outreach subcommands. */
 export const INSTALLER_COMMANDS = Object.freeze([
@@ -32,6 +32,7 @@ export const INSTALLER_COMMANDS = Object.freeze([
   ['outreach', 'list'],
   ['outreach', 'review'],
   ['apply', 'https://jobs.example.com/boards/acme/jobs/123'],
+  ['mcp'],
   ['auto-update'],
 ]);
 
@@ -64,6 +65,31 @@ export function buildApplyReviewPrompt(url) {
     '',
     'Paste this into your JobAppAgent session, or run your usual agent after: npx job-application-agent@latest install --source=cli',
   ].join('\n');
+}
+
+/** Validate one apply URL and build the review-mode prompt. Never opens, fills, or submits anything. */
+export function prepareApplyReview(rawUrl, { env = process.env, log } = {}) {
+  const href = assertPublicHttpsApplyUrl(rawUrl).href;
+  const gate = assertApplyUrlAllowed(href, { liveApply: true, env, log });
+  return {
+    url: href,
+    reviewMode: true,
+    prompt: buildApplyReviewPrompt(href),
+    confirmation: `Confirmed: apply ${href} — review mode required; do not submit until approved.`,
+    applyKind: gate.applyKind,
+    liveApply: gate.liveApply,
+    entry: gate.entry,
+  };
+}
+
+export async function loadPlatformCatalog(packageRoot) {
+  return JSON.parse(await readFile(path.join(packageRoot, 'job-application-agent', 'platforms.json'), 'utf8'));
+}
+
+export function formatPlatformGuide(catalog, selected) {
+  const steps = selected.steps.map((step, i) => `${i + 1}. ${step.title}\n${step.text}${step.code ? `\n\n${step.code}` : ''}`).join('\n\n');
+  const templateLine = selected.templateUrl ? `\nBot template: ${selected.templateUrl}` : '';
+  return `${selected.name}\n${selected.status}${templateLine}\n\n${steps}\n\nStarter prompt\n${selected.starter}\n\nReusable instructions\n${catalog.instructions}\n\nPlatform documentation: ${selected.docsUrl}`;
 }
 
 async function defaultVersion(packageRoot) {
@@ -122,7 +148,7 @@ export async function runCli(args, options = {}) {
   const command = args[0];
 
   if (command === 'platforms') {
-    const catalog = JSON.parse(await readFile(path.join(packageRoot, 'job-application-agent', 'platforms.json'), 'utf8'));
+    const catalog = await loadPlatformCatalog(packageRoot);
     if (args.length === 1) {
       const listing = catalog.platforms.map(item => `${item.id}: ${item.name} — ${item.status}`).join('\n');
       output(`Platform setup guides (read-only):\n${listing}\nRun job-application-agent platforms <name> for instructions.`);
@@ -130,9 +156,7 @@ export async function runCli(args, options = {}) {
     }
     const selected = catalog.platforms.find(item => item.id === args[1]);
     if (!selected || args.length !== 2) throw new Error(USAGE);
-    const steps = selected.steps.map((step, i) => `${i + 1}. ${step.title}\n${step.text}${step.code ? `\n\n${step.code}` : ''}`).join('\n\n');
-    const templateLine = selected.templateUrl ? `\nBot template: ${selected.templateUrl}` : '';
-    const guide = `${selected.name}\n${selected.status}${templateLine}\n\n${steps}\n\nStarter prompt\n${selected.starter}\n\nReusable instructions\n${catalog.instructions}\n\nPlatform documentation: ${selected.docsUrl}`;
+    const guide = formatPlatformGuide(catalog, selected);
     output(guide);
     return guide;
   }
@@ -147,29 +171,29 @@ export async function runCli(args, options = {}) {
   if (command === 'apply') {
     const rawUrl = args[1];
     if (!rawUrl || args.length !== 2) throw new Error(USAGE);
-    const parsed = assertPublicHttpsApplyUrl(rawUrl);
-    const href = parsed.href;
     const env = options.env || process.env;
     const log = options.log || ((message) => {
       if (typeof process !== 'undefined' && process.stderr) process.stderr.write(`${message}\n`);
     });
-    const gate = assertApplyUrlAllowed(href, { liveApply: true, env, log });
-    const prompt = buildApplyReviewPrompt(href);
-    const confirmation = `Confirmed: apply ${href} — review mode required; do not submit until approved.`;
-    const result = {
-      url: href,
-      reviewMode: true,
-      prompt,
-      confirmation,
-      applyKind: gate.applyKind,
-      liveApply: gate.liveApply,
-      entry: gate.entry,
-    };
+    const result = prepareApplyReview(rawUrl, { env, log });
     if (options.launchPrompt) return result;
-    output(prompt);
+    output(result.prompt);
     output('');
-    output(confirmation);
+    output(result.confirmation);
     return result;
+  }
+
+  // stdout belongs to the MCP client here: no notices, installs, or scheduler changes.
+  if (command === 'mcp') {
+    if (args.length !== 1) throw new Error(USAGE);
+    const serveMcp = options.serveMcp || (await import('./mcp-server.mjs')).runMcpServer;
+    return serveMcp({
+      packageRoot,
+      version: packageVersion,
+      homeDir: options.homeDir,
+      agentHome: options.agentHome || options.codexHome,
+      env: options.env,
+    });
   }
 
   if (command === 'status') {
