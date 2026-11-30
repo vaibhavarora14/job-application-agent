@@ -9,6 +9,15 @@ async function render(path = "/", bindings = {}) {
   return worker.fetch(new Request(`http://localhost${path}`, { headers: { accept: "text/html" } }), { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) }, ...bindings }, { waitUntil() {}, passThroughOnException() {} });
 }
 
+/**
+ * Drop references to rows of the embedded RSC payload ("$49", "$L49" = row 0x49): which row
+ * gets which number depends on the page, and one of them can look like a price. Literal text
+ * that starts with "$" is serialised as "$$…", so real pricing copy is still found.
+ */
+function withoutRscReferences(html) {
+  return html.replace(/\\"\$[A-Z@]?[0-9a-f]+\\"/g, '\\"\\"');
+}
+
 test("server-renders the focused cloud offer and honest community proof", async () => {
   const response = await render();
   assert.equal(response.status, 200);
@@ -311,7 +320,7 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(compareHtml, /rel="canonical" href="https:\/\/jobappagent\.com\/compare"/);
   assert.match(compareHtml, /Workday is listed but not yet submitted to or tested/);
   for (const html of [openHtml, compareHtml]) {
-    assert.doesNotMatch(html, /\$49|Reserve for|Founding reservation|COMING SOON|\bbeta\b|"offers"|"price"/i);
+    assert.doesNotMatch(withoutRscReferences(html), /\$49|Reserve for|Founding reservation|COMING SOON|\bbeta\b|"offers"|"price"/i);
     assert.doesNotMatch(html, /interview/i);
   }
 });
@@ -390,7 +399,7 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(html, /site-mobile-menu/);
     assert.match(html, /<summary>Menu<\/summary>/);
     // Whole page must stay free of founding pricing (header included).
-    assert.doesNotMatch(html, /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
+    assert.doesNotMatch(withoutRscReferences(html), /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
     assert.doesNotMatch(html, /contributor_hash|contributorHash/);
     assert.match(html, /Roles reviewed by maintainers/);
     assert.match(html, /Example Labs|Senior Backend Engineer/);
@@ -473,7 +482,7 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(closedHtml, /application\/ld\+json/);
     assert.match(closedHtml, /validThrough/);
     assert.doesNotMatch(closedHtml, /npx job-application-agent@latest install/);
-    assert.doesNotMatch(closedHtml, /\$49|Reserve for \$49|Founding reservation/i);
+    assert.doesNotMatch(withoutRscReferences(closedHtml), /\$49|Reserve for \$49|Founding reservation/i);
 
     const open = await render("/jobs/example-labs-senior-backend-engineer-aaaaaaaaaaaaaaaa");
     assert.equal(open.status, 200);
@@ -520,7 +529,7 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(sixBands, /Your agent fills what it can and waits for your OK\. You may need to finish on the employer site\./);
     assert.doesNotMatch(sixBands, /Your agent fills the application and waits for your OK\./);
     assert.doesNotMatch(sixBands, /total comp|£85K/);
-    assert.doesNotMatch(openHtml, /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
+    assert.doesNotMatch(withoutRscReferences(openHtml), /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
   } finally {
     if (previous === undefined) delete process.env.USE_JOBS_BOARD_FIXTURES;
     else process.env.USE_JOBS_BOARD_FIXTURES = previous;

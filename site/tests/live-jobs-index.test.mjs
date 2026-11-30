@@ -3,10 +3,10 @@ import * as nodeModule from 'node:module';
 import test from 'node:test';
 import locations from '../data/job-locations.json' with { type: 'json' };
 
-// /jobs/<slug> on a cold isolate reads one job from a lookup index (Cache API, written
-// by the site from a validated board) instead of validating the whole board. It must
-// return exactly what the whole-board path returns for that job, and fall back to the
-// whole board whenever the index is missing or does not check out.
+// /jobs/<slug> on a cold isolate reads one job from a lookup index (Cache API, written by
+// the site) and validates that record, instead of validating the whole board. It must
+// return exactly what the whole-board path returns for that job, build the index cheaply
+// when there is none, and fall back to the whole board when a line does not check out.
 const record = locations.records[0];
 const relay = { calls: 0 };
 const wire = (n, overrides = {}) => ({
@@ -82,14 +82,19 @@ const freshIsolate = () => import(`../lib/fetch-live-jobs.mjs?isolate=${++isolat
 const skip = supported ? false : 'needs node:module registerHooks (Node >= 22.15)';
 
 test('cold isolate: index lookup returns the same job as the whole board, without validating the board', { skip }, async () => {
-  const first = await freshIsolate();
   const id = board[10].jobId;
-  const whole = await first.loadOpenJobsForJobId(id);
-  assert.equal(whole.length, board.length, 'no index yet: whole board');
+  const whole = await (await freshIsolate()).loadLiveJobs({ status: 'open', skipCache: true });
+  assert.equal(whole.length, board.length);
+  relay.calls = 0;
+
+  // Empty colo: the index is built from the relay's pages, without the whole-board path.
+  const first = await freshIsolate();
+  assert.deepEqual(await first.loadOpenJobsForJobId(id), [whole[10]]);
   assert.equal(relay.calls, 2);
-  assert.ok(store.has(INDEX), 'the next validated board writes the index');
+  assert.ok(store.has(INDEX), 'the first lookup writes the index');
+  assert.ok(!store.has(BOARD), 'no whole-board load');
   const indexHeaders = new Headers(store.get(INDEX).headers);
-  assert.equal(indexHeaders.get('x-jaa-board-built-at'), new Headers(store.get(BOARD).headers).get('x-jaa-board-built-at'));
+  assert.equal(indexHeaders.get('x-jaa-board-built-at'), String(clock));
   assert.match(indexHeaders.get('cache-control'), /s-maxage=(\d+)/);
   assert.ok(Number(indexHeaders.get('cache-control').match(/s-maxage=(\d+)/)[1]) <= 300);
 
@@ -124,12 +129,90 @@ test('job page through the index renders the same data as through the whole boar
   assert.ok(viaIndex);
 });
 
-test('a missing, malformed or tampered index falls back to the whole board', { skip }, async () => {
+test('concurrent lookups in one isolate build the index once', { skip }, async () => {
+  store.delete(INDEX);
+  relay.calls = 0;
+  const isolateModule = await freshIsolate();
+  const found = await Promise.all([0, 1, 2].map((n) => isolateModule.loadOpenJobsForJobId(board[n].jobId)));
+  assert.deepEqual(found.map(([job]) => job.jobId), [0, 1, 2].map((n) => board[n].jobId));
+  assert.equal(relay.calls, 2, 'one 2-page walk, not three');
+});
+
+test('a missing or unreadable index is rebuilt, from the colo\'s cached board when it has one', { skip }, async () => {
+  const id = board[3].jobId;
+  for (const entry of [null, { body: 'garbage', headers: [] }]) {
+    if (entry) store.set(INDEX, entry); else store.delete(INDEX);
+    relay.calls = 0;
+    const [job, ...rest] = await (await freshIsolate()).loadOpenJobsForJobId(id);
+    assert.equal(job.jobId, id);
+    assert.equal(rest.length, 0);
+    assert.equal(relay.calls, 2);
+  }
+  // loadLiveJobs (the /jobs board) caches the board; the next index comes from that copy
+  // and keeps its age, so the index never outlives the board it was read from.
+  store.delete(INDEX);
+  await (await freshIsolate()).loadLiveJobs();
+  assert.ok(store.has(BOARD));
+  store.delete(INDEX);
+  relay.calls = 0;
+  clock += 60_000;
+  const [job] = await (await freshIsolate()).loadOpenJobsForJobId(id);
+  assert.equal(job.jobId, id);
+  assert.equal(relay.calls, 0);
+  const headers = new Headers(store.get(INDEX).headers);
+  assert.equal(headers.get('x-jaa-board-built-at'), new Headers(store.get(BOARD).headers).get('x-jaa-board-built-at'));
+  assert.ok(Number(headers.get('cache-control').match(/s-maxage=(\d+)/)[1]) <= 240);
+  clock -= 60_000;
+  store.delete(BOARD);
+});
+
+test('lookupOpenJob tells open, not open and unknown apart', { skip }, async () => {
+  const isolateModule = await freshIsolate();
+  const { job } = await isolateModule.lookupOpenJob(board[5].jobId);
+  assert.equal(job.jobId, board[5].jobId);
+  assert.ok(job.slug, 'validated like every other job');
+  assert.deepEqual(await isolateModule.lookupOpenJob('community-job-ffffffffffffffff'), { job: null });
+
+  // Relay down and nothing cached: unknown, never "not open" (that would be a 404).
+  const saved = [store.get(INDEX), globalThis.__liveJobsIndexTestEnv.TELEMETRY];
+  store.delete(INDEX);
+  for (const response of [
+    () => { throw new Error('relay down'); },
+    () => new Response('nope', { status: 503 }),
+    () => Response.json({ version: 2, jobs: [], nextCursor: null }),
+    () => Response.json({ version: 1, jobs: 'x', nextCursor: null }),
+    () => Response.json({ version: 1, jobs: [], nextCursor: 'same' }),
+  ]) {
+    globalThis.__liveJobsIndexTestEnv.TELEMETRY = { fetch: async () => response() };
+    assert.equal(await (await freshIsolate()).lookupOpenJob(board[5].jobId), null);
+    assert.ok(!store.has(INDEX), 'a failed build writes nothing');
+  }
+  // An invalid record is unknown too, and does not affect its neighbours.
+  globalThis.__liveJobsIndexTestEnv.TELEMETRY = {
+    fetch: async () => Response.json({ version: 1, jobs: [{ ...board[5], url: 'http://localhost/x' }, board[6]], nextCursor: null }),
+  };
+  const partly = await freshIsolate();
+  assert.equal(await partly.lookupOpenJob(board[5].jobId), null);
+  assert.equal((await partly.lookupOpenJob(board[6].jobId)).job.jobId, board[6].jobId);
+  globalThis.__liveJobsIndexTestEnv.TELEMETRY = saved[1];
+  store.set(INDEX, saved[0]);
+
+  // An isolate that already holds the validated board answers from it.
+  const warm = await freshIsolate();
+  await warm.loadLiveJobs();
+  store.delete(INDEX);
+  relay.calls = 0;
+  assert.equal((await warm.lookupOpenJob(board[7].jobId)).job.jobId, board[7].jobId);
+  assert.deepEqual(await warm.lookupOpenJob('community-job-ffffffffffffffff'), { job: null });
+  assert.equal(relay.calls, 0);
+  store.set(INDEX, saved[0]);
+  store.delete(BOARD);
+});
+
+test('a tampered index line falls back to the whole board', { skip }, async () => {
   const id = board[3].jobId;
   const good = store.get(INDEX);
   const cases = {
-    missing: null,
-    'not an index': { body: 'garbage', headers: good.headers },
     'bad json line': { body: `\n${id}\t{"jobId":\n`, headers: good.headers },
     'wrong id in line': { body: `\n${id}\t${JSON.stringify(board[4])}\n`, headers: good.headers },
     'fails validation': { body: `\n${id}\t${JSON.stringify({ ...board[3], url: 'http://localhost/x' })}\n`, headers: good.headers },

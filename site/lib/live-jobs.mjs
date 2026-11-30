@@ -403,6 +403,20 @@ export function payLines(job) {
   return rows.bands.map((band) => (band.name ? `${band.name}: ${band.range}` : band.range));
 }
 
+/**
+ * JobPosting dates of an open job that move with every liveness check. They are the only
+ * part of an open job page that does, so a prerendered page (lib/prerendered-pages.mjs)
+ * carries placeholders here and the Worker fills in the live record's dates.
+ * @returns {{ dateModified?: string, validThrough?: string }}
+ */
+export function openPostingDates(job) {
+  const base = Date.parse(job.lastCheckedAt ?? job.firstSeenAt);
+  return {
+    ...(job.lastCheckedAt ? { dateModified: job.lastCheckedAt.slice(0, 10) } : {}),
+    ...(Number.isFinite(base) ? { validThrough: new Date(base + VALID_THROUGH_MS).toISOString().slice(0, 10) } : {}),
+  };
+}
+
 export function jobPostingJsonLd(job, { siteUrl = 'https://jobappagent.com' } = {}) {
   const url = `${siteUrl}/jobs/${job.slug}`;
   const closed = job.livenessStatus === 'closed';
@@ -427,14 +441,11 @@ export function jobPostingJsonLd(job, { siteUrl = 'https://jobappagent.com' } = 
       value: job.jobId,
     },
   };
-  if (job.lastCheckedAt) posting.dateModified = job.lastCheckedAt.slice(0, 10);
-  if (closed && job.closedAt) {
-    posting.validThrough = job.closedAt.slice(0, 10);
-  } else if (!closed) {
-    const base = Date.parse(job.lastCheckedAt ?? job.firstSeenAt);
-    if (Number.isFinite(base)) {
-      posting.validThrough = new Date(base + VALID_THROUGH_MS).toISOString().slice(0, 10);
-    }
+  if (closed) {
+    if (job.lastCheckedAt) posting.dateModified = job.lastCheckedAt.slice(0, 10);
+    if (job.closedAt) posting.validThrough = job.closedAt.slice(0, 10);
+  } else {
+    Object.assign(posting, openPostingDates(job));
   }
 
   // Only places with an explicit country from the source; no guessed or "Worldwide" values.

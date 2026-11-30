@@ -120,6 +120,25 @@ and webhook normalization, purchase activation/refund rules, public request
 bounds, security headers, rate limiting, legal pages, crawler metadata, and the
 D1 health probe.
 
+## Prerendered documents (Workers Free CPU)
+
+One server render costs 60-85 ms CPU on a cold isolate and about 18 ms on a warm one;
+Workers Free allows 10 ms. `npm run build` therefore also renders the static pages, the
+job 404 and (when `JOBS_PRERENDER_FEED` is set, as in `deploy-site.yml`) every open role
+with the built Worker and stores them in `dist/client/__prerendered/`
+(`scripts/prerender-pages.mjs`). The Worker serves them before Sentry, vinext and React
+(`lib/prerendered-pages.mjs`, response header `x-cache: PRERENDER`).
+
+- A job page is served from its file only while the live feed lists that role as open with
+  the same details. Its JobPosting `dateModified`/`validThrough` come from the live record.
+  A role that left the open board gets the 404 once the lookup index refreshes (5 minutes).
+- Roles added or edited after the last deploy, and RSC requests, still use SSR. A deploy
+  (manual `workflow_dispatch` works) refreshes the files.
+- `app/components/SiteLink.tsx` replaces `next/link` so links do not prefetch: each prefetch
+  is an uncached server render.
+- `npm run bench:cold` measures the first request on a cold isolate in workerd (Linux);
+  `-- --check` fails when a prerendered document needs more than 10 ms.
+
 ## Data and deployment
 
 - Automated deployment on every commit merge to `main` is handled by `.github/workflows/deploy-site.yml`.
