@@ -207,7 +207,9 @@ test('prerendered job pages equal SSR, and JobPosting follows the live feed', as
     assert.ok(served.body.indexOf('<title>') < served.body.indexOf('<body'), 'metadata is in <head>');
 
     // Same JSON-LD as the renderer's own function gives for the live record.
-    assert.deepEqual(jobLd(served.body), [JSON.parse(JSON.stringify(jobPostingJsonLd(attachLocationToJob(job, locations, now))))], url);
+    // A role without a valid location has no JobPosting at all.
+    const ld = jobPostingJsonLd(attachLocationToJob(job, locations, now));
+    assert.deepEqual(jobLd(served.body), ld ? [JSON.parse(JSON.stringify(ld))] : [], url);
     for (const name of ['content-type', 'link', 'vary', 'cache-control', 'vercel-cdn-cache-control', ...Object.keys(publicSecurityHeaders())]) {
       assert.equal(served.response.headers.get(name), crawler.response.headers.get(name), `${url} ${name}`);
     }
@@ -251,7 +253,9 @@ test('prerendered job pages equal SSR, and JobPosting follows the live feed', as
   const fresh = await send(laterFast, feedEnv(later, files), `/jobs/${jobSlug(added)}`, { caches });
   assert.equal(fresh.response.status, 200);
   assert.equal(fresh.response.headers.get('x-cache'), 'MISS');
-  assert.equal(jobLd(fresh.body)[0].title, added.role);
+  // No location record, so no JobPosting; the page itself still renders.
+  assert.deepEqual(jobLd(fresh.body), []);
+  assert.match(text(fresh.body), new RegExp(added.role));
 
   // Client navigations still get the RSC payload.
   const navigation = await send(laterFast, feedEnv(later, files), `/jobs/${jobSlug(rechecked)}?_rsc`, { headers: { rsc: '1', accept: 'text/x-component' } });

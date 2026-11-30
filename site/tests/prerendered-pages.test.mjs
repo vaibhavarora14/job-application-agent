@@ -219,7 +219,9 @@ test('a page is stored only when every placeholder is a JobPosting date', () => 
   const body = `"@type":"JobPosting" ${PLACEHOLDER_DATES.dateModified} ${PLACEHOLDER_DATES.validThrough}`;
   assert.equal(jobPageProblem(200, body), null);
   assert.equal(jobPageProblem(404, body), 'status 404');
-  assert.equal(jobPageProblem(200, body.replace('JobPosting', 'WebPage')), 'no JobPosting');
+  // No valid location → no JobPosting and no live dates: stored as is, unless a date leaks.
+  assert.equal(jobPageProblem(200, '"@type":"WebPage"'), null);
+  assert.equal(jobPageProblem(200, body.replace('JobPosting', 'WebPage')), 'unexpected placeholder date');
   assert.equal(jobPageProblem(200, `"@type":"JobPosting" ${PLACEHOLDER_DATES.dateModified}`), 'placeholder dates missing');
   assert.equal(jobPageProblem(200, `${body} ${PLACEHOLDER_CHECKED_AT.slice(0, 5)}12-31`), 'unexpected placeholder date');
 });

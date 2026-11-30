@@ -89,7 +89,11 @@ const count = (text, part) => text.split(part).length - 1;
 /** Why a rendered job page cannot be served from a file, or null when it can. */
 export function jobPageProblem(status, body) {
   if (status !== 200) return `status ${status}`;
-  if (!body.includes('"@type":"JobPosting"')) return 'no JobPosting';
+  // A role without a valid location renders no JobPosting (live-jobs.mjs); its page then
+  // carries no live dates, so it is stored as is.
+  if (!body.includes('"@type":"JobPosting"')) {
+    return count(body, PLACEHOLDER_CHECKED_AT.slice(0, 5)) === 0 ? null : 'unexpected placeholder date';
+  }
   const modified = count(body, PLACEHOLDER_DATES.dateModified);
   const through = count(body, PLACEHOLDER_DATES.validThrough);
   if (modified === 0 || through === 0) return 'placeholder dates missing';
