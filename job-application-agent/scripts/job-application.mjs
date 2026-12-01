@@ -40,7 +40,7 @@ import {
   extractNarrativeQuestionsFromText,
   normalizeAttentionQuestions,
 } from './attention-questions.mjs';
-import { confirmOutreachTowardRound, loadOutreachRoundView, loadSentVerifiedOutreach, outreachConfirmationEvents, projectOutreachRoundCounts, resolveOutreachRoundId, roundNotFoundError } from './outreach-round.mjs';
+import { confirmOutreachTowardRound, loadOutreachRoundView, loadSentVerifiedOutreach, outreachConfirmationEvents, projectOutreachRoundCounts, resolveOutreachRoundId, noRoundStartedError, roundNotFoundError } from './outreach-round.mjs';
 import { isFixtureOrSandboxApply, resolveApplyKind } from './ats/apply-url-gate.mjs';
 import { REVIEW_STARTED_FILE, earliestLocalStartAt, noteReviewPaused, noteReviewStarted, startedWithoutOutcome, startedWithoutOutcomeWarning } from './started-without-outcome.mjs';
 import { dueFollowUps, readDueFollowUps } from './follow-ups.mjs';
@@ -3755,7 +3755,7 @@ async function roundStatus(roundId = null) {
   const events = await jsonLines(join(dir, 'rounds.ndjson'));
   const starts = events.filter((event) => event.type === 'started');
   const id = roundId ?? starts.at(-1)?.roundId;
-  if (!id) throw new Error('No application round has been started.');
+  if (!id) throw noRoundStartedError();
   const started = starts.find((event) => event.roundId === id);
   if (!started) throw roundNotFoundError(events, id);
   const evidence = await roundEvidence(dir);

@@ -64,7 +64,23 @@ export function roundNotFoundError(roundEvents, roundId = null) {
   const next = roundId
     ? ' Use an ID from round status (a completed round cannot take new work), or start a new round with round start --stdin.'
     : ' Start one with round start --stdin, or pass the roundId of an open round.';
-  return new Error(`Application round was not found: ${lookup}${known}${next} Without cloud sync, rounds live only in this state folder (JOB_APPLICATION_AGENT_STATE_DIR), so a round from another folder or machine is not visible; with cloud sync, check the round ID and that this install uses the same account.`);
+  return roundStateError(`Application round was not found: ${lookup}${known}${next} Without cloud sync, rounds live only in this state folder (JOB_APPLICATION_AGENT_STATE_DIR), so a round from another folder or machine is not visible; with cloud sync, check the round ID and that this install uses the same account.`);
+}
+
+/**
+ * A missing or unknown application round is a recoverable usage mistake with a named next
+ * command, not an internal failure (#342): skill_error reports invalid_input / usage.
+ */
+export function roundStateError(message) {
+  const error = new Error(message);
+  error.telemetryErrorCode = 'invalid_input';
+  error.telemetryErrorCategory = 'usage';
+  return error;
+}
+
+/** "No application round has been started." plus the command that starts one (#342). */
+export function noRoundStartedError() {
+  return roundStateError('No application round has been started. Start one with round start --stdin (for example echo \'{"requestedCount": 1}\' | node scripts/job-application.mjs round start --stdin), then run round status.');
 }
 
 export function resolveOutreachRoundId(roundEvents, { outreachId, roundId = null } = {}) {
