@@ -12,7 +12,8 @@ name: Site E2E
 #   hostile role text stays inert), 404 + noindex, /pricing 308 -> /#cloud, axe accessibility,
 #   an internal link check, a bundle-size budget, and a Lighthouse report (warn-only).
 #
-# Never deploys: no wrangler deploy, no Cloudflare credentials, no secrets. Reserve is never
+# Never deploys: no wrangler deploy, no Cloudflare credentials, no secrets. Reports go to the job
+# summary (this repo's allowed-actions policy has no upload-artifact). Reserve is never
 # pressed; requests to /api/checkout or a payment host are aborted and fail the run.
 
 on:
@@ -108,14 +109,3 @@ jobs:
             node -e 'const r=require(process.argv[1]); if(!r.categories) process.exit(0); const s=Object.values(r.categories).map(c=>`${c.title} ${Math.round(c.score*100)}`).join(" | "); console.log(`${r.finalDisplayedUrl||r.finalUrl}: ${s}`)' "$PWD/$f" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           exit "${status:-0}"
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: site-e2e-reports
-          path: |
-            e2e/site/report/
-            .lighthouseci/
-            lighthouse-site.log
-          retention-days: 7
-          if-no-files-found: ignore

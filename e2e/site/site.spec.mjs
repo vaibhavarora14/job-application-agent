@@ -2,7 +2,7 @@
 // fixture upstream. Read-only: the Reserve CTA is asserted, never clicked, and any request to
 // /api/checkout or a payment host is aborted and fails the run.
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { jobSlug } from '../../site/lib/live-jobs.mjs';
@@ -25,6 +25,12 @@ before(async () => {
 after(async () => {
   await mkdir(REPORT_DIR, { recursive: true });
   await writeFile(new URL('report.json', REPORT_DIR), JSON.stringify(report, null, 2));
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const axeRows = Object.entries(report.axe).map(([page, list]) => `| ${page} | ${list.length} | ${list.map((v) => `${v.impact}:${v.id}`).join(', ') || '-'} |`);
+    const broken = Object.entries(report.links).filter(([, status]) => status >= 400);
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, ['### Site E2E', '', '| Page | axe violations | Rules |', '|---|---:|---|', ...axeRows, '',
+      `Internal links checked: ${Object.keys(report.links).length}, broken: ${broken.length}${broken.length ? ` (${broken.map(([p, s]) => `${p} ${s}`).join(', ')})` : ''}`, ''].join('\n'));
+  }
   await browser?.close();
   await site?.stop();
 });
