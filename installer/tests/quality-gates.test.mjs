@@ -186,7 +186,8 @@ test('validation exposes a stable quality gate and a six-combination high-risk m
   assert.ok(workflow.includes(`  core:\n    name: core\n    if: ${draftGuard}\n`));
   assert.match(workflow, /if: always\(\) && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)/);
   // One cancellable run per PR; pushes and manual runs get a per-commit, never-cancelled group.
-  assert.match(workflow, /format\('pr-\{0\}', github\.event\.pull_request\.number\)/);
+  // Draft events use their own group, so a draft run never cancels the ready run.
+  assert.match(workflow, /format\('pr-\{0\}\{1\}', github\.event\.pull_request\.number, github\.event\.pull_request\.draft && '-draft' \|\| ''\)/);
   assert.match(workflow, /format\('\{0\}-\{1\}', github\.ref, github\.sha\)/);
   assert.match(workflow, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
   assert.match(workflow, /"\$HIGH_RISK_CROSS_OS_RESULT"/);
