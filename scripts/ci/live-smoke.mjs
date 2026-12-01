@@ -118,7 +118,7 @@ await check('robots.txt and sitemap.xml', async () => {
 });
 
 const lines = [`### Live smoke: ${ORIGIN}`, '', '| Check | Result | Detail |', '|---|---|---|',
-  ...results.map((r) => `| ${r.name} | ${r.ok ? 'pass' : 'FAIL'} | ${String(r.detail).replace(/\|/g, '\\|')} |`), ''];
+  ...results.map((r) => `| ${r.name} | ${r.ok ? 'pass' : 'FAIL'} | ${String(r.detail).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')} |`), ''];
 console.log(lines.join('\n'));
 if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
 if (results.some((r) => !r.ok)) process.exit(1);
