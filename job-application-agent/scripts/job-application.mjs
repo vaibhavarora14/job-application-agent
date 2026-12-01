@@ -22,6 +22,7 @@ import {
   firstJobGuide,
   parseResumeImportInput,
   resumeImportFailure,
+  RESUME_NOT_IMPORTED_MESSAGE,
 } from './first-job.mjs';
 import { textToPdf } from './text-to-pdf.mjs';
 import { jobIdentity, sanitizeTelemetryErrorMessage, sanitizeTelemetryFieldLabel } from './telemetry-schema.mjs';
@@ -2710,7 +2711,7 @@ async function canonicalResumePath() {
     const details = await stat(target);
     if (!details.isFile()) throw resumeImportFailure('Canonical resume path is not a file. Import the resume again.');
   } catch (error) {
-    if (error.code === 'ENOENT') throw resumeImportFailure('Canonical resume is not imported. Run resume import first.');
+    if (error.code === 'ENOENT') throw resumeImportFailure(RESUME_NOT_IMPORTED_MESSAGE);
     throw error;
   }
   return { path: target };

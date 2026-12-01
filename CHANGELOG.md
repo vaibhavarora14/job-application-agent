@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **CLI: a missing résumé names the next command, and the first-job guide imports the résumé first (#338).** "Canonical resume is not imported" now leads with the exact `resume import` command (or `resume import --stdin` with pasted text) before the recovery text, still as recoverable `upload_failed`. `firstJob` adds an ordered `steps` list and a `nextCommand` (résumé import, then `profile check` / `profile set --stdin`, then `score --stdin`, then review-each fill), and its instruction and printed guide say to import before profile or score.
+
 ## 3.8.14 — 1 Dec 2026
 
 - **CI: marking a PR ready right after a push no longer cancels its CI.** Draft events get their own concurrency group, so a draft run can't cancel the ready run. Superseded PR runs are still cancelled; main pushes, deploys and publishes never are. Not part of the npm package.
