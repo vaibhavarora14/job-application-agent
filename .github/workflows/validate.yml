@@ -15,9 +15,11 @@ permissions:
   contents: read
 
 # One run per PR: a new push (or label) cancels the in-progress run for that PR.
+# Draft events get their own group: `gh pr ready` right after a push fires synchronize (still
+# draft) and ready_for_review together, and a shared group let the draft run cancel the real one.
 # Pushes to main and manual runs get a per-commit group and are never cancelled or replaced.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.ref, github.sha) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}{1}', github.event.pull_request.number, github.event.pull_request.draft && '-draft' || '') || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
