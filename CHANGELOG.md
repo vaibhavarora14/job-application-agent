@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **CLI: a missing résumé names the next command, and the first-job guide imports the résumé first (#338).** "Canonical resume is not imported" now leads with the exact `resume import` command (or `resume import --stdin` with pasted text) before the recovery text, still as recoverable `upload_failed`. `firstJob` adds an ordered `steps` list and a `nextCommand` (résumé import, then `profile check` / `profile set --stdin`, then `score --stdin`, then review-each fill), and its instruction and printed guide say to import before profile or score.
+- **Windows: chmod failures under `%APPDATA%` no longer fail commands, and the Credential Manager read error names one next step (#339).** Owner-only `chmod` is best effort on win32 only (ignores `EPERM`/`EACCES`/`ENOTSUP`/`EINVAL`/`ENOSYS`) through a shared `restrictMode` helper; macOS and Linux still fail closed. `credential-read` failures stay `authentication_required` but say not to retry in the same shell, to run from the normal signed-in session (or unlock Credential Manager), then run `profile check`.
 
 ## 3.8.14 — 1 Dec 2026
 
