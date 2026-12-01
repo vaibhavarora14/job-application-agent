@@ -1,0 +1,121 @@
+name: Site E2E
+
+# Site quality checks for this public repository (standard GitHub-hosted runners are free).
+# Report-only: nothing here is a required check; `quality-gate` in validate.yml is unchanged.
+#
+# - site-tests: the existing site suite (`npm --prefix site test`, 330+ tests). Today it only
+#   runs inside deploy-site.yml, after merge; this runs it on PRs that touch the site.
+# - e2e: builds the site, serves the built Worker with `wrangler dev --local` against a local
+#   fixture upstream (e2e/site/start-site.mjs), then runs browser checks with Playwright:
+#   homepage Cloud COMING SOON / $49 reservation copy, /jobs, JobPosting JSON-LD (remote
+#   TELECOMMUTE + applicantLocationRequirements, onsite jobLocation, no-location roles omit it,
+#   hostile role text stays inert), 404 + noindex, /pricing 308 -> /#cloud, axe accessibility,
+#   an internal link check, a bundle-size budget, and a Lighthouse report (warn-only).
+#
+# Never deploys: no wrangler deploy, no Cloudflare credentials, no secrets. Reserve is never
+# pressed; requests to /api/checkout or a payment host are aborted and fail the run.
+
+on:
+  pull_request:
+    # Draft PRs run this too (public repo: free minutes). validate.yml still skips drafts.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'site/**'
+      - 'e2e/site/**'
+      - '.github/workflows/site-e2e.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'e2e/site/**'
+      - '.github/workflows/site-e2e.yml'
+  schedule:
+    # Nightly, 03:30 IST: catches drift in dependencies and data/job-locations.json.
+    - cron: '0 22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  site-tests:
+    name: site-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            site/package-lock.json
+      - name: Install dependencies
+        run: npm ci && npm --prefix site ci
+      - name: Run site tests (builds first)
+        run: npm --prefix site test
+
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            site/package-lock.json
+            e2e/site/package-lock.json
+      - name: Install site dependencies
+        run: npm --prefix site ci
+      - name: Install E2E dependencies and browser
+        working-directory: e2e/site
+        run: |
+          npm ci
+          npx playwright-core install --with-deps chromium-headless-shell
+      - name: Build the site
+        # No JOBS_PRERENDER_FEED: job pages are rendered by the Worker from the local fixture feed.
+        run: npm --prefix site run build
+      - name: Bundle-size budget
+        run: node e2e/site/bundle-budget.mjs
+      - name: Browser E2E, accessibility and link check
+        working-directory: e2e/site
+        run: npm test
+      - name: Lighthouse (warn-only report)
+        continue-on-error: true
+        shell: bash
+        run: |
+          node e2e/site/start-site.mjs 8787 > lighthouse-site.log 2>&1 &
+          server=$!
+          for _ in $(seq 1 90); do curl -fsS http://127.0.0.1:8787/api/health >/dev/null 2>&1 && break; sleep 1; done
+          npx --yes @lhci/cli@0.16.1 collect --config=e2e/site/lighthouserc.json --chromePath="$(command -v google-chrome || command -v chromium)" || status=$?
+          npx --yes @lhci/cli@0.16.1 assert --config=e2e/site/lighthouserc.json || true
+          npx --yes @lhci/cli@0.16.1 upload --config=e2e/site/lighthouserc.json || true
+          kill "$server" || true
+          for f in .lighthouseci/reports/*.json; do
+            [ -f "$f" ] || continue
+            node -e 'const r=require(process.argv[1]); if(!r.categories) process.exit(0); const s=Object.values(r.categories).map(c=>`${c.title} ${Math.round(c.score*100)}`).join(" | "); console.log(`${r.finalDisplayedUrl||r.finalUrl}: ${s}`)' "$PWD/$f" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit "${status:-0}"
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-e2e-reports
+          path: |
+            e2e/site/report/
+            .lighthouseci/
+            lighthouse-site.log
+          retention-days: 7
+          if-no-files-found: ignore
