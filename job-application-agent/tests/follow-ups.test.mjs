@@ -150,12 +150,29 @@ test('job text cannot inject terminal controls or shell code into the printed co
   assert.equal(shellArgument('a-b.c_1', 'linux'), 'a-b.c_1');
   assert.equal(shellArgument('$(id)', 'linux'), "'$(id)'");
   assert.equal(shellArgument('C:\\Users\\A B\\x.mjs', 'win32'), '"C:\\Users\\A B\\x.mjs"');
-  assert.equal(shellArgument('$(id)', 'win32'), "'$(id)'");
+  // Windows: double quotes only when cmd.exe and PowerShell both read the text literally.
+  assert.equal(shellArgument('$(id)', 'win32'), null);
+  assert.equal(shellArgument('a&b$c', 'win32'), null);
+  assert.equal(shellArgument('50%', 'win32'), null);
+  assert.equal(shellArgument("it's", 'win32'), null);
+  assert.equal(shellArgument('a & b', 'win32'), '"a & b"');
   // Ids the CLI would read as a flag, help, or JSON fall back to the URL, then to --stdin.
   for (const id of ['--status', '-', 'help', '{"a":1}', 'bad\u0007id', '']) {
     assert.match(outcomeCommand(entry({ id, url: 'https://jobs.example.com/a' }), { plat: 'linux' }), /ledger outcome 'https:|ledger outcome https:/, id);
   }
   assert.equal(outcomeCommand({ id: '--x', url: undefined }), null);
+  // A URL-shaped id would be read as a job URL by ledger outcome, so the entry's own URL is used.
+  assert.equal(
+    outcomeCommand(entry({ id: 'https://ids.example.com/app-1', url: 'https://jobs.example.com/a' }), { plat: 'linux' }),
+    'node scripts/job-application.mjs ledger outcome https://jobs.example.com/a --status no-reply',
+  );
+  assert.equal(outcomeCommand({ id: 'https://ids.example.com/app-1', url: undefined }, { plat: 'linux' }), null);
+  // Windows: an id no shell quoting covers falls back to the URL, then to --stdin; never single quotes.
+  assert.equal(
+    outcomeCommand(entry({ id: 'a&b$c', url: 'https://jobs.example.com/a' }), { plat: 'win32' }),
+    'node scripts/job-application.mjs ledger outcome https://jobs.example.com/a --status no-reply',
+  );
+  assert.equal(outcomeCommand(entry({ id: 'a&b$c', url: 'https://jobs.example.com/a?x=50%25' }), { plat: 'win32' }), null);
   assert.match(due([entry({ id: '--x', url: '' })]).items[0].nextStep, /ledger outcome --stdin$/);
 });
 

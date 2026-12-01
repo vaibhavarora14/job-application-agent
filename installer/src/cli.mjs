@@ -128,7 +128,8 @@ async function printFollowUps({ homeDir, agentHome, env, output }) {
   const script = await installedSkillCli(agentHome);
   const followUps = await readDueFollowUps({
     dir: resolveStateDir({ env: env || process.env, home: homeDir }),
-    cli: script ? `node ${shellArgument(script)}` : SKILL_CLI,
+    // An unquotable script path falls back to the skill-relative command rather than print an unsafe one.
+    cli: script && shellArgument(script) !== null ? `node ${shellArgument(script)}` : SKILL_CLI,
   });
   if (followUps) output(formatFollowUps(followUps));
   return followUps;

@@ -37,26 +37,44 @@ export function instantMs(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Quote one shell argument. Ids come from job data, so an unquoted id could run as shell code. */
+// Literal inside double quotes in both cmd.exe and PowerShell. Anything else ("%!$` and quotes)
+// has no quoting both shells read the same way.
+const WINDOWS_QUOTABLE = /^[^"%!$`']*$/;
+
+/**
+ * Quote one shell argument, or null when it cannot be passed safely as printed. Ids come from
+ * job data, so an unquoted id could run as shell code. On Windows the printed command may be
+ * pasted into cmd.exe or PowerShell, so only text both read literally inside double quotes is
+ * quoted; anything else is refused rather than guessed.
+ */
 export function shellArgument(value, plat = process.platform) {
   if (BARE_ARGUMENT.test(value)) return value;
   if (plat !== 'win32') return `'${value.replaceAll("'", "'\\''")}'`;
-  // cmd.exe only understands double quotes; PowerShell expands $ and ` inside them.
-  return /["$`%]/.test(value) ? `'${value.replaceAll("'", "''")}'` : `"${value}"`;
+  return WINDOWS_QUOTABLE.test(value) ? `"${value}"` : null;
 }
 
-function outcomeTarget(entry) {
-  for (const value of [entry.id, entry.url]) {
+const isHttpUrl = (value) => {
+  try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; }
+};
+
+/** The id first, then the job URL. A URL-shaped id is skipped: `ledger outcome` reads any URL target as a job URL. */
+function outcomeTargets(entry) {
+  const targets = [];
+  for (const [value, isId] of [[entry.id, true], [entry.url, false]]) {
     if (typeof value !== 'string' || !value || terminalPlain(value) !== value || RESERVED_ARGUMENT.test(value)) continue;
-    return value;
+    if (isId && isHttpUrl(value)) continue;
+    targets.push(value);
   }
-  return null;
+  return targets;
 }
 
 /** Runnable as printed. Null when neither the id nor the URL can be passed as an argument. */
 export function outcomeCommand(entry, { cli = SKILL_CLI, plat = process.platform } = {}) {
-  const target = outcomeTarget(entry);
-  return target === null ? null : `${cli} ledger outcome ${shellArgument(target, plat)} --status no-reply`;
+  for (const target of outcomeTargets(entry)) {
+    const argument = shellArgument(target, plat);
+    if (argument !== null) return `${cli} ledger outcome ${argument} --status no-reply`;
+  }
+  return null;
 }
 
 function nextStep(entry, daysWaiting, options) {
