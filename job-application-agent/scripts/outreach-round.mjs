@@ -1,4 +1,5 @@
-import { appendFile, chmod, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { basename, join } from 'node:path';
 import { deliveryProjection } from './application-accounting.mjs';
 import { CloudStateClient, defaultCloudConfigPath } from './cloud-state-client.mjs';
@@ -137,7 +138,7 @@ async function jsonLines(file) {
 
 async function withFileLock(directory, name, action) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
+  await restrictMode(directory, 0o700);
   const lockPath = join(directory, `.${name}.lock`);
   let handle;
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -266,7 +267,7 @@ export async function confirmOutreachTowardRound({
     };
     const file = join(directory, 'rounds.ndjson');
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     if (await cloud.configured()) {
       await cloud.appendRecord('rounds', event, {
         recordKey: targetRoundId,

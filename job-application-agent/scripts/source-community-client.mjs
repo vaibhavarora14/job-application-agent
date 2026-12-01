@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -58,7 +59,7 @@ async function writePrivate(file, value) {
   const temporary = `${file}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   await rename(temporary, file);
-  await chmod(file, 0o600);
+  await restrictMode(file, 0o600);
 }
 
 export class SourceCommunityClient {
@@ -79,7 +80,7 @@ export class SourceCommunityClient {
 
   async ensureDirectory() {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    await chmod(this.stateDir, 0o700);
+    await restrictMode(this.stateDir, 0o700);
   }
 
   async readConfig() {

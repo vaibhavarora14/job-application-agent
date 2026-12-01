@@ -2,7 +2,8 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { appendFile, chmod, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { homedir, platform, userInfo } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -537,7 +538,7 @@ export async function assertAndRecordThinOverrideUse(candidateConfirmation, jobU
       usedAt: new Date().toISOString(),
     };
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     return event;
   });
 }
@@ -815,7 +816,7 @@ export async function reviewRapidFireFillTelemetry(entry, rawTelemetry, { now = 
         ...(flagged ? { reviewFlag: FILL_TELEMETRY_REVIEW_REASON, matchingApplicationIds } : {}),
       };
       await appendFile(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
-      await chmod(file, 0o600);
+      await restrictMode(file, 0o600);
       if (!flagged) return null;
       const message = `Flagged for review (not blocked): ledger add for ${entry.id} carried the same fill telemetry as `
         + `${matchingApplicationIds.join(', ')} within ${FILL_TELEMETRY_REVIEW_WINDOW_MS / 1000}s. `
@@ -2066,7 +2067,7 @@ async function ensureStateDir() {
   const dir = stateDir();
   await migrateLegacyStateDir(dir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700);
+  await restrictMode(dir, 0o700);
   return dir;
 }
 
@@ -2302,7 +2303,7 @@ async function writePrivateJson(file, value) {
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   await rename(temporary, file);
-  await chmod(file, 0o600);
+  await restrictMode(file, 0o600);
 }
 
 async function readPrivateJson(file, fallback) {
@@ -2408,7 +2409,7 @@ async function storeResumePdf(bytes, sourceLabel, { skipMinSize = false, sourceK
   const target = join(dir, 'resume.pdf');
   await writeFile(temporary, bytes, { mode: 0o600 });
   await rename(temporary, target);
-  await chmod(target, 0o600);
+  await restrictMode(target, 0o600);
   const metadata = { source: sourceLabel, importedAt: new Date().toISOString(), sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length };
   await writeFile(join(dir, 'resume.json'), `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
   if (await cloudState.configured()) {
@@ -2525,7 +2526,7 @@ async function appendRoundEvidenceMany(events) {
   return withStateLock('round-evidence', async (dir) => {
     const file = join(dir, ROUND_EVIDENCE_FILE);
     await appendFile(file, events.map((event) => `${JSON.stringify(event)}\n`).join(''), { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     return events;
   });
 }
@@ -2999,11 +3000,11 @@ async function ledgerAdd(entryInput, duplicateOverride, companyReapplyOverride, 
       : entry;
     const storedEntry = reapproved;
     await appendFile(file, `${JSON.stringify(storedEntry)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     if (entry.roundId) {
       const roundsFile = join(dir, 'rounds.ndjson');
       await appendFile(roundsFile, `${JSON.stringify({ type: 'submission-confirmed', roundId: entry.roundId, applicationId: entry.id, occurredAt: entry.submittedAt })}\n`, { mode: 0o600 });
-      await chmod(roundsFile, 0o600);
+      await restrictMode(roundsFile, 0o600);
     }
     if (await cloudState.configured()) {
       if (cloudIntent?.intentId && cloudIntent?.leaseId) {
@@ -3038,7 +3039,7 @@ async function appendPrivateEvent(name, event) {
   return withStateLock(name, async (dir) => {
     const file = join(dir, `${name}.ndjson`);
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     if (['rounds', 'discovery', 'attention', 'friction'].includes(name)) await appendCloudEvent(name, event);
     return event;
   });
@@ -3057,7 +3058,7 @@ async function appendAccounting(stream, event, { cloudConfirmed = false } = {}) 
   if (matches.some(e => stableJson(e) !== stableJson(event))) throw new Error('Conflicting accounting event ID.');
   if (matches.length) return { recorded: false, duplicate: true, event };
   await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600);
+  await restrictMode(file, 0o600);
   if (!cloudConfirmed && await cloudState.configured()) await cloudState.appendRecord(stream, event, { recordKey: event.id, idempotencyKey: `accounting:${event.id}`, occurredAt: event.occurredAt ?? event.observedAt, queueOnFailure: true });
   return { recorded: true, duplicate: false, event };
 }
@@ -3429,7 +3430,7 @@ async function roundSource(input) {
     }
     const file = join(dir, 'rounds.ndjson');
     await appendFile(file, built.map((event) => `${JSON.stringify(event)}\n`).join(''), { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     return built;
   });
   if (ignoredLeadsFound) {
@@ -3873,7 +3874,7 @@ async function roundComplete(input) {
     const event = { type: 'completed', roundId: status.roundId, occurredAt: isoDate(value.completedAt, 'round.completedAt'), ...explanation };
     const file = join(dir, 'rounds.ndjson');
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     const warnings = (status.routineGates?.blockers ?? []).map((item) => `${item.blocker}: ${item.reason} Report this blocker to the candidate with the round summary.`);
     // Bound the list by the completion time being recorded, as a later round status will.
     const startedWithoutOutcomeSummary = await roundStartedWithoutOutcome(dir, status.startedAt, event.occurredAt);
@@ -4194,7 +4195,7 @@ async function ledgerOutcome(outcomeInput) {
     const enriched = sameOccurrence.length > 0;
     const repeatStatus = existing.some((item) => item.id === event.id && item.status === event.status);
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     return { stored: true, enriched, repeatStatus };
   });
   const applications = await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
@@ -4234,7 +4235,7 @@ async function ledgerReviewAcknowledge(input) {
   await withStateLock('reviews', async (dir) => {
     const file = join(dir, 'reviews.ndjson');
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
   });
   if (await cloudState.configured()) await cloudState.appendRecord('reviews', event, { recordKey: reviewedAt, idempotencyKey: `review:${reviewedAt}`, occurredAt: reviewedAt, queueOnFailure: true });
   return { acknowledged: true, ...event };
