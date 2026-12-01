@@ -766,3 +766,46 @@ process.stdout.write(JSON.stringify([t.DEFAULT_TELEMETRY_ENDPOINT, s.DEFAULT_SOU
   for (const key of ['GITHUB_ACTIONS', 'JAA_TEST', 'npm_lifecycle_event']) delete outsideCi[key];
   assert.deepEqual(run(outsideCi), [PRODUCTION_TELEMETRY_ENDPOINT, PRODUCTION_TELEMETRY_ENDPOINT]);
 });
+
+test('falls back once on HTTP 400 invalid_event when relay rejects policy_blocked or policy category (#318)', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'telemetry-policy-fallback-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'telemetry.json'), JSON.stringify({ version: 1, enabled: true, disclosed: true, installationId: '11111111-1111-4111-8111-111111111111', token: 'relay-token', tokenExpiresAt: '2099-01-01T00:00:00.000Z', graceConsumed: true, installationEventPending: false }));
+
+  let rejectPolicy = true;
+  const requests = [];
+  const fetch = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    requests.push(body);
+    if (String(url).endsWith('/v1/install')) return Response.json({ installationId: '11111111-1111-4111-8111-111111111111', token: 'relay-token', expiresAt: '2099-01-01T00:00:00.000Z' });
+    if (rejectPolicy && body?.event === 'skill_error' && (body?.properties?.errorCode === 'policy_blocked' || body?.properties?.errorCategory === 'policy')) {
+      return Response.json({ error: 'invalid_event' }, { status: 400 });
+    }
+    return Response.json({ accepted: true, eventId: '22222222-2222-4222-8222-222222222222' }, { status: 202 });
+  };
+  const client = new TelemetryClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch, stderr: () => {} });
+  const session = await client.beginCommand('apply');
+  const policyEvent = {
+    event: 'skill_error',
+    properties: {
+      errorCode: 'policy_blocked',
+      stage: 'submission',
+      recoverable: true,
+      errorCategory: 'policy',
+      sanitizedMessage: 'Hard duplicate blocked: matching canonical URL.',
+    },
+  };
+
+  assert.equal((await client.record(policyEvent, session)).sent, true);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].properties.errorCode, 'policy_blocked');
+  assert.equal(requests[0].properties.errorCategory, 'policy');
+  assert.equal(requests[1].properties.errorCode, 'rate_limited');
+  assert.equal(requests[1].properties.errorCategory, 'submission');
+
+  rejectPolicy = false;
+  assert.equal((await client.record(policyEvent, session)).sent, true);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].properties.errorCode, 'policy_blocked');
+  assert.equal(requests[2].properties.errorCategory, 'policy');
+});

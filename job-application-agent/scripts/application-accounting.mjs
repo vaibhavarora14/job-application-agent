@@ -204,6 +204,17 @@ function remapLeadAliases(input) {
     raw.role = raw.title;
   }
   delete raw.title;
+  if (Object.hasOwn(raw, 'blocker')) {
+    if (typeof raw.blocker === 'string' && raw.blocker.trim()) {
+      if (raw.evidence == null || (typeof raw.evidence === 'string' && !raw.evidence.trim())) {
+        raw.evidence = raw.blocker.trim();
+      }
+      if (raw.disposition == null || (typeof raw.disposition === 'string' && !raw.disposition.trim())) {
+        raw.disposition = 'blocked';
+      }
+    }
+    delete raw.blocker;
+  }
   return raw;
 }
 

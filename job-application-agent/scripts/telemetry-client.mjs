@@ -142,6 +142,24 @@ export function withoutProfileOneClick(event) {
   return { ...event, properties };
 }
 
+/**
+ * Legacy fallback for a relay that predates policy_blocked / policy on skill_error.
+ * Used once after 400 invalid_event so policy-guard telemetry is never quarantined by an older relay.
+ */
+export function legacyPolicySkillError(event) {
+  if (event?.event !== 'skill_error' || !event.properties) return null;
+  const { errorCode, errorCategory } = event.properties;
+  if (errorCode !== 'policy_blocked' && errorCategory !== 'policy') return null;
+  return {
+    ...event,
+    properties: {
+      ...event.properties,
+      ...(errorCode === 'policy_blocked' ? { errorCode: 'rate_limited' } : {}),
+      ...(errorCategory === 'policy' ? { errorCategory: 'submission' } : {}),
+    },
+  };
+}
+
 function schemaEventName(input) {
   const event = input?.event;
   return typeof event === 'string' && /^[a-z][a-z0-9_]{0,40}$/.test(event) ? event : 'event';
@@ -761,9 +779,9 @@ export class TelemetryClient {
         response = await this.postEvent(next, event, origin);
       }
       if (response.status === 400 && (await relayErrorCode(response)) === 'invalid_event') {
-        const legacy = withoutProfileOneClick(event);
-        // A relay that predates installSource/installCache (or profileOneClick) rejects the
-        // whole event. Resend once without those fields so the event is still counted.
+        const legacy = withoutProfileOneClick(event) ?? legacyPolicySkillError(event);
+        // A relay that predates installSource/installCache (or profileOneClick / policy_blocked)
+        // rejects the whole event. Resend once in legacy form so the event is still counted.
         if (legacy || Object.keys(origin).length > 0) {
           event = legacy ?? event;
           response = await this.postEvent(next, event, {});

@@ -412,9 +412,13 @@ test('coverage evaluation and the submit-gate message are pure and local', () =>
   assert.match(routineSubmitGateMessage({ decision: 'skip' }, 'X'), /latest score decision is "skip"/);
 });
 
-test('score names the allowed role families when job.roleFamily is unknown (#255)', async (t) => {
+test('score normalizes unknown string job.roleFamily to other and rejects invalid roleFamily types or non-aliased seniority (#255, #318)', async (t) => {
   const { env } = await fixture(t, 'role-family');
-  await refused(env, ['score', '--stdin'], job('family', { roleFamily: 'software-engineering' }), /Error: job\.roleFamily is invalid\. Allowed: frontend, backend, full-stack, product-engineering, ai-ml, platform, infrastructure, mobile, engineering-management, architecture, security, data, other\. Omit job\.roleFamily to use "other"\./);
+  const scored = await ok(env, ['score', '--stdin'], job('family', { roleFamily: 'software-engineering' }));
+  assert.equal(typeof scored.score, 'number');
+  assert.ok(scored.gaps.some((gap) => /Role family/i.test(gap)));
+  await refused(env, ['score', '--stdin'], job('family-bad-type', { roleFamily: 123 }), /Error: job\.roleFamily must be a non-empty string/);
+  await refused(env, ['score', '--stdin'], job('seniority-bad', { seniority: 'executive' }), /Error: job\.seniority is invalid\. Allowed: junior, mid, senior, staff, principal, lead, manager, director, founding, unspecified\./);
 });
 
 test('round lead takes {"leads": [...]} in one call, validates all first, and source coverage accepts them (#219)', async (t) => {

@@ -218,3 +218,19 @@ test('keeps interview-learning telemetry bounded and rejects free-form notes', (
     properties: { ...baseJob, outcome: 'rejected', daysSinceSubmission: 12, failurePoint: 'interviewer' },
   }), /requires interviewQuality/i);
 });
+
+test('accepts policy_blocked skill_error events with policy category (#318)', () => {
+  const event = validateEvent({
+    event: 'skill_error',
+    properties: {
+      errorCode: 'policy_blocked',
+      stage: 'submission',
+      recoverable: true,
+      errorCategory: 'policy',
+      sanitizedMessage: 'Hard duplicate blocked: matching canonical URL.',
+    },
+  });
+  assert.equal(event.properties.errorCode, 'policy_blocked');
+  assert.equal(event.properties.errorCategory, 'policy');
+  assert.equal(event.properties.recoverable, true);
+});

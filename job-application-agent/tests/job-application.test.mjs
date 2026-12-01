@@ -294,12 +294,11 @@ test('scores a matching role from candidate preferences', () => {
   assert.equal(scoreJob({ ...matchingJob, discoverySourceId: 'community-abcdef1234567890' }, target).decision, 'review');
 });
 
-test('unknown score enums name every allowed value, and an omitted roleFamily still scores (#255)', () => {
+test('unknown score enums name every allowed value, while roleFamily normalizes synonyms and unknown strings to other (#255, #318)', () => {
   const expectChoice = (overrides, message) => assert.throws(() => scoreJob({ ...matchingJob, ...overrides }, target), (error) => {
     assert.equal(error.message, message);
     return true;
   });
-  expectChoice({ roleFamily: 'software-engineering' }, 'job.roleFamily is invalid. Allowed: frontend, backend, full-stack, product-engineering, ai-ml, platform, infrastructure, mobile, engineering-management, architecture, security, data, other. Omit job.roleFamily to use "other".');
   expectChoice({ source: 'wellfound' }, 'job.source is invalid. Allowed: linkedin, greenhouse, lever, ashby, workable, comeet, workday, rippling, smartrecruiters, google-form, company, email, other.');
   expectChoice({ discoverySource: 'recruiter' }, 'job.discoverySource is invalid. Allowed: direct-company, linkedin, x, yc, hacker-news, job-board, email, user-supplied, web-search, other.');
   expectChoice({ applicationChannel: 'easy-apply' }, 'job.applicationChannel is invalid. Allowed: linkedin, greenhouse, lever, ashby, workable, comeet, workday, rippling, smartrecruiters, google-form, company, email, other, profile_one_click.');
@@ -308,23 +307,26 @@ test('unknown score enums name every allowed value, and an omitted roleFamily st
   expectChoice({ mustHaves: [{ requirement: 'TypeScript', status: 'yes' }] }, 'job.mustHaves[0].status is invalid. Allowed: met, partial, missing, unclear.');
   const omitted = scoreJob({ ...matchingJob, roleFamily: undefined }, target);
   assert.equal(typeof omitted.decision, 'string');
+  const unknownFamily = scoreJob({ ...matchingJob, roleFamily: 'software-engineering' }, target);
+  assert.equal(typeof unknownFamily.decision, 'string');
+  assert.ok(unknownFamily.gaps.some((gap) => /Role family/i.test(gap)));
 
-  const roleError = (() => { try { scoreJob({ ...matchingJob, roleFamily: 'software-engineering' }, target); } catch (error) { return error; } })();
-  const roleProps = skillErrorProperties(roleError, 'assess');
-  assert.equal(roleProps.errorCategory, 'validation');
-  assert.equal(roleProps.errorCode, 'invalid_input');
-  assert.equal(roleProps.stage, 'assessment');
-  assert.equal(roleProps.fieldLabel, 'job.roleFamily');
-  assert.deepEqual(Object.keys(roleProps).sort(), ['errorCategory', 'errorCode', 'fieldLabel', 'recoverable', 'sanitizedMessage', 'stage']);
-  roleError.message += ' Assessment guard: this job failed with invalid input 3 times and will not be submitted.';
-  const guarded = skillErrorProperties(roleError, 'assess');
+  const sourceError = (() => { try { scoreJob({ ...matchingJob, source: 'wellfound' }, target); } catch (error) { return error; } })();
+  const sourceProps = skillErrorProperties(sourceError, 'assess');
+  assert.equal(sourceProps.errorCategory, 'validation');
+  assert.equal(sourceProps.errorCode, 'invalid_input');
+  assert.equal(sourceProps.stage, 'assessment');
+  assert.equal(sourceProps.fieldLabel, 'job.source');
+  assert.deepEqual(Object.keys(sourceProps).sort(), ['errorCategory', 'errorCode', 'fieldLabel', 'recoverable', 'sanitizedMessage', 'stage']);
+  sourceError.message += ' Assessment guard: this job failed with invalid input 3 times and will not be submitted.';
+  const guarded = skillErrorProperties(sourceError, 'assess');
   assert.equal(guarded.errorCategory, 'submission');
   assert.equal(guarded.errorCode, 'invalid_input');
   assert.equal(guarded.stage, 'assessment');
 
   const channelError = (() => { try { scoreJob({ ...matchingJob, applicationChannel: 'easy-apply' }, target); } catch (error) { return error; } })();
   assert.equal(skillErrorProperties(channelError, 'assess').errorCategory, 'validation');
-  const catalog = new Error('job.roleFamily is invalid. Allowed: intent, cloud, lease, duplicate, profile_one_click.');
+  const catalog = new Error('job.seniority is invalid. Allowed: intent, cloud, lease, duplicate, profile_one_click.');
   const catalogProps = skillErrorProperties(catalog, 'assess');
   assert.equal(catalogProps.errorCategory, 'validation');
   assert.equal(catalogProps.errorCode, 'invalid_input');
@@ -1331,26 +1333,31 @@ test('maps commands and durations to bounded telemetry categories', () => {
   assert.equal(telemetryErrorCategory(new Error('Usage: cloud status|configure')), 'usage');
   assert.equal(commandCategory(['cloud', 'status']), 'other');
   assert.equal(telemetryErrorCode(new Error('The stored profile needs migration. Run profile check, then profile migrate --stdin.')), 'invalid_input');
-  assert.equal(telemetryErrorCode(new Error('Hard duplicate blocked: matching canonical URL.')), 'invalid_input');
+  assert.equal(telemetryErrorCode(new Error('Hard duplicate blocked: matching canonical URL.')), 'policy_blocked');
+  assert.equal(telemetryErrorCategory(new Error('Hard duplicate blocked: matching canonical URL.')), 'policy');
   assert.equal(telemetryErrorCode(new Error('No local cloud lease is recorded. Run cloud lease-acquire.')), 'authentication_required');
   assert.equal(telemetryErrorCode(new Error('Cloud state request failed (503): upstream')), 'network_failure');
   assert.equal(telemetryErrorCode(new Error('Cloud state unavailable: fetch failed')), 'network_failure');
   assert.equal(telemetryErrorCode(new Error('Resume export failed with HTTP 500.')), 'upload_failed');
 });
 
-test('guardrail refusals and usage errors are invalid_input, not internal_error (#297)', () => {
+test('policy guard refusals classify as policy_blocked while usage and validation errors stay invalid_input (#297, #318)', () => {
   const cases = [
-    ['Coverage refused: linkedin-jobs-feed is marked searched, but no leads were recorded for it in this round.', 'invalid_input'],
-    ['Coverage refused: community-jobs-feed is marked searched, but no successful `sources jobs` pull was recorded in this round.', 'invalid_input'],
-    ['Profile field is not allowed.', 'invalid_input'],
-    ['Profile field "firstName" is not allowed. Allowed: name, email.', 'invalid_input'],
-    ['Skipped job refused: score decided "skip" (seniority) for this job at 2026-11-19T00:00:00.000Z.', 'invalid_input'],
-    ['Usage (ledger check, missing --stdin): Pipe one JSON object.', 'invalid_input'],
-    ['Usage (score, missing subcommand): score --stdin', 'invalid_input'],
-    ['Résumé file not found at the given path; pass an absolute path or a Google Doc URL.', 'upload_failed'],
+    ['Coverage refused: linkedin-jobs-feed is marked searched, but no leads were recorded for it in this round.', 'policy_blocked', 'policy'],
+    ['Coverage refused: community-jobs-feed is marked searched, but no successful `sources jobs` pull was recorded in this round.', 'policy_blocked', 'policy'],
+    ['Skipped job refused: score decided "skip" (seniority) for this job at 2026-11-19T00:00:00.000Z.', 'policy_blocked', 'policy'],
+    ['Company reapplication cooldown is active for 15 full days; use CANDIDATE APPROVED EARLY REAPPLICATION only with explicit candidate approval.', 'policy_blocked', 'policy'],
+    ['Routine-auto submit refused for Example: the latest score decision is "ask".', 'policy_blocked', 'policy'],
+    ['A possible same-company role duplicate requires NEW REQUISITION CONFIRMED: matching company + role.', 'policy_blocked', 'policy'],
+    ['Profile field is not allowed.', 'invalid_input', 'profile'],
+    ['Profile field "firstName" is not allowed. Allowed: name, email.', 'invalid_input', 'profile'],
+    ['Usage (ledger check, missing --stdin): Pipe one JSON object.', 'invalid_input', 'usage'],
+    ['Usage (score, missing subcommand): score --stdin', 'invalid_input', 'usage'],
+    ['Résumé file not found at the given path; pass an absolute path or a Google Doc URL.', 'upload_failed', 'upload'],
   ];
-  for (const [message, code] of cases) {
+  for (const [message, code, category] of cases) {
     assert.equal(telemetryErrorCode(new Error(message)), code, message);
+    assert.equal(telemetryErrorCategory(new Error(message)), category, message);
     assert.notEqual(telemetryErrorCode(new Error(message)), 'internal_error', message);
   }
   assert.equal(telemetryErrorCategory(new Error('Usage (ledger check, missing --stdin): Pipe one JSON object.')), 'usage');
