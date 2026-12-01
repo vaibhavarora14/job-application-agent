@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.8.14 — 1 Dec 2026
+
 - **CI: marking a PR ready right after a push no longer cancels its CI.** Draft events get their own concurrency group, so a draft run can't cancel the ready run. Superseded PR runs are still cancelled; main pushes, deploys and publishes never are. Not part of the npm package.
 - **CLI/Telemetry: reclassify deliberate policy guard refusals as `policy_blocked` and remove residual submit-path `invalid_input` schema friction (#318).**
   - **Policy guards separated from `invalid_input`:** Skipped-job refusals, hard duplicates, same-company duplicate `NEW REQUISITION CONFIRMED` / `APPROVE SUBMIT` gates, active reapplication cooldowns and follow-up blocks, routine-auto non-`autoEligible` refusals, `round source` coverage refusals, and `round complete` gate refusals now classify as `errorCode: "policy_blocked"` (`errorCategory: "policy"`, `recoverable: true`) while preserving exit code `1` and exact `stderr` messages. Telemetry sends `policy_blocked` and falls back once on `400 invalid_event` (`rate_limited` / `submission`) for older relays.
