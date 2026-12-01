@@ -1,16 +1,7 @@
 import { env } from "cloudflare:workers";
-import { resolveBrowserPostHogHost } from "../../../lib/posthog.mjs";
+import { analyticsConfigResponse } from "../../../lib/analytics-config.mjs";
 
-/** Public PostHog config for the landing client. Empty → 204 (analytics off). */
+/** Public PostHog config for the landing client. The Worker entry answers GETs before this. */
 export async function GET() {
-  const apiKey = env.PUBLIC_POSTHOG_KEY?.trim() ?? "";
-  if (!apiKey) return new Response(null, { status: 204 });
-  return Response.json({
-    apiKey,
-    host: resolveBrowserPostHogHost(env.PUBLIC_POSTHOG_HOST),
-  }, {
-    headers: {
-      "cache-control": "public, max-age=300",
-    },
-  });
+  return analyticsConfigResponse(env);
 }

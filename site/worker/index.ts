@@ -12,13 +12,20 @@ import {
   liveSessionFrameSrcOrigins,
 } from "../lib/attention-live-session.mjs";
 import { isPostHogIngestPath, proxyPostHogIngest } from "../lib/posthog-ingest-proxy.mjs";
+import { pricingRedirect } from "../lib/pricing-redirect.mjs";
 import { captureApiServerError, siteSentryOptions } from "../lib/sentry.mjs";
 import { serveFreshEdgeCacheHit, serveWithEdgeCache, withSharedProxyNoStore } from "../lib/edge-cache.mjs";
+import { ANALYTICS_CONFIG_PATH, analyticsConfigResponse } from "../lib/analytics-config.mjs";
+import { lookupOpenJob } from "../lib/fetch-live-jobs.mjs";
+import { isPrerenderFilePath, servePrerendered } from "../lib/prerendered-pages.mjs";
 import { workersDefaultCache } from "../lib/workers-cache";
 
 interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
+  PUBLIC_POSTHOG_KEY?: string;
+  PUBLIC_POSTHOG_HOST?: string;
+  USE_JOBS_BOARD_FIXTURES?: string;
   SENTRY_DSN?: string;
   SENTRY_ENVIRONMENT?: string;
   SENTRY_RELEASE?: string;
@@ -83,9 +90,32 @@ const sentryWorker = Sentry.withSentry((env: Env) => siteSentryOptions(env), wor
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const { pathname } = new URL(request.url);
     // Same-origin PostHog ingest (ad-blocker bypass). Never cache; never enter SSR.
-    if (isPostHogIngestPath(new URL(request.url).pathname)) {
+    if (isPostHogIngestPath(pathname)) {
       return withSharedProxyNoStore(await proxyPostHogIngest(request, { env }));
+    }
+    // /pricing -> /#cloud. Never enters the edge cache or SSR; carries its own security headers.
+    const pricing = pricingRedirect(request);
+    if (pricing) return withSharedProxyNoStore(pricing);
+    // Every page view asks for this; answering it here keeps vinext out of cold isolates.
+    if (request.method === "GET" && pathname === ANALYTICS_CONFIG_PATH) {
+      return withSharedProxyNoStore(withPublicSecurityHeaders(analyticsConfigResponse(env), request, env));
+    }
+    // Build-time documents are files for the Worker, not public URLs (wrangler.jsonc routes
+    // them here with run_worker_first).
+    if (isPrerenderFilePath(pathname)) {
+      return withSharedProxyNoStore(withPublicSecurityHeaders(
+        new Response("Not found", { status: 404, headers: { "cache-control": "no-store", "x-robots-tag": "noindex" } }),
+        request,
+        env,
+      ));
+    }
+    // Documents rendered at build time: no Sentry, no vinext, no React. Null → SSR below.
+    // Fixture mode (demos, screenshots) shows fixture roles, so it always renders.
+    if (env.USE_JOBS_BOARD_FIXTURES !== "1") {
+      const prerendered = await servePrerendered(request, { assets: env.ASSETS, lookupOpenJob });
+      if (prerendered) return withSharedProxyNoStore(prerendered);
     }
     // Fresh edge-cache hits skip Sentry's per-request setup and the app wrapper (CPU on
     // Workers Free). Same response as the HIT branch of serveWithEdgeCache; anything else

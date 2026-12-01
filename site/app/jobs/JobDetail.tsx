@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "../components/SiteLink";
 import type { CSSProperties, ReactNode } from "react";
 import {
   channelLabel,
@@ -10,6 +10,7 @@ import {
 } from "../../lib/live-jobs.mjs";
 import { isAgentReadyChannel, workplaceLabel } from "../../lib/jobs-board-query.mjs";
 import { buildApplyAgentPrompt, buildApplyCliCommand } from "../../lib/job-apply-copy.mjs";
+import { serializeJsonLd } from "../../lib/json-ld.mjs";
 import { CopyButton } from "./CopyButton";
 import { AgentReadyChip, JobRow } from "./JobRow";
 import { SiteFooter, SiteHeader } from "../components/SiteChrome";
@@ -209,7 +210,7 @@ export function JobDetail({
 }: {
   job: BoardJob & { closedAt?: string | null };
   similar: BoardJob[];
-  jsonLd: Record<string, unknown>;
+  jsonLd: Record<string, unknown> | null;
   now: number;
 }) {
   const closed = job.livenessStatus === "closed";
@@ -221,10 +222,12 @@ export function JobDetail({
     <div className={`${styles.container}${closed ? "" : ` ${styles.hasBar}`}`}>
       <SiteHeader foundingCta={false} />
       <main className={`page-width ${styles.page} ${styles.detailPage}`}>
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-        />
+        {jsonLd ? (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
+          />
+        ) : null}
         <Link href="/jobs" className={styles.back}>
           <BackIcon />
           All roles

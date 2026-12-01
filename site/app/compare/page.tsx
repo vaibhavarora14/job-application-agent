@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "../components/SiteLink";
 import type { ReactNode } from "react";
 import { JsonLd } from "../components/JsonLd";
 import { breadcrumbListJsonLd } from "../../lib/structured-data.mjs";

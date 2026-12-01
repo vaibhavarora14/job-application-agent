@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "./components/SiteLink";
 import { CommunityProof } from "./components/CommunityProof";
 import { CopyCode } from "./components/CopyCode";
 import { FoundingCheckout } from "./components/FoundingCheckout";

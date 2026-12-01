@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { discardResponseBody } from "../../lib/discard-body.mjs";
 
 export type CommunityStats = {
   generatedAt: string;
@@ -29,7 +30,10 @@ export function useCommunityStats() {
     const controller = new AbortController();
     fetch("/api/community-stats", { signal: controller.signal, headers: { accept: "application/json" } })
       .then(async (response) => {
-        if (!response.ok) throw new Error("stats unavailable");
+        if (!response.ok) {
+          discardResponseBody(response);
+          throw new Error("stats unavailable");
+        }
         return response.json() as Promise<CommunityStats>;
       })
       .then(setData)

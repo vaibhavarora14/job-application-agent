@@ -136,17 +136,19 @@ test('communityJobsLiveUpstreamUrl forwards status=open and rejects bad status',
   );
 });
 
-test('closed job JSON-LD sets validThrough and similar roles exclude self', () => {
+test('closed job JSON-LD sets validThrough when location is valid, omits when locationless, and similar roles exclude self', () => {
   const jobs = fixtureLiveJobs(now);
   const closed = jobs.find((job) => job.livenessStatus === 'closed');
   const open = jobs.filter((job) => isListedOpenJob(job, now));
   assert.ok(closed);
-  const jsonLd = jobPostingJsonLd(closed);
+  assert.equal(jobPostingJsonLd(closed), null);
+
+  const jsonLd = jobPostingJsonLd({ ...closed, location: { ...closed.location, countries: ['IN'] } });
   assert.equal(jsonLd['@type'], 'JobPosting');
   assert.equal(jsonLd.validThrough, closed.closedAt.slice(0, 10));
   assert.match(jsonLd.description, new RegExp(TRUST_LINE));
   assert.match(jsonLd.description, new RegExp(closed.company));
-  assert.equal('jobLocationType' in jsonLd && jsonLd.jobLocationType === undefined, false);
+  assert.equal(jsonLd.jobLocationType, 'TELECOMMUTE');
 
   const similar = similarOpenRoles(closed, open, 3);
   assert.ok(similar.every((job) => job.jobId !== closed.jobId));

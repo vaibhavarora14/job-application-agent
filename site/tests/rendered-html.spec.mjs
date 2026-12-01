@@ -9,6 +9,24 @@ async function render(path = "/", bindings = {}) {
   return worker.fetch(new Request(`http://localhost${path}`, { headers: { accept: "text/html" } }), { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) }, ...bindings }, { waitUntil() {}, passThroughOnException() {} });
 }
 
+/**
+ * Drop references to rows of the embedded RSC payload ("$49", "$L49" = row 0x49): which row
+ * gets which number depends on the page, and one of them can look like a price. Literal text
+ * that starts with "$" is serialised as "$$…", so real pricing copy is still found.
+ */
+function withoutRscReferences(html) {
+  return html.replace(/\\"\$[A-Z@]?[0-9a-f]+\\"/g, '\\"\\"');
+}
+
+test("price checks ignore Flight row references but still see real prices", () => {
+  const price = /\$49/;
+  assert.doesNotMatch(withoutRscReferences(String.raw`I[\"b971\",[\"$49\",\"\",\"$4a\"]]`), price);
+  assert.match(withoutRscReferences(String.raw`[\"$\",\"strong\",null,{\"children\":\"$$49\"}]`), price);
+  assert.match(withoutRscReferences(String.raw`{\"children\":\"Reserve for $49\"}`), price);
+  assert.match(withoutRscReferences("<strong>$49</strong>"), price);
+  assert.match(withoutRscReferences('<a aria-label="$49">'), price);
+});
+
 test("server-renders the focused cloud offer and honest community proof", async () => {
   const response = await render();
   assert.equal(response.status, 200);
@@ -154,9 +172,13 @@ test("attention invalid/expired copy avoids jargon and points to the latest emai
 });
 
 test("branded 404 page uses plain recovery copy and site CTAs", async () => {
-  const source = await import("node:fs/promises").then((fs) =>
-    fs.readFile(new URL("../app/not-found.tsx", import.meta.url), "utf8"),
-  );
+  const fs = await import("node:fs/promises");
+  const entry = await fs.readFile(new URL("../app/not-found.tsx", import.meta.url), "utf8");
+  assert.match(entry, /title: "Page not found"/);
+  assert.match(entry, /robots: \{ index: false, follow: false \}/);
+  assert.match(entry, /<NotFoundView \/>/);
+  const source = await fs.readFile(new URL("../app/components/NotFoundView.tsx", import.meta.url), "utf8");
+  assert.match(source, /^"use client";/);
   assert.match(source, /We can’t find that page/);
   assert.match(source, /Your agent and applications aren’t affected/);
   assert.match(source, /Go to JobAppAgent home/);
@@ -165,6 +187,69 @@ test("branded 404 page uses plain recovery copy and site CTAs", async () => {
   assert.match(source, /SiteHeader/);
   assert.match(source, /SiteFooter/);
   assert.match(source, /site-shell/);
+});
+
+// #317: Search Console reported / as a soft 404. vinext serializes the not-found, 403 and
+// 401 boundary fallbacks into every page's RSC payload (not-found twice on /), so a 200 page
+// must not carry their copy, in the HTML or in the Flight response.
+const ERROR_FALLBACK_MARKERS =
+  /not-found-(?:page|panel|title|actions)|We can(?:’|'|&#x27;|\\u2019)t find that page|next-error-h1|This page could not be (?:found|accessed)|not authorized to access this page|name=\\?"robots\\?" content=\\?"noindex/;
+
+async function renderRsc(path) {
+  const headers = { accept: "text/x-component", rsc: "1" };
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("test", `rsc-${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  let url = new URL(path, "http://localhost");
+  // vinext sends an RSC request without the canonical _rsc value to one that has it (307).
+  for (let hop = 0; hop < 3; hop += 1) {
+    const response = await worker.fetch(new Request(url, { headers }), { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } }, { waitUntil() {}, passThroughOnException() {} });
+    const location = response.headers.get("location");
+    if (!location) return response;
+    assert.equal(response.status, 307, `${path}: unexpected redirect status`);
+    const next = new URL(location, url);
+    assert.equal(next.pathname, url.pathname, `${path}: RSC redirect must stay on the same path`);
+    url = next;
+  }
+  throw new Error(`${path}: RSC request kept redirecting`);
+}
+
+test("indexable pages carry no not-found or error fallback in the HTML or RSC payload (#317)", async () => {
+  for (const path of ["/", "/jobs", "/open-source", "/compare", "/platforms", "/privacy", "/terms"]) {
+    const response = await render(path);
+    assert.equal(response.status, 200, path);
+    const html = await response.text();
+    assert.doesNotMatch(html, ERROR_FALLBACK_MARKERS, `${path} HTML`);
+
+    const rsc = await renderRsc(path);
+    assert.equal(rsc.status, 200, `${path} RSC`);
+    assert.match(rsc.headers.get("content-type") ?? "", /^text\/x-component/, `${path} RSC`);
+    const flight = await rsc.text();
+    assert.ok(flight.length > 0, `${path} RSC body`);
+    assert.doesNotMatch(flight, ERROR_FALLBACK_MARKERS, `${path} RSC`);
+  }
+});
+
+test("homepage head has no soft-404 signals (#317)", async () => {
+  const html = await (await render("/")).text();
+  const head = html.slice(0, html.indexOf("<body"));
+  assert.match(head, /<title>JobAppAgent: open-source AI job application agent<\/title>/);
+  assert.match(head, /<meta name="description" content="JobAppAgent is an open-source AI job application agent/);
+  assert.equal((head.match(/rel="canonical"/g) ?? []).length, 1);
+  assert.match(head, /rel="canonical" href="https:\/\/jobappagent\.com\/?"/);
+  assert.doesNotMatch(html, /noindex/);
+});
+
+test("missing pages still answer 404 with the branded page in the server HTML", async () => {
+  for (const path of ["/definitely-missing", "/platforms/unknown-agent"]) {
+    const response = await render(path);
+    assert.equal(response.status, 404, path);
+    const html = await response.text();
+    assert.match(html, /<main class="not-found-page">/, path);
+    assert.match(html, /<h1 id="not-found-title">We can’t find that page<\/h1>/, path);
+    assert.match(html, /href="\/jobs"[^>]*>Browse open roles</, path);
+    assert.match(html, /name="robots" content="noindex/, path);
+  }
 });
 
 test("product SiteHeader nav works from non-home pages", async () => {
@@ -286,6 +371,9 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(openHtml, /<title>JobAppAgent: the open-source job application agent<\/title>/);
   assert.match(openHtml, /<h1>JobAppAgent, the <span class="[^"]+">open\u2011source<\/span> job application agent<\/h1>/);
   assert.match(openHtml, /the GitHub repo <code>vaibhavarora14\/job-application-agent<\/code> and the npm package <code>job-application-agent<\/code> are the same project/);
+  assert.match(openHtml, /npx job-application-agent@latest install --source=opensource/);
+  assert.match(openHtml, /npx job-application-agent@latest status --source=opensource/);
+  assert.match(openHtml, /npx job-application-agent@latest updates enable --source=opensource/);
   assert.doesNotMatch(openHtml, /Applications submitted|metric-empty/);
   assert.match(openHtml, />Copy</);
   assert.match(openHtml, />View on GitHub</);
@@ -294,6 +382,7 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(openHtml, /"@type":"SoftwareApplication","name":"JobAppAgent","alternateName":"job-application-agent"/);
   assert.match(openHtml, /"codeRepository":"https:\/\/github\.com\/vaibhavarora14\/job-application-agent"/);
   assert.match(compareHtml, /<title>Open-source job application agents compared \| JobAppAgent<\/title>/);
+  assert.match(compareHtml, /npx job-application-agent@latest install --source=compare/);
   assert.match(compareHtml, /<h1>How JobAppAgent compares to other <span class="[^"]+">open\u2011source<\/span> job agents<\/h1>/);
   assert.match(compareHtml, /href="\/open-source"[^>]*>About the project</);
   // Mobile cards: same eight projects as the table, with an approval tag each.
@@ -311,7 +400,7 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(compareHtml, /rel="canonical" href="https:\/\/jobappagent\.com\/compare"/);
   assert.match(compareHtml, /Workday is listed but not yet submitted to or tested/);
   for (const html of [openHtml, compareHtml]) {
-    assert.doesNotMatch(html, /\$49|Reserve for|Founding reservation|COMING SOON|\bbeta\b|"offers"|"price"/i);
+    assert.doesNotMatch(withoutRscReferences(html), /\$49|Reserve for|Founding reservation|COMING SOON|\bbeta\b|"offers"|"price"/i);
     assert.doesNotMatch(html, /interview/i);
   }
 });
@@ -390,7 +479,7 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(html, /site-mobile-menu/);
     assert.match(html, /<summary>Menu<\/summary>/);
     // Whole page must stay free of founding pricing (header included).
-    assert.doesNotMatch(html, /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
+    assert.doesNotMatch(withoutRscReferences(html), /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
     assert.doesNotMatch(html, /contributor_hash|contributorHash/);
     assert.match(html, /Roles reviewed by maintainers/);
     assert.match(html, /Example Labs|Senior Backend Engineer/);
@@ -471,9 +560,14 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(closedHtml, /Agent-ready/);
     assert.doesNotMatch(closedHtml, /you may need to finish on the employer site/);
     assert.match(closedHtml, /application\/ld\+json/);
-    assert.match(closedHtml, /validThrough/);
+    assert.doesNotMatch(closedHtml, /"@type":"JobPosting"|validThrough/);
     assert.doesNotMatch(closedHtml, /npx job-application-agent@latest install/);
-    assert.doesNotMatch(closedHtml, /\$49|Reserve for \$49|Founding reservation/i);
+    assert.doesNotMatch(withoutRscReferences(closedHtml), /\$49|Reserve for \$49|Founding reservation/i);
+
+    const openNoCountry = await (await render("/jobs/example-mark-frontend-engineer-react-cccccccccccccccc")).text();
+    assert.match(openNoCountry, /Frontend Engineer \(React\)/);
+    assert.match(openNoCountry, /application\/ld\+json/);
+    assert.doesNotMatch(openNoCountry, /"@type":"JobPosting"/);
 
     const open = await render("/jobs/example-labs-senior-backend-engineer-aaaaaaaaaaaaaaaa");
     assert.equal(open.status, 200);
@@ -484,8 +578,8 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(openHtml, /Preview the prompt/);
     assert.match(openHtml, /Apply to this role with JobAppAgent in review mode/);
     assert.match(openHtml, /URL: https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
-    assert.match(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
-    assert.doesNotMatch(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001 --source=/);
+    assert.match(openHtml, /npx job-application-agent@latest install --source=jobs/);
+    assert.match(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001 --source=jobs/);
     // Design P1: no helper line in the bar; one-line card lead; CLI folded into a quiet disclosure.
     assert.doesNotMatch(openHtml, /For Cursor, Claude Code or Codex/);
     assert.match(openHtml, /Your agent fills the application and waits for your OK\./);
@@ -501,6 +595,17 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(openHtml, /application\/ld\+json/);
     assert.match(openHtml, /validThrough/);
     assert.match(openHtml, /TELECOMMUTE|applicantLocationRequirements/);
+    const jobLdBlocks = [...openHtml.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+    assert.ok(jobLdBlocks.length >= 2);
+    for (const raw of jobLdBlocks) {
+      assert.equal(raw.includes("<"), false);
+      assert.equal(raw.includes(">"), false);
+      assert.equal(raw.includes("&"), false);
+      JSON.parse(raw);
+    }
+    const jobPosting = jobLdBlocks.map((raw) => JSON.parse(raw)).find((node) => node["@type"] === "JobPosting");
+    assert.equal(jobPosting?.jobLocationType, "TELECOMMUTE");
+    assert.deepEqual(jobPosting?.applicantLocationRequirements, { "@type": "Country", name: "India" });
     // Unknown pay: no Pay row and no placeholder text; other unknown facts are omitted too.
     assert.doesNotMatch(openHtml, /<dt>Pay<\/dt>/);
     assert.doesNotMatch(openHtml, /Pay not listed|Not listed/);
@@ -509,6 +614,16 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
 
     // Design-approved pay bands: muted "Name:" then the bold range as its own unsplittable span.
     const threeBands = await (await render("/jobs/example-pay-platform-engineer-payments-bbbbbbbbbbbbbbbb")).text();
+    const hybridLd = [...threeBands.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
+      .map((match) => {
+        assert.equal(match[1].includes("<"), false);
+        return JSON.parse(match[1]);
+      })
+      .find((node) => node["@type"] === "JobPosting");
+    assert.deepEqual(hybridLd?.jobLocation, {
+      "@type": "Place",
+      address: { "@type": "PostalAddress", addressCountry: "IN", addressLocality: "Bengaluru" },
+    });
     assert.match(threeBands, /class="_?payBandName[^"]*">Engineer II:<\/span> <span class="_?payBandRange[^"]*">\$150K–\$180K USD<\/span>/);
     assert.match(threeBands, /class="_?payBandRange[^"]*">\$150K–\$250K USD OTE<\/span>/);
     assert.match(threeBands, /<dt>Pay<\/dt>/);
@@ -520,7 +635,7 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.match(sixBands, /Your agent fills what it can and waits for your OK\. You may need to finish on the employer site\./);
     assert.doesNotMatch(sixBands, /Your agent fills the application and waits for your OK\./);
     assert.doesNotMatch(sixBands, /total comp|£85K/);
-    assert.doesNotMatch(openHtml, /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
+    assert.doesNotMatch(withoutRscReferences(openHtml), /\$49|Reserve for \$49|Reserve founding|Founding reservation|FOUNDING RESERVATION/i);
   } finally {
     if (previous === undefined) delete process.env.USE_JOBS_BOARD_FIXTURES;
     else process.env.USE_JOBS_BOARD_FIXTURES = previous;

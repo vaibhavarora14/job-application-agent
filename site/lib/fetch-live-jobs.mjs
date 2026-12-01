@@ -24,7 +24,8 @@ const BOARD_FOLLOWER_POLL_MS = 20;
  * page used to validate the whole board (~600 jobs, ~10 ms CPU unoptimised: two URL
  * parses, a slug and four dates per job) to read one job. With the index it finds its
  * line, parses and validates that one record with the same validateLiveJobs rules.
- * Only the site writes it, always from a board that passed validation.
+ * Only the site writes it: from a validated board, or (buildIndex) from the relay's pages
+ * with only the envelope checked, since every lookup validates the record it returns.
  */
 const INDEX_MEMO_MAX = 512;
 /** @type {{ until: number, text: string, found: Map<string, unknown[]> } | null} */
@@ -67,22 +68,26 @@ function indexCacheKey() {
   return new Request(new URL('/__cache/live-jobs-index?status=open', BOARD_CACHE_ORIGIN).toString(), { method: 'GET' });
 }
 
-/** @param {unknown[]} jobs validated open board */
-function indexText(jobs) {
+const INDEXED_JOB_ID = /^community-job-[0-9a-f]{16}$/;
+
+/** @param {unknown[]} records wire records (no derived `slug`) */
+function indexText(records) {
   let text = '\n';
-  for (const job of jobs) text += `${job.jobId}\t${JSON.stringify(liveJobWireRecord(job))}\n`;
+  for (const record of records) {
+    if (INDEXED_JOB_ID.test(record?.jobId)) text += `${record.jobId}\t${JSON.stringify(record)}\n`;
+  }
   return text;
 }
 
 /**
  * @param {Cache} cache
- * @param {unknown[]} jobs validated open board
+ * @param {string} text index body
  * @param {number} builtAt when the board was built (index expires with it)
  */
-async function putIndex(cache, jobs, builtAt) {
+async function putIndex(cache, text, builtAt) {
   const remaining = Math.floor((builtAt + BOARD_CACHE_SECONDS * 1000 - Date.now()) / 1000);
   if (!Number.isFinite(remaining) || remaining < 5) return;
-  await cache.put(indexCacheKey(), new Response(indexText(jobs), {
+  await cache.put(indexCacheKey(), new Response(text, {
     headers: {
       'content-type': 'text/plain; charset=utf-8',
       'cache-control': `public, max-age=${Math.min(60, remaining)}, s-maxage=${remaining}`,
@@ -112,10 +117,129 @@ function lookupIndexed(text, jobId) {
   return validated.ok ? validated.data.jobs : null;
 }
 
+/** Every open record from the relay; only the page envelopes are validated. */
+async function fetchOpenRecords() {
+  const base = liveUpstreamBase();
+  if (!base) throw new Error('Live jobs unavailable');
+  const fetcher = telemetryFetch();
+  const records = [];
+  const cursors = new Set();
+  let cursor = null;
+  for (let page = 0; page < 200; page++) {
+    const target = new URL(base);
+    target.searchParams.set('limit', '100');
+    target.searchParams.set('status', 'open');
+    if (cursor) target.searchParams.set('cursor', cursor);
+    const response = await fetcher(new Request(target.toString(), { headers: { accept: 'application/json' } }));
+    if (!response.ok) throw new Error('Live jobs unavailable');
+    const raw = await response.text();
+    if (raw.length > MAX_UPSTREAM_BYTES) throw new Error('Live jobs response too large');
+    const body = JSON.parse(raw);
+    if (!Array.isArray(body?.jobs) || body.jobs.length > 100 || !validateLiveJobs({ ...body, jobs: [] }).ok) {
+      throw new Error('Invalid live jobs response');
+    }
+    for (const record of body.jobs) records.push(record);
+    cursor = body.nextCursor;
+    if (!cursor) return records;
+    if (cursors.has(cursor)) throw new Error('Repeated live jobs cursor');
+    cursors.add(cursor);
+  }
+  throw new Error('Live jobs page limit exceeded');
+}
+
+/**
+ * Build the lookup index without validating the whole board (that is what makes it cheap
+ * enough for a cold isolate): from the cached board when the colo has one, else from the
+ * relay. Sets indexMemo; throws when neither source is usable.
+ * @param {Cache} cache
+ */
+async function buildIndex(cache) {
+  let records;
+  let builtAt = Date.now();
+  const board = await cache.match(boardCacheKey('open'));
+  if (board) {
+    builtAt = Number(board.headers.get(BOARD_BUILT_AT_HEADER));
+    records = JSON.parse(await board.text())?.jobs;
+  } else {
+    records = await fetchOpenRecords();
+  }
+  if (!Array.isArray(records)) throw new Error('Invalid live jobs board');
+  const text = indexText(records);
+  indexMemo = { until: memoUntil(builtAt), text, found: new Map() };
+  await putIndex(cache, text, builtAt).catch(() => {});
+}
+
+/** Fill indexMemo from the Cache API, or build it (one build at a time per isolate). */
+async function ensureIndex(cache) {
+  if (indexMemo && Date.now() < indexMemo.until) return;
+  indexMemo = null;
+  const hit = await cache.match(indexCacheKey());
+  if (hit) {
+    const builtAt = Number(hit.headers.get(BOARD_BUILT_AT_HEADER));
+    const text = await hit.text();
+    if (text.startsWith('\n')) {
+      indexMemo = { until: memoUntil(builtAt), text, found: new Map() };
+      return;
+    }
+  }
+  // Same plain-value coalescing as loadLiveJobs: never share a promise across requests.
+  const loading = boardLoading.get(INDEX_LOADING_KEY);
+  if (loading && Date.now() - loading < BOARD_FOLLOWER_WAIT_MS) {
+    const deadline = Date.now() + BOARD_FOLLOWER_WAIT_MS;
+    while (Date.now() < deadline && !indexMemo && boardLoading.has(INDEX_LOADING_KEY)) await sleep(BOARD_FOLLOWER_POLL_MS);
+    if (indexMemo) return;
+  }
+  const started = Date.now();
+  boardLoading.set(INDEX_LOADING_KEY, started);
+  try {
+    await buildIndex(cache);
+  } finally {
+    if (boardLoading.get(INDEX_LOADING_KEY) === started) boardLoading.delete(INDEX_LOADING_KEY);
+  }
+}
+
+/**
+ * `[job]`, or `[]` when the job is not on the open board; null when there is no usable
+ * index or its line for this job is invalid.
+ * @param {string} jobId
+ * @returns {Promise<unknown[] | null>}
+ */
+async function indexedJob(jobId) {
+  const cache = workersDefaultCache();
+  if (!cache || !liveUpstreamBase()) return null;
+  try {
+    await ensureIndex(cache);
+    if (!indexMemo) return null;
+    const known = indexMemo.found.get(jobId);
+    if (known) return known;
+    const found = lookupIndexed(indexMemo.text, jobId);
+    if (found) {
+      if (indexMemo.found.size >= INDEX_MEMO_MAX) indexMemo.found.clear();
+      indexMemo.found.set(jobId, found);
+    }
+    return found;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One open job for the prerendered-page path, or `{ job: null }` when it is not on the
+ * open board. Null when that cannot be told cheaply; the caller then renders with SSR.
+ * @param {string} jobId
+ * @returns {Promise<{ job: object | null } | null>}
+ */
+export async function lookupOpenJob(jobId) {
+  const memo = boardMemo.get('open');
+  if (memo && Date.now() < memo.until) return { job: memo.jobs.find((job) => job.jobId === jobId) ?? null };
+  const found = await indexedJob(jobId);
+  return found && { job: found[0] ?? null };
+}
+
 /**
  * Raw open jobs a /jobs/<slug> page needs to find `jobId`: the whole board when this
- * isolate already holds it, else `[job]` or `[]` from the lookup index, else (no
- * usable index) the whole board, which also writes the index for the next cold isolate.
+ * isolate already holds it, else `[job]` or `[]` from the lookup index, else (index
+ * unusable) the whole board, which also writes the index for the next cold isolate.
  * `jobId` is `community-job-<16 hex>` (jobIdFromSlug), so a job is on the board iff
  * its line is in the index.
  * @param {string} jobId
@@ -124,34 +248,13 @@ function lookupIndexed(text, jobId) {
 export async function loadOpenJobsForJobId(jobId) {
   const memo = boardMemo.get('open');
   if (memo && Date.now() < memo.until) return memo.jobs;
-  const cache = workersDefaultCache();
-  if (!cache || !liveUpstreamBase()) return loadLiveJobsSafe();
-  try {
-    if (!indexMemo || Date.now() >= indexMemo.until) {
-      indexMemo = null;
-      const hit = await cache.match(indexCacheKey());
-      if (hit) {
-        const builtAt = Number(hit.headers.get(BOARD_BUILT_AT_HEADER));
-        const text = await hit.text();
-        if (text.startsWith('\n')) indexMemo = { until: memoUntil(builtAt), text, found: new Map() };
-      }
-    }
-    if (indexMemo) {
-      const known = indexMemo.found.get(jobId);
-      if (known) return known;
-      const found = lookupIndexed(indexMemo.text, jobId);
-      if (found) {
-        if (indexMemo.found.size >= INDEX_MEMO_MAX) indexMemo.found.clear();
-        indexMemo.found.set(jobId, found);
-        return found;
-      }
-    }
-  } catch {
-    /* fall back to the whole board */
-  }
+  const found = await indexedJob(jobId);
+  if (found) return found;
   indexWanted = true;
   return loadLiveJobsSafe();
 }
+
+const INDEX_LOADING_KEY = 'index';
 
 /** Set when a job page found no usable index; the next validated open board writes one. */
 let indexWanted = false;
@@ -242,7 +345,7 @@ async function loadBoard({ base, status, cache, cacheKey, memoKey, useMemo, opti
         boardMemo.set(memoKey, { until: memoUntil(builtAt), jobs: validated.data.jobs });
         if (status === 'open' && indexWanted) {
           indexWanted = false;
-          await putIndex(cache, validated.data.jobs, builtAt).catch(() => {});
+          await putIndex(cache, indexText(validated.data.jobs.map(liveJobWireRecord)), builtAt).catch(() => {});
         }
         return validated.data.jobs;
       }
@@ -292,7 +395,7 @@ async function loadBoard({ base, status, cache, cacheKey, memoKey, useMemo, opti
         }));
         if (status === 'open' && indexWanted) {
           indexWanted = false;
-          await putIndex(cache, list, builtAt).catch(() => {});
+          await putIndex(cache, indexText(list.map(liveJobWireRecord)), builtAt).catch(() => {});
         }
       }
       return list;

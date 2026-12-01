@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { serializeJsonLd } from "../lib/json-ld.mjs";
 import {
   breadcrumbListJsonLd,
   openSourceSoftwareJsonLd,
@@ -63,4 +64,22 @@ test("/open-source SoftwareApplication JSON-LD names JobAppAgent, MIT, repo, and
   assert.match(node.license, /MIT/);
   const serialized = JSON.stringify(node);
   assert.doesNotMatch(serialized, /"offers"|"price"|\$49|beta/i);
+});
+
+test("harden JSON-LD serialization escapes <, >, &, U+2028, and U+2029 while round-tripping", () => {
+  const payload = {
+    "@context": "https://schema.org",
+    "@type": "JobPosting",
+    title: "</script><!-- & \u2028\u2029",
+    nested: ["a<b>c&d", "\u2028line\u2029"],
+  };
+  const serialized = serializeJsonLd(payload);
+  assert.equal(serialized.includes("<"), false);
+  assert.equal(serialized.includes(">"), false);
+  assert.equal(serialized.includes("&"), false);
+  assert.equal(serialized.includes("\u2028"), false);
+  assert.equal(serialized.includes("\u2029"), false);
+  assert.match(serialized, /\\u003c\/script\\u003e\\u003c!-- \\u0026 \\u2028\\u2029/);
+  assert.deepEqual(JSON.parse(serialized), payload);
+  assert.equal(serializeJsonLd(undefined), "null");
 });

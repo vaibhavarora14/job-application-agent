@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "../components/SiteLink";
 import { employerSalary, postedDate } from "../../lib/live-jobs.mjs";
 import { compactLocation, isAgentReadyChannel, shortPostedLabel, workplaceLabel } from "../../lib/jobs-board-query.mjs";
 import styles from "./jobs.module.css";

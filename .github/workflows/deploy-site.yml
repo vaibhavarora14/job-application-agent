@@ -39,7 +39,12 @@ jobs:
       - name: Build site for deploy
         # Fresh vinext build for wrangler (main/assets under site/dist/). Regenerates
         # vinext-server.json prerenderSecret; do not deploy committed artifacts.
+        # JOBS_PRERENDER_FEED: also prerender every open role in the public feed
+        # (site/scripts/prerender-pages.mjs, #288). If the feed is down the build warns
+        # and those pages are rendered by the Worker as before.
         run: npm --prefix site run build
+        env:
+          JOBS_PRERENDER_FEED: https://job-application-agent-telemetry.varora1406.workers.dev/v1/jobs/live
       - name: Reject accidental committed site build output
         run: |
           tracked="$(git ls-files 'site/dist' 'site/dist/**')"
@@ -86,6 +91,17 @@ jobs:
           printf '%s' "$home_html" | grep -Fq 'Smarter agent on cloud:'
           # Reject stale dual Hosted/Cloud peer framing and activate / 90-day / open-hosted copy.
           ! printf '%s' "$community_html$home_html" | grep -Eiq 'Activate founding access|Reserve 90-day access|WINDOW OPEN|HOSTED OPEN|VERIFYING|Hosted \+ cloud sequence|Hosted continuity'
+          # Prerendered documents are served without SSR (#288), and are not URLs themselves.
+          # The previous version may still answer for a few seconds after a deploy.
+          for attempt in 1 2 3 4 5 6; do
+            privacy_headers="$(curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 2 --retry-max-time 30 --head "$SITE_WORKER_URL/privacy")"
+            if printf '%s' "$privacy_headers" | grep -iq '^x-cache: PRERENDER'; then break; fi
+            sleep 5
+          done
+          printf '%s' "$privacy_headers" | grep -iq '^x-cache: PRERENDER'
+          printf '%s' "$privacy_headers" | grep -iq '^content-security-policy:'
+          file_status="$(curl --silent --output /dev/null --write-out '%{http_code}' "$SITE_WORKER_URL/__prerendered/job-not-found.txt")"
+          [[ "$file_status" == 404 ]]
         env:
           SITE_WORKER_URL: https://job-application-agent-site.varora1406.workers.dev
       - name: Alert if jobs liveness is stale (>26h)

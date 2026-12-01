@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "../components/SiteLink";
 import {
   JOBS_PAGE_SIZE,
   boardHref,

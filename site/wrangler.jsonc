@@ -8,7 +8,10 @@
   "workers_dev": true,
   "assets": {
     "directory": "dist/client",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // Build-time documents (scripts/prerender-pages.mjs): the Worker reads them through
+    // the binding and decides which one answers a page; they are not public URLs.
+    "run_worker_first": ["/__prerendered/*"]
   },
   "vars": {
     "PUBLIC_SITE_URL": "https://jobappagent.com",
