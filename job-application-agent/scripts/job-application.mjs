@@ -1304,7 +1304,8 @@ function inferSpecificAtsFromHostname(raw) {
 }
 
 function resolveClosedSource(raw, { url, applicationChannel, label }) {
-  if (raw == null || (typeof raw === 'string' && !raw.trim())) {
+  // "browser" and "web" name no ATS, so they resolve like an omitted source.
+  if (raw == null || (typeof raw === 'string' && ['', 'browser', 'web'].includes(raw.trim().toLowerCase()))) {
     const channel = typeof applicationChannel === 'string' ? applicationChannel.trim().toLowerCase() : '';
     if (SOURCES.has(channel)) return channel;
     const inferred = inferAtsSourceFromUrl(url);
@@ -1341,6 +1342,14 @@ function normalizeApplicationChannel(raw, { url, label }) {
   const aliased = ATS_SOURCE_ALIASES[channelRaw] ?? inferSpecificAtsFromHostname(channelRaw);
   if (aliased && APPLICATION_CHANNELS.has(aliased)) return aliased;
   throw invalidChoice(`${label} is invalid.`, APPLICATION_CHANNELS);
+}
+
+/** Canonical ATS source and application channel of a score job, shared by scoring and its telemetry. */
+function canonicalJobChannel(job) {
+  const url = job.url ?? job.jobUrl;
+  const applicationChannel = normalizeApplicationChannel(job.applicationChannel, { url, label: 'job.applicationChannel' });
+  const source = resolveClosedSource(job.source, { url, applicationChannel, label: 'job.source' });
+  return { source, applicationChannel };
 }
 
 function normalizeDiscoverySource(raw, label) {
@@ -1530,8 +1539,7 @@ export function scoreJob(input, target) {
   const description = string(job.description, 'job.description', 40000);
   const discoverySource = normalizeDiscoverySource(job.discoverySource, 'job.discoverySource');
   if (job.discoverySourceId != null) knownDiscoverySourceId(job.discoverySourceId, 'job.discoverySourceId');
-  const applicationChannel = normalizeApplicationChannel(job.applicationChannel, { url: job.url ?? job.jobUrl, label: 'job.applicationChannel' });
-  const source = resolveClosedSource(job.source, { url: job.url ?? job.jobUrl, applicationChannel, label: 'job.source' });
+  const { source } = canonicalJobChannel(job);
   if (job.source == null || (typeof job.source === 'string' && !job.source.trim()) || looksLikeHttpUrl(job.source)) job.source = source;
   const eligibility = normalizeEligibility(job.eligibility);
   const postingStatus = string(job.postingStatus ?? 'unclear', 'job.postingStatus', 40).toLowerCase();
@@ -3637,6 +3645,23 @@ function sessionBindingAttentionError(error) {
   return new Error(`attention session binding is invalid: ${code}.`);
 }
 
+function attentionSessionBinding(event, localBindingFields) {
+  try {
+    return createSessionBinding({
+      attentionId: event.id,
+      jobUrl: event.url,
+      applicationId: event.applicationId,
+      roundId: event.roundId,
+      createdAt: event.createdAt,
+      questions: event.questions,
+      aiAssistanceDiscouraged: event.aiAssistanceDiscouraged,
+      ...localBindingFields,
+    });
+  } catch (error) {
+    throw sessionBindingAttentionError(error);
+  }
+}
+
 async function attentionAdd(input, { notify = true } = {}) {
   const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input);
   let company = terminalPlain(value.company);
@@ -3679,21 +3704,7 @@ async function attentionAdd(input, { notify = true } = {}) {
 
   let sessionBinding = null;
   if (localBindingFields) {
-    let binding;
-    try {
-      binding = createSessionBinding({
-        attentionId: event.id,
-        jobUrl: event.url,
-        applicationId: event.applicationId,
-        roundId: event.roundId,
-        createdAt: event.createdAt,
-        questions: event.questions,
-        aiAssistanceDiscouraged: event.aiAssistanceDiscouraged,
-        ...localBindingFields,
-      });
-    } catch (error) {
-      throw sessionBindingAttentionError(error);
-    }
+    const binding = attentionSessionBinding(event, localBindingFields);
     const path = sessionBindingPath(await ensureStateDir(), event.id);
     sessionBinding = { path, binding: await writeSessionBindingFile(path, binding) };
   }
@@ -3715,7 +3726,13 @@ async function attentionAddBatch(input) {
   });
   if (!batch) return attentionAdd(items[0]);
   items.forEach((item, index) => {
-    try { normalizeAttentionInput(item); } catch (error) {
+    try {
+      const normalized = normalizeAttentionInput(item);
+      // The real attention id does not exist yet; every other binding value is checked here so a bad
+      // one cannot leave earlier items (or its own opened event) recorded.
+      const bindingFields = extractSessionBindingFields(normalized.value);
+      if (bindingFields) attentionSessionBinding({ ...normalized, id: 'attention-preflight' }, bindingFields);
+    } catch (error) {
       error.message = `items[${index}]: ${error.message}`;
       throw error;
     }
@@ -4394,7 +4411,7 @@ async function executeCommand(argv, telemetry, session, community) {
       let rawJob = await jsonStdin();
       if (Array.isArray(rawJob)) {
         if (rawJob.length === 1) rawJob = rawJob[0];
-        else throw new Error('score --stdin takes one job JSON object, not an array of multiple jobs. Run score --stdin once per job.');
+        else throw invalidInputError('score --stdin takes one job JSON object, not an array of multiple jobs. Run score --stdin once per job.');
       }
       job = normalizeScoreJobInput(rawJob);
       // A lead without posting text (for example a community feed row) is not invalid input: it
@@ -4427,10 +4444,10 @@ async function executeCommand(argv, telemetry, session, community) {
       }
       throw error;
     }
-    if (job.source == null && job.url) {
-      const inferredSource = inferAtsSourceFromUrl(job.url);
-      if (inferredSource) job.source = inferredSource;
-    }
+    // scoreJob accepted these values above; telemetry gets the canonical ones, not the raw aliases.
+    const { source, applicationChannel } = canonicalJobChannel(job);
+    job.source = source;
+    if (applicationChannel != null) job.applicationChannel = applicationChannel;
     result.assessmentGuard = await guard.success(ticket, result, writePrivateJson);
     await recordAssessmentDecision(job, result);
     await emitDomainEvent(telemetry, session, await telemetryJobAssessed(job, result));

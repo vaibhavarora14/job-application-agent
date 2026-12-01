@@ -825,3 +825,98 @@ test('profile coerces single-string arrays/percent integers and distinguishes mi
   assert.equal(fieldRes.status, 0, fieldRes.stderr);
   assert.deepEqual(JSON.parse(fieldRes.stdout), { email: 'legacy@example.com' });
 });
+
+test('score rejects empty and multi-job arrays as invalid_input and counts them toward the invalid-input stop (#318)', async (t) => {
+  const { run, readQueuedEvents } = await cliTelemetryFixture(t);
+  const inputs = [[], [{ ...matchingJob, target }, { ...matchingJob, target }]];
+  for (const [index, input] of inputs.entries()) {
+    const rejected = run(['score', '--stdin'], input);
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /score --stdin takes one job JSON object/);
+    assert.equal(JSON.parse(run(['score', 'guard']).stdout).consecutiveInvalidInput, index + 1);
+  }
+
+  const skillErrors = (await readQueuedEvents()).filter((event) => event.event === 'skill_error');
+  assert.deepEqual(skillErrors.map((event) => event.properties.errorCode), ['invalid_input', 'invalid_input']);
+
+  for (let i = 0; i < 2; i += 1) run(['score', '--stdin'], []);
+  const fifth = run(['score', '--stdin'], []);
+  assert.match(fifth.stderr, /5 score calls in a row failed with invalid input/);
+  const guard = JSON.parse(run(['score', 'guard']).stdout);
+  assert.equal(guard.stopped, true);
+  assert.equal(guard.stopReason, 'invalid_input');
+});
+
+test('attention add batch records nothing when any item has an invalid session binding (#318)', async (t) => {
+  const { directory, run } = await cliFixture(t);
+  const started = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const { roundId } = JSON.parse(started.stdout);
+  const pause = (id, overrides = {}) => ({
+    roundId,
+    url: `https://jobs.ashbyhq.com/acme/${id}`,
+    stage: 'submission',
+    blocker: 'captcha',
+    requiredActions: ['complete-captcha'],
+    ...overrides,
+  });
+  const readAttention = () => readFile(join(directory, 'attention.ndjson'), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  const browserProfilePath = join(directory, 'chrome-fill');
+
+  for (const [binding, message] of [
+    [{ display: ':1' }, /items\[1\]: attention\.display must be :99/],
+    [{ vncPort: 5901 }, /items\[1\]: attention\.vncPort must be 5900/],
+    [{ tabHint: 'acme' }, /items\[1\]: attention session binding is invalid: tabHint_invalid/],
+  ]) {
+    const rejected = run(['attention', 'add', '--stdin'], [pause(1), pause(2, { browserProfilePath, ...binding })]);
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, message);
+    assert.equal(await readAttention(), '');
+  }
+
+  const accepted = run(['attention', 'add', '--stdin'], [pause(1), pause(2, { browserProfilePath, display: ':99' })]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const { recordedCount, items } = JSON.parse(accepted.stdout);
+  assert.equal(recordedCount, 2);
+  assert.equal(items[1].sessionBinding.binding.attentionId, items[1].id);
+  assert.equal((await readAttention()).trim().split('\n').length, 2);
+});
+
+test('score telemetry reports the canonical ATS for accepted source and channel aliases (#318)', async (t) => {
+  const url = 'https://jobs.ashbyhq.com/example/42';
+  for (const aliases of [
+    { source: 'ashbyhq' },
+    { source: 'ashby', applicationChannel: 'browser' },
+    { source: 'browser' },
+    { source: url },
+    { source: undefined },
+  ]) {
+    const { run, readQueuedEvents } = await cliTelemetryFixture(t);
+    const scored = run(['score', '--stdin'], { ...matchingJob, url, ...aliases, target });
+    assert.equal(scored.status, 0, scored.stderr);
+    assert.equal(JSON.parse(scored.stdout).decision, 'review');
+    const events = await readQueuedEvents();
+    for (const name of ['job_assessed', 'application_started']) {
+      const event = events.find((item) => item.event === name);
+      assert.equal(event?.properties.ats, 'ashby', `${name} for ${JSON.stringify(aliases)}`);
+    }
+  }
+});
+
+test('source "browser" and "web" resolve from applicationChannel or the job URL before rejecting (#318)', () => {
+  const url = 'https://jobs.ashbyhq.com/example/900';
+  for (const source of ['browser', 'web', ' Browser ']) {
+    assert.equal(validateLedgerEntry({ ...ledgerBase, url, source }).source, 'ashby');
+    assert.equal(validateLedgerEntry({ ...ledgerBase, url, source, applicationChannel: 'lever' }).source, 'lever');
+    assert.equal(validateLedgerEntry({ ...ledgerBase, url, source, applicationChannel: 'profile_one_click' }).source, 'ashby');
+    assert.equal(validateLedgerEntry({ ...ledgerBase, url: 'https://careers.example.com/1', source }).source, 'company');
+    assert.equal(scoreJob({ ...matchingJob, url, source }, target).decision, 'review');
+    assert.throws(
+      () => scoreJob({ ...matchingJob, url: undefined, source }, target),
+      /job\.source is invalid\. Allowed: /,
+    );
+  }
+});
