@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 import { assertApplyUrlAllowed, parseApplyUrl } from '../../job-application-agent/scripts/ats/apply-url-gate.mjs';
 import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
+import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../../job-application-agent/scripts/follow-ups.mjs';
+import { resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
 import { stripSnippetSourceArgs } from '../../job-application-agent/scripts/cli-args.mjs';
-import { consumeAutoUpdateNotice, installSkill, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
+import { consumeAutoUpdateNotice, installSkill, installedSkillCli, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
 import { createUpdateRunner } from './runner.mjs';
 
 const HELP_ARGS = new Set(['help', '--help', '-h']);
@@ -122,6 +124,17 @@ async function printFirstJobGuide({ homeDir, env, version, output, heading }) {
   return guide;
 }
 
+async function printFollowUps({ homeDir, agentHome, env, output }) {
+  const script = await installedSkillCli(agentHome);
+  const followUps = await readDueFollowUps({
+    dir: resolveStateDir({ env: env || process.env, home: homeDir }),
+    // An unquotable script path falls back to the skill-relative command rather than print an unsafe one.
+    cli: script && shellArgument(script) !== null ? `node ${shellArgument(script)}` : SKILL_CLI,
+  });
+  if (followUps) output(formatFollowUps(followUps));
+  return followUps;
+}
+
 export async function runCli(args, options = {}) {
   const output = options.output || (value => process.stdout.write(`${value}\n`));
   const argv = Array.isArray(args) ? args : [];
@@ -212,6 +225,8 @@ export async function runCli(args, options = {}) {
         heading: 'No job has been assessed yet.',
       });
       if (guide) status.firstJob = guide;
+      const followUps = await printFollowUps({ homeDir, agentHome, env: options.env, output });
+      if (followUps) status.followUps = followUps;
     }
     return status;
   }

@@ -41,6 +41,8 @@ import {
 import { confirmOutreachTowardRound, loadOutreachRoundView, loadSentVerifiedOutreach, outreachConfirmationEvents, projectOutreachRoundCounts, resolveOutreachRoundId, roundNotFoundError } from './outreach-round.mjs';
 import { isFixtureOrSandboxApply, resolveApplyKind } from './ats/apply-url-gate.mjs';
 import { REVIEW_STARTED_FILE, earliestLocalStartAt, noteReviewPaused, noteReviewStarted, startedWithoutOutcome, startedWithoutOutcomeWarning } from './started-without-outcome.mjs';
+import { dueFollowUps, readDueFollowUps } from './follow-ups.mjs';
+import { terminalPlain } from './terminal-text.mjs';
 import { ASSESSMENT_GUARD_FILE, assessmentJobKey, createAssessmentGuard, invalidJobMessage, isAssessmentGuardStop } from './assessment-guard.mjs';
 import {
   ASSESSMENT_DECISIONS_FILE, COMMUNITY_FEED_BLOCKERS, COMMUNITY_FEED_SOURCE_ID, RESUME_UPLOAD_BLOCKER, ROUND_EVIDENCE_FILE, ROUND_GATES_VERSION,
@@ -2829,16 +2831,7 @@ function duplicateMatchWhy(duplicate) {
     : 'it matches an earlier application at this company';
 }
 
-// Drop ANSI/OSC sequences and other terminal controls before role or company text is printed
-// or attached to an attention item. A posting title must not rewrite the terminal.
-export function terminalPlain(value) {
-  if (typeof value !== 'string') return '';
-  const withoutSequences = value
-    .replace(/\u001B\][\s\S]*?(?:\u0007|\u001B\\)/g, '')
-    .replace(/\u009D[\s\S]*?(?:\u0007|\u001B\\)/g, '')
-    .replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g, '');
-  return withoutSequences.replace(/[\u0000-\u001F\u007F-\u009F]/g, '').replace(/\s+/g, ' ').trim();
-}
+export { terminalPlain };
 
 function earlierApplicationDetail(duplicate) {
   const match = duplicate?.match;
@@ -3976,7 +3969,8 @@ const OUTCOME_STATUS_ALIASES = Object.freeze({
 });
 const RESPONSE_OUTCOMES = new Set(['response', 'rejected', 'interview', 'offer']);
 const CLOSED_OUTCOMES = new Set(['closed', 'withdrawn']);
-// outcome_recorded still only accepts the original four. New tracker statuses stay on disk.
+// outcome_recorded still only accepts the original four. `response` and `closed` (which `no-reply`
+// maps to) stay on disk.
 const TELEMETRY_OUTCOME_STATUSES = new Set(['interview', 'rejected', 'offer', 'withdrawn']);
 
 function latestOutcomeFor(entry, outcomes) {
@@ -4195,11 +4189,12 @@ async function ledgerOutcome(outcomeInput) {
     const sameOccurrence = existing.filter((item) => item.id === event.id && item.status === event.status && item.occurredAt === event.occurredAt);
     const detailKey = (item) => JSON.stringify({ reasons: item.reasons ?? [], interviewQuality: item.interviewQuality ?? null, failurePoint: item.failurePoint ?? null });
     const duplicate = sameOccurrence.some((item) => detailKey(item) === detailKey(event));
-    if (duplicate) return { stored: false, enriched: false };
+    if (duplicate) return { stored: false, enriched: false, repeatStatus: true };
     const enriched = sameOccurrence.length > 0;
+    const repeatStatus = existing.some((item) => item.id === event.id && item.status === event.status);
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
     await chmod(file, 0o600);
-    return { stored: true, enriched };
+    return { stored: true, enriched, repeatStatus };
   });
   const applications = await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
   if (storage.stored && await cloudState.configured()) {
@@ -4210,7 +4205,7 @@ async function ledgerOutcome(outcomeInput) {
       queueOnFailure: true,
     });
   }
-  return { result: { recorded: storage.stored, duplicate: !storage.stored, enriched: storage.enriched, recordedOutcome: event.id, status }, application: applications.find((entry) => entry.id === event.id) ?? null, event };
+  return { result: { recorded: storage.stored, duplicate: !storage.stored, enriched: storage.enriched, recordedOutcome: event.id, status }, application: applications.find((entry) => entry.id === event.id) ?? null, event, repeatStatus: storage.repeatStatus };
 }
 
 async function ledgerReview() {
@@ -4218,7 +4213,11 @@ async function ledgerReview() {
   const applications = await jsonLines(join(dir, 'applications.ndjson'));
   const outcomes = await jsonLines(join(dir, 'outcomes.ndjson'));
   const acknowledgements = await jsonLines(join(dir, 'reviews.ndjson'));
-  const review = buildReview(applications, outcomes, acknowledgements, new Date(), await jsonLines(join(dir, 'delivery.ndjson')));
+  const deliveryEvents = await jsonLines(join(dir, 'delivery.ndjson'));
+  const review = buildReview(applications, outcomes, acknowledgements, new Date(), deliveryEvents);
+  // Local-only: reviewTelemetry() never reads this key.
+  const skips = await readPrivateJson(join(dir, ASSESSMENT_SKIPS_FILE), null).catch(() => null);
+  review.followUps = dueFollowUps({ applications, outcomes, deliveryEvents, skips });
   // Local-only review markers; reviewTelemetry() never reads this key.
   const fillTelemetryReview = await fillTelemetryReviewFlags(dir);
   if (fillTelemetryReview.length) review.fillTelemetryReviewFlags = fillTelemetryReview;
@@ -4535,8 +4534,13 @@ async function executeCommand(argv, telemetry, session, community) {
     const parsed = parseLedgerOutcomeFlags(argv);
     const application = await applicationForOutcomeTarget(parsed.target);
     const outcome = await ledgerOutcome({ id: application.id, status: parsed.status, occurredAt: new Date().toISOString(), ...(parsed.note != null ? { note: parsed.note } : {}) });
-    // The flag form stays local. outcome_recorded requires company and title, so it is not emitted here.
     result = { ...outcome.result, occurredAt: outcome.event.occurredAt };
+    // Same event as --stdin (never the note). This form stamps "now" on every run, so only the first
+    // row for a status counts: a re-run is not a second outcome.
+    if (outcome.result.recorded && !outcome.result.enriched && !outcome.repeatStatus && TELEMETRY_OUTCOME_STATUSES.has(outcome.event.status) && !isFixtureOrSandboxApply(application)) {
+      // The outcome is already stored: a legacy row whose URL cannot be hashed must not fail the command.
+      await emitDomainEvent(telemetry, session, await outcomeTelemetry(application, outcome.event).catch(() => null));
+    }
   } else if (area === 'ledger' && action === 'list') {
     result = await ledgerList(parseLedgerListArgs(argv));
   } else if (area === 'ledger' && action === 'review') {
@@ -4644,7 +4648,9 @@ async function main(rawArgs) {
       const { checkForUpdate } = await import('./update-check.mjs');
       const result = await checkForUpdate({ scriptFile: SCRIPT_FILE });
       if (typeof result.nudge === 'string' && result.nudge.length > 0) process.stderr.write(`${result.nudge}\n`);
-      return print(result);
+      // Every workflow starts here, so a returning candidate's due follow-ups surface without another command.
+      const followUps = await readDueFollowUps({ dir: stateDir() });
+      return print(followUps ? { ...result, followUps } : result);
     }
     throw usageError(['updates', action]);
   }

@@ -8,6 +8,8 @@ Send only within the candidate's explicit choice: in `review-each`, stop on the 
 
 ## Round lifecycle
 
+Before starting or resuming a round with the candidate present, show any `followUps` from `updates check` and ask for outcomes (see SKILL.md, "Follow-ups at the start of a session"). In an unattended run, include the count in the summary and record nothing.
+
 Start each batch with an explicit ID:
 
 ```text

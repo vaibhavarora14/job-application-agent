@@ -30,6 +30,12 @@ function pathsFor(agentHome) {
   };
 }
 
+/** The installed skill CLI, for commands printed where the working directory is unknown. */
+export async function installedSkillCli(agentHome) {
+  const script = path.join(pathsFor(agentHome).target, 'scripts', 'job-application.mjs');
+  return await exists(script) ? script : null;
+}
+
 async function exists(filePath) {
   try { await lstat(filePath); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }

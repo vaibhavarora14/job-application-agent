@@ -97,6 +97,37 @@ test('install and status walk a new install to the first assessment until one ex
   assert.equal(afterStatus.firstJob, undefined);
 });
 
+test('status lists due follow-ups with a command that runs from any directory, and is quiet otherwise', async () => {
+  const f = await setup();
+  const env = { ...process.env, JOB_APPLICATION_AGENT_STATE_DIR: path.join(f.root, 'jaa-state') };
+  const shared = { agentHome: f.agentHome, homeDir: f.root, env };
+  await runCli(['install'], { ...shared, packageRoot: f.packageRoot, packageVersion: '3.0.0', platform: 'test', scheduler: false, output: () => {} });
+  const readStatus = async () => {
+    const lines = [];
+    const status = await runCli(['status'], { ...shared, output: value => lines.push(value) });
+    return { status, text: lines.join('\n') };
+  };
+  const quiet = await readStatus();
+  assert.equal(quiet.status.followUps, undefined);
+  assert.doesNotMatch(quiet.text, /no recorded outcome/);
+
+  const stateDir = resolveStateDir({ env, home: f.root });
+  await mkdir(stateDir, { recursive: true });
+  const row = (id, days) => JSON.stringify({ id, company: `Co ${id}`, role: 'Engineer', url: `https://jobs.example.com/${id}`, status: 'submitted', submittedAt: new Date(Date.now() - days * 86_400_000).toISOString() });
+  await writeFile(path.join(stateDir, 'applications.ndjson'), `${Array.from({ length: 7 }, (_, i) => row(`a${i}`, 30 - i)).join('\n')}\n${row('fresh', 6)}\n`);
+  const listed = await readStatus();
+  assert.equal(listed.status.followUps.dueCount, 7);
+  assert.match(listed.text, /^7 applications sent 7\+ days ago have no recorded outcome\.$/m);
+  assert.match(listed.text, /^\+2 more\.$/m);
+  assert.doesNotMatch(listed.text, /fresh/);
+  const script = path.join(f.agentHome, 'skills', 'job-application-agent', 'scripts', 'job-application.mjs');
+  assert.ok(listed.text.includes(script), 'the command names the installed script, not a relative path');
+  assert.match(listed.text, /ledger outcome a0 --status no-reply$/m);
+
+  await writeFile(path.join(stateDir, 'outcomes.ndjson'), `${Array.from({ length: 7 }, (_, i) => JSON.stringify({ id: `a${i}`, status: 'closed' })).join('\n')}\n`);
+  assert.doesNotMatch((await readStatus()).text, /no recorded outcome/);
+});
+
 test('updates enable is the explicit opt-in and shows no legacy notice', async () => {
   const f = await setup();
   await runCli(['install'], { packageRoot: f.packageRoot, packageVersion: '3.0.0', agentHome: f.agentHome, homeDir: f.root, platform: 'test', scheduler: false, output: () => {} });

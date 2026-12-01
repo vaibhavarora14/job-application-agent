@@ -201,6 +201,21 @@ test('every SKILL.md copy requires the managed runtime before assess or apply an
   assert.match(canonical, /`score` emits `application_started` for `review`/);
 });
 
+test('every SKILL.md copy surfaces due follow-ups at session start and never guesses an outcome', async () => {
+  for (const copy of ALL_SKILL_COPIES) {
+    const skill = await readFile(new URL(copy, import.meta.url), 'utf8');
+    assert.match(skill, /`followUps`/, copy);
+    assert.match(skill, /start of (a|the) session/i, copy);
+    assert.match(skill, /ask the candidate what happened with each/, copy);
+    assert.match(skill, /Never guess an outcome/, copy);
+    assert.match(skill, /never send a follow-up message for them/, copy);
+    assert.match(skill, /`no-reply`/, copy);
+    assert.doesNotMatch(skill, /Do not send company, role, notes, or URLs in telemetry/, copy);
+  }
+  const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(readme, /Both stay on this machine/);
+});
+
 test('registry skill keeps outreach, accounting, LLM assist, and the canonical score guard', async () => {
   const canonical = await readFile(new URL('../SKILL.md', import.meta.url), 'utf8');
   const registry = await readFile(new URL('../../skills/job-application-agent/SKILL.md', import.meta.url), 'utf8');

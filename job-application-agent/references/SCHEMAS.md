@@ -255,7 +255,7 @@ Use only documented stage/ATS values and a stable kebab-case code. Never include
 }
 ```
 
-Allowed outcomes: `interview`, `rejected`, `offer`, `withdrawn`, `response`, `closed`. `ledger outcome --stdin` accepts the ledger application id or a job URL as `id`, `url`, `jobUrl`, or `applicationId`. `ledger outcome <application-id-or-url> --status response|rejected|interview|offer|closed|withdrawn [--note text]` stores the same statuses, with `occurredAt` set to now. Aliases: `hired`/`accepted` → `offer`, `ghosted`/`no-response` → `closed`. `response` and `closed` are for `ledger list` only and are not telemetry outcome values. An unknown status names `outcome.status` and lists the allowed values. `ledger list` reads the local ledger (optional `--status`, `--company`, and `--json`) and does not add an analytics event. `--stdin` on `ledger list` is ignored.
+Allowed outcomes: `interview`, `rejected`, `offer`, `withdrawn`, `response`, `closed`. `ledger outcome --stdin` accepts the ledger application id or a job URL as `id`, `url`, `jobUrl`, or `applicationId`. `ledger outcome <application-id-or-url> --status response|rejected|interview|offer|closed|withdrawn [--note text]` stores the same statuses, with `occurredAt` set to now. Aliases: `hired`/`accepted` → `offer`, `ghosted`/`no-response`/`no-reply` → `closed`. `response` and `closed` are for `ledger list` only and are not telemetry outcome values. The flag form emits `outcome_recorded` like `--stdin`, once per application and status. An unknown status names `outcome.status` and lists the allowed values. `ledger list` reads the local ledger (optional `--status`, `--company`, and `--json`) and does not add an analytics event. `--stdin` on `ledger list` is ignored.
 
 Optional interview quality values: `promising`, `viable`, `weak`, `dead`. Optional failure points: `role-scope`, `company-problem`, `constraints`, `interviewer`, `process`, `unknown`. A failure point requires an interview quality. Free-form notes remain private and are never included in telemetry.
 
@@ -274,6 +274,8 @@ Generate `ledger review` first. Acknowledge only after the candidate has reviewe
 The acknowledgement stores the current canonical unique-submission and mature-application counts in append-only `reviews.ndjson`.
 
 `ledger review` also returns `interviewLearningSegments`. Each row combines the canonical application's source and ten-point fit-score band with the latest recorded interview quality and failure point, plus a count. This supports evidence-based targeting reviews without exposing private notes or automatically changing score weights.
+
+`ledger review` also returns `followUps`: `dueCount`, up to 5 `items` (longest wait first: `id`, `company`, `role`, `submittedAt`, `daysWaiting`, `nextStep`), and `remaining`. An application is due once 7 full days (7 × 24 hours, independent of time zone) have passed since its latest counted send. Excluded: any recorded outcome on it or on a duplicate row of it, rows whose status is not `submitted`, jobs `score` skipped or excluded, sends that verifiably failed delivery, and fixture or vendor-sandbox applies. `nextStep` contains the exact `ledger outcome … --status no-reply` command. `updates check` and `npx job-application-agent@latest status` return the same object only when something is due. It is local-only and never sent. There is no per-application snooze: a nudge clears when an outcome is recorded.
 
 ## Delivery and per-lead accounting
 
