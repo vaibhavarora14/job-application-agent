@@ -70,6 +70,9 @@ test('resume path with no résumé prints recovery', async (t) => {
   const result = await runCli(['resume', 'path'], { env: isolatedEnv(directory) });
   assert.equal(result.code, 1);
   assert.match(result.stderr, /Canonical resume is not imported/);
+  // #338: one named next command comes first, before the longer recovery text.
+  assert.match(result.stderr, /Canonical resume is not imported\. Next command: node scripts\/job-application\.mjs resume import <google-doc-url-or-local-pdf>/);
+  assert.match(result.stderr, /Import the résumé before profile, score or apply steps\./);
   assertRecovery(result.stderr);
 });
 
