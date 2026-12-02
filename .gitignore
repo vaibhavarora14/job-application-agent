@@ -48,3 +48,8 @@ site/out/
 site/outputs/
 site/work/
 artifacts/
+
+# Site E2E (e2e/site, CI only)
+/e2e/site/node_modules
+/e2e/site/report
+/.lighthouseci

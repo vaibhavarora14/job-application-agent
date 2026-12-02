@@ -1,0 +1,9 @@
+{
+  "note": "Gzipped KB for site/dist/client. Set ~10% above the 1 Dec 2026 build (182.2 / 65.9 / 17.4 KB, 30 files). Raise deliberately, in the PR that grows the bundle.",
+  "limits": {
+    "totalJsGzipKb": 200,
+    "largestJsChunkGzipKb": 73,
+    "totalCssGzipKb": 20,
+    "jsFileCount": 36
+  }
+}
