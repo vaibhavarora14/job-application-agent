@@ -1,0 +1,111 @@
+name: CI matrix
+
+# Extended CLI coverage for this public repository, where standard GitHub-hosted runner
+# minutes are free. Report-only: nothing here is a required check. The only required
+# check stays `quality-gate` in validate.yml, whose jobs and names are unchanged.
+#
+# - matrix: the full core suite on Linux, macOS and Windows x Node 20, 22 and 24.
+# - clean-install: the packed npm tarball installed into an empty prefix on a fresh runner
+#   after the checkout is deleted (no repository node_modules), then an offline score -> ledger -> outcome flow and a
+#   telemetry privacy check (scripts/ci/clean-install-scenario.mjs).
+#
+# Never deploys or publishes and uses no secrets. Every network endpoint used by the
+# scenario is a closed local port.
+
+on:
+  pull_request:
+    # Draft PRs run this too (public repo: free minutes). validate.yml still skips drafts.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'site/**'
+      - 'site-proxy/**'
+      - 'LICENSE'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'site/**'
+      - 'site-proxy/**'
+      - 'LICENSE'
+  schedule:
+    # Nightly full matrix, 03:00 IST.
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push cancels the in-progress run for the same PR. Main pushes, schedules and manual
+# runs get a per-commit group and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  matrix:
+    name: matrix (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22, 24]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check JavaScript syntax
+        run: npm run check
+      - name: Run client, privacy, Worker, and workflow contract tests
+        run: npm test
+      - name: Audit representative payloads for prohibited data
+        run: npm run privacy-audit
+      - name: Smoke-test installation from the packed npm artifact
+        run: npm run smoke:package
+      - name: Validate native artifacts
+        run: npm run check:native-artifacts
+
+  clean-install:
+    name: clean-install (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22, 24]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: src
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: ${{ matrix.node }}
+      # Only the tarball and the scenario script survive: the checkout is deleted before the
+      # install, and no repository dependencies were ever installed. (This repo's allowed-actions
+      # policy does not include upload/download-artifact, so each leg packs its own tarball.)
+      - name: Pack the npm tarball, then delete the checkout
+        shell: bash
+        run: |
+          clean="$RUNNER_TEMP/clean-install"
+          mkdir -p "$clean"
+          (cd src && npm pack --silent --ignore-scripts --pack-destination "$clean")
+          cp src/scripts/ci/clean-install-scenario.mjs "$clean/"
+          rm -rf src
+          ls -l "$clean"
+      - name: Install the tarball and run the offline scenario
+        shell: bash
+        working-directory: ${{ runner.temp }}/clean-install
+        run: node clean-install-scenario.mjs job-application-agent-*.tgz
