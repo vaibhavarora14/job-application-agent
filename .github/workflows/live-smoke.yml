@@ -5,25 +5,24 @@ name: Live smoke
 # refuses checkout/payment/webhook/attention/internal paths in code before any request,
 # sends no credentials, and never executes page JS. Reserve is never pressed and
 # /api/checkout is never called. No secrets, deploys or dispatches.
+#
+# Trusted revisions only: there is deliberately NO pull_request trigger. The script is the only
+# thing that bounds the requests, so PR-controlled code must never run against production. The
+# schedule runs the default-branch revision; workflow_dispatch needs write access (run it from
+# main, or from a reviewed branch you trust, to prove a change).
 
 on:
   schedule:
     # Mondays 04:30 IST.
     - cron: '0 23 * * 0'
   workflow_dispatch:
-  pull_request:
-    # Only when the smoke itself changes, to prove it on the PR.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/live-smoke.yml'
-      - 'scripts/ci/live-smoke.mjs'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   live-smoke:

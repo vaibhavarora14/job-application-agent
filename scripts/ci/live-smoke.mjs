@@ -15,6 +15,10 @@ const ORIGIN = new URL(process.argv[2] ?? process.env.LIVE_SMOKE_ORIGIN ?? 'http
 const UA = 'JobAppAgent-CI-live-smoke/1 (+https://github.com/vaibhavarora14/job-application-agent; read-only)';
 const FORBIDDEN_PATH = /^\/(api\/(checkout|founding|webhooks|attention|internal|jobs\/alerts)|checkout|attention|__)/i;
 const results = [];
+// Total request budget, kept below the workflow's 5-minute timeout-minutes so the summary always prints.
+const DEADLINE = Date.now() + 210_000;
+const remaining = () => DEADLINE - Date.now();
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Math.min(ms, remaining()))));
 
 async function get(path, { method = 'GET', redirect = 'manual', accept = 'text/html' } = {}) {
   if (method !== 'GET' && method !== 'HEAD') throw new Error(`live smoke is read-only; refused ${method}`);
@@ -24,14 +28,15 @@ async function get(path, { method = 'GET', redirect = 'manual', accept = 'text/h
   const started = Date.now();
   let lastError;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (remaining() <= 0) throw new Error(`GET ${url.pathname}: smoke time budget exhausted${lastError ? ` (${lastError.message})` : ''}`);
     try {
-      const response = await fetch(url, { method, redirect, headers: { 'user-agent': UA, accept }, signal: AbortSignal.timeout(20_000) });
+      const response = await fetch(url, { method, redirect, headers: { 'user-agent': UA, accept }, signal: AbortSignal.timeout(Math.min(20_000, remaining())) });
       const body = method === 'GET' ? await response.text() : '';
-      if (response.status >= 500 && attempt < 3) { lastError = new Error(`${response.status}`); await new Promise((r) => setTimeout(r, 2000 * attempt)); continue; }
+      if (response.status >= 500 && attempt < 3) { lastError = new Error(`${response.status}`); await sleep(2000 * attempt); continue; }
       return { status: response.status, headers: response.headers, body, ms: Date.now() - started };
     } catch (error) {
       lastError = error;
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      await sleep(2000 * attempt);
     }
   }
   throw new Error(`GET ${url.pathname} failed after 3 attempts: ${lastError?.message}`);
@@ -76,9 +81,21 @@ await check('job pages: JSON-LD parses; every JobPosting has jobLocation or TELE
   const sample = jobLinks.slice(0, 5);
   assert.ok(sample.length, 'no job pages to sample');
   let postings = 0;
+  let checked = 0;
+  const stale = [];
   for (const path of sample) {
     const res = await get(path);
+    if (res.status === 404) {
+      // /jobs is edge-cached (stale-while-revalidate) while detail pages resolve against the current feed,
+      // so a link that has since left the feed is not a site regression. Only tolerate it when a fresh
+      // /jobs no longer lists the slug; otherwise it is a real broken link.
+      const fresh = await get('/jobs');
+      assert.ok(fresh.status === 200 && !fresh.body.includes(`href="${path}"`), `${path} -> 404 but still listed on /jobs`);
+      stale.push(path);
+      continue;
+    }
     assert.equal(res.status, 200, `${path} -> ${res.status}`);
+    checked += 1;
     for (const posting of nodes(jsonLdBlocks(res.body)).filter((n) => n['@type'] === 'JobPosting')) {
       postings += 1;
       const remote = posting.jobLocationType === 'TELECOMMUTE';
@@ -86,7 +103,8 @@ await check('job pages: JSON-LD parses; every JobPosting has jobLocation or TELE
       assert.ok(posting.title && posting.hiringOrganization && posting.datePosted, `${path}: JobPosting missing required fields`);
     }
   }
-  return `${sample.length} pages, ${postings} JobPosting`;
+  assert.ok(checked > 0, `all ${sample.length} sampled job links were stale (left the feed)`);
+  return `${checked} pages, ${postings} JobPosting${stale.length ? `, ${stale.length} stale link(s) skipped` : ''}`;
 });
 
 await check('/does-not-exist: 404 + noindex', async () => {
