@@ -139,3 +139,22 @@ test('assertPastedResumeText rejects empty and short paste without echoing it', 
   const ok = 'Software engineer with ten years of backend TypeScript experience building APIs.';
   assert.equal(assertPastedResumeText(`  ${ok}  `), ok);
 });
+
+// #338: onboarding puts résumé import before profile, score and apply.
+test('firstJobGuide orders resume import before profile, assess and apply', async () => {
+  const { firstJobSteps, PROFILE_CHECK_COMMAND, SCORE_COMMAND, RESUME_NOT_IMPORTED_MESSAGE } = await import('../scripts/first-job.mjs');
+  const missing = firstJobGuide('3.8.14', null, { assessed: false, resumeImported: false });
+  assert.deepEqual(missing.steps.map((step) => step.step), ['resume', 'profile', 'assess', 'apply']);
+  assert.match(missing.nextCommand, /resume import <google-doc-url-or-local-pdf>$/);
+  assert.match(missing.instruction, /Import it first, before profile or score\./);
+  assert.ok(missing.instruction.indexOf('resume import') < missing.instruction.indexOf('profile check'), missing.instruction);
+  assert.ok(missing.instruction.indexOf('profile check') < missing.instruction.indexOf('score --stdin'), missing.instruction);
+  const ready = firstJobGuide('3.8.14', null, { assessed: false, resumeImported: true });
+  assert.deepEqual(ready.steps.map((step) => step.step), ['profile', 'assess', 'apply']);
+  assert.equal(ready.nextCommand, PROFILE_CHECK_COMMAND);
+  assert.equal(firstJobSteps({ resumeImported: true })[1].command, SCORE_COMMAND);
+  const text = formatFirstJobGuide(missing);
+  assert.ok(text.indexOf('resume import') < text.indexOf('profile check'), text);
+  assert.match(RESUME_NOT_IMPORTED_MESSAGE, /^Canonical resume is not imported\. Next command: /);
+  assert.equal(resumeImportFailure(RESUME_NOT_IMPORTED_MESSAGE).telemetryErrorCode, 'upload_failed');
+});

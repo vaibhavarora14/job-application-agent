@@ -389,7 +389,7 @@ function windowsRequest(exec, scriptPath, payload, plaintext = '') {
 // are `authentication_required`. Paths, profile data and exception messages never reach here.
 const WINDOWS_FAILURE = /Windows profile storage failed: ([a-z-]{1,40})(?: \(([A-Za-z0-9_.; ]{1,160})\))?\./;
 const WINDOWS_STAGE_HINTS = Object.freeze({
-  'credential-read': ['authentication_required', 'Windows Credential Manager could not read the profile key. Sign in to Windows interactively (not over SSH, a service or a scheduled task), unlock Credential Manager and retry'],
+  'credential-read': ['authentication_required', 'Windows Credential Manager could not read the profile key. This usually means the command ran in a non-interactive, sandboxed or differently elevated shell (for example an agent sandbox, SSH, a service or a scheduled task). Do not retry the same command in this shell: run it from your normal signed-in Windows session, or unlock Credential Manager, then run profile check'],
   'credential-write': ['authentication_required', 'Windows Credential Manager refused to store the profile key. Sign in to Windows interactively (not over SSH, a service or a scheduled task), unlock Credential Manager and retry'],
   'add-type': ['internal_error', 'PowerShell blocked the profile helper (Constrained Language Mode, AppLocker/WDAC or antivirus). Allow the job-application-agent profile helper or run from a standard PowerShell session, then retry'],
   dpapi: ['internal_error', 'Windows data protection (DPAPI) could not seal or open the profile for this Windows account. Retry from the same signed-in Windows user'],

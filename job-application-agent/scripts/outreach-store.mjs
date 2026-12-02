@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
-import { chmod, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { initialOutreach, OUTREACH_TABLES } from './outreach-domain.mjs';
@@ -24,14 +25,14 @@ export async function privateOutreachWrite(path, bytes) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temporary, 'wx', 0o600);
   try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
-  try { await rename(temporary, path); await chmod(path, 0o600); }
+  try { await rename(temporary, path); await restrictMode(path, 0o600); }
   finally { await unlink(temporary).catch(e => { if (e.code !== 'ENOENT') throw e; }); }
 }
 
 // sql.js is pinned and copied with managed skills: no native build or Node minimum change.
 // The exclusive lock covers load, transaction, and atomic fsync/rename of the SQLite file.
 export async function withOutreachLock(directory, name, callback) {
-  await mkdir(directory, { recursive: true, mode: 0o700 }); await chmod(directory, 0o700);
+  await mkdir(directory, { recursive: true, mode: 0o700 }); await restrictMode(directory, 0o700);
   const lockPath = join(directory, name);
   let lock;
   for (let i = 0; i < 100; i++) {

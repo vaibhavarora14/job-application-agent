@@ -1,6 +1,7 @@
 import { ACCOUNTING_CAPABILITY, stableJson, validateDelivery, validateLead } from './application-accounting.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { homedir, platform } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -52,7 +53,7 @@ function scanForbidden(value, depth = 0) {
 
 async function ensurePrivateDirectory(path) {
   await mkdir(path, { recursive: true, mode: 0o700 });
-  await chmod(path, 0o700);
+  await restrictMode(path, 0o700);
 }
 
 async function privateWrite(path, contents) {
@@ -60,7 +61,7 @@ async function privateWrite(path, contents) {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temporary, contents, { mode: 0o600 });
   await rename(temporary, path);
-  await chmod(path, 0o600);
+  await restrictMode(path, 0o600);
 }
 
 async function fileExists(path) {
@@ -241,7 +242,7 @@ export class CloudStateClient {
     await ensurePrivateDirectory(this.stateDir);
     const path = join(this.stateDir, 'cloud-pending.ndjson');
     await appendFile(path, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(path, 0o600);
+    await restrictMode(path, 0o600);
   }
 
   async pendingWrites() {
@@ -257,7 +258,7 @@ export class CloudStateClient {
       const receipt = { key: hash(stableJson(event)) };
       const path = join(this.stateDir, 'cloud-pending-receipts.ndjson');
       await appendFile(path, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
-      await chmod(path, 0o600);
+      await restrictMode(path, 0o600);
     }
   }
 
@@ -382,7 +383,7 @@ export class CloudStateClient {
           await ensurePrivateDirectory(this.stateDir);
           const path = join(this.stateDir, filename);
           for (const { value } of cloudOnly) await appendFile(path, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-          await chmod(path, 0o600);
+          await restrictMode(path, 0o600);
           report.downloaded += cloudOnly.length;
         }
       }
