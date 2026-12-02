@@ -1,4 +1,5 @@
-import { appendFile, chmod, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { basename, join } from 'node:path';
 import { deliveryProjection } from './application-accounting.mjs';
 import { CloudStateClient, defaultCloudConfigPath } from './cloud-state-client.mjs';
@@ -63,7 +64,23 @@ export function roundNotFoundError(roundEvents, roundId = null) {
   const next = roundId
     ? ' Use an ID from round status (a completed round cannot take new work), or start a new round with round start --stdin.'
     : ' Start one with round start --stdin, or pass the roundId of an open round.';
-  return new Error(`Application round was not found: ${lookup}${known}${next} Without cloud sync, rounds live only in this state folder (JOB_APPLICATION_AGENT_STATE_DIR), so a round from another folder or machine is not visible; with cloud sync, check the round ID and that this install uses the same account.`);
+  return roundStateError(`Application round was not found: ${lookup}${known}${next} Without cloud sync, rounds live only in this state folder (JOB_APPLICATION_AGENT_STATE_DIR), so a round from another folder or machine is not visible; with cloud sync, check the round ID and that this install uses the same account.`);
+}
+
+/**
+ * A missing or unknown application round is a recoverable usage mistake with a named next
+ * command, not an internal failure (#342): skill_error reports invalid_input / usage.
+ */
+export function roundStateError(message) {
+  const error = new Error(message);
+  error.telemetryErrorCode = 'invalid_input';
+  error.telemetryErrorCategory = 'usage';
+  return error;
+}
+
+/** "No application round has been started." plus the command that starts one (#342). */
+export function noRoundStartedError() {
+  return roundStateError('No application round has been started. Start one with round start --stdin (for example echo \'{"requestedCount": 1}\' | node scripts/job-application.mjs round start --stdin), then run round status.');
 }
 
 export function resolveOutreachRoundId(roundEvents, { outreachId, roundId = null } = {}) {
@@ -137,7 +154,7 @@ async function jsonLines(file) {
 
 async function withFileLock(directory, name, action) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
+  await restrictMode(directory, 0o700);
   const lockPath = join(directory, `.${name}.lock`);
   let handle;
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -266,7 +283,7 @@ export async function confirmOutreachTowardRound({
     };
     const file = join(directory, 'rounds.ndjson');
     await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    await chmod(file, 0o600);
+    await restrictMode(file, 0o600);
     if (await cloud.configured()) {
       await cloud.appendRecord('rounds', event, {
         recordKey: targetRoundId,

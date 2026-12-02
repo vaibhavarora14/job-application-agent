@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 3.8.15 — 1 Dec 2026
+
+- **CLI: a missing résumé names the next command, and the first-job guide imports the résumé first (#338).** "Canonical resume is not imported" now leads with the exact `resume import` command (or `resume import --stdin` with pasted text) before the recovery text, still as recoverable `upload_failed`. `firstJob` adds an ordered `steps` list and a `nextCommand` (résumé import, then `profile check` / `profile set --stdin`, then `score --stdin`, then review-each fill), and its instruction and printed guide say to import before profile or score.
+- **Windows: chmod failures under `%APPDATA%` no longer fail commands, and the Credential Manager read error names one next step (#339).** Owner-only `chmod` is best effort on win32 only (ignores `EPERM`/`EACCES`/`ENOTSUP`/`EINVAL`/`ENOSYS`) through a shared `restrictMode` helper; macOS and Linux still fail closed. `credential-read` failures stay `authentication_required` but say not to retry in the same shell, to run from the normal signed-in session (or unlock Credential Manager), then run `profile check`.
+- **CLI/Telemetry: round-state errors are recoverable usage errors (#342).** "No application round has been started" now names `round start --stdin`, and it and "Application round was not found" report `skill_error` as `invalid_input` / `usage` instead of `internal_error`. Exit code and the not-found text are unchanged.
+
 ## 3.8.14 — 1 Dec 2026
 
 - **CI: marking a PR ready right after a push no longer cancels its CI.** Draft events get their own concurrency group, so a draft run can't cancel the ready run. Superseded PR runs are still cancelled; main pushes, deploys and publishes never are. Not part of the npm package.

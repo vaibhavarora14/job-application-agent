@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { restrictMode } from './file-mode.mjs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -209,7 +210,7 @@ async function writePrivate(file, value) {
   const temporary = `${file}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   await rename(temporary, file);
-  await chmod(file, 0o600);
+  await restrictMode(file, 0o600);
 }
 
 function envTelemetryDisabled(env = process.env) {
@@ -294,7 +295,7 @@ export class TelemetryClient {
 
   async ensureDirectory() {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    await chmod(this.stateDir, 0o700);
+    await restrictMode(this.stateDir, 0o700);
   }
 
   async readLifecycleState() {
@@ -422,7 +423,7 @@ export class TelemetryClient {
     const body = items.length ? `${items.map((item) => JSON.stringify(item)).join('\n')}\n` : '';
     await writeFile(temporary, body, { mode: 0o600 });
     await rename(temporary, this.queuePath);
-    await chmod(this.queuePath, 0o600);
+    await restrictMode(this.queuePath, 0o600);
   }
 
   normalizeQueueItem(item) {
@@ -491,7 +492,7 @@ export class TelemetryClient {
       const temporary = `${this.quarantinePath}.${process.pid}.tmp`;
       await writeFile(temporary, `${items.map((value) => JSON.stringify(value)).join('\n')}\n`, { mode: 0o600 });
       await rename(temporary, this.quarantinePath);
-      await chmod(this.quarantinePath, 0o600);
+      await restrictMode(this.quarantinePath, 0o600);
     } catch (quarantineError) {
       this.debugLog(`quarantine write failed (${quarantineError.message})`);
     }
@@ -873,7 +874,7 @@ export class TelemetryClient {
       current.contactFingerprint = null;
       await this.ensureDirectory();
       await writeFile(this.contactOptOutPath, 'opted-out\n', { mode: 0o600 });
-      await chmod(this.contactOptOutPath, 0o600);
+      await restrictMode(this.contactOptOutPath, 0o600);
     } else {
       current.contactEnabled = true;
       current.contactDisclosed = false;
@@ -901,7 +902,7 @@ export class TelemetryClient {
       current.enabled = false;
       await this.ensureDirectory();
       await writeFile(this.optOutPath, 'opted-out\n', { mode: 0o600 });
-      await chmod(this.optOutPath, 0o600);
+      await restrictMode(this.optOutPath, 0o600);
     } else if (action === 'reset') {
       Object.assign(current, defaultConfig({ enabled: false, disclosed: true, graceConsumed: true, installationEventPending: false, contactEnabled: false, contactDisclosed: true }));
       await this.writeQueue([]);
