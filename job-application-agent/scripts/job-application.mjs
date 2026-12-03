@@ -1015,6 +1015,13 @@ function string(value, label, max = 5000) {
   return value.trim();
 }
 
+function boundedString(value, label, max) {
+  if (typeof value !== 'string') throw new Error(`${label} must be a string no longer than ${max} characters.`);
+  if (!value.trim()) throw new Error(`${label} must be a non-empty string.`);
+  if (value.length > max) throw new Error(`${label} is too long (got ${value.length} characters; max ${max}).`);
+  return value.trim();
+}
+
 function optionalPresentString(candidate, key, max) {
   if (!Object.hasOwn(candidate, key)) return '';
   return string(candidate[key], `candidate.${key}`, max);
@@ -3641,7 +3648,41 @@ function normalizeAttentionActions(value) {
   return [...new Set(actions)];
 }
 
-export function normalizeAttentionInput(input) {
+function attentionInputObject(input) {
+  return input && !Array.isArray(input) && typeof input === 'object'
+    && Object.keys(input).length === 1 && input.attention && !Array.isArray(input.attention) && typeof input.attention === 'object'
+    ? input.attention
+    : input;
+}
+
+function attentionRoundIdMissing(input) {
+  const value = attentionInputObject(input);
+  return Boolean(value && !Array.isArray(value) && typeof value === 'object'
+    && (value.roundId == null || (typeof value.roundId === 'string' && !value.roundId.trim())));
+}
+
+async function openRoundIds() {
+  const events = await jsonLines(join(await ensureStateDir(), 'rounds.ndjson'));
+  const completed = new Set(events.filter((event) => event.type === 'completed').map((event) => event.roundId));
+  return [...new Set(events.filter((event) => event.type === 'started' && event.roundId && !completed.has(event.roundId)).map((event) => event.roundId))];
+}
+
+function attentionDefaultRoundId(input, openIds) {
+  if (!attentionRoundIdMissing(input)) return undefined;
+  if (openIds.length === 1) return openIds[0];
+  if (!openIds.length) throw new Error('attention.roundId is required because no open round exists. Run round start, then retry attention add.');
+  throw new Error('attention.roundId is required because several rounds are open. Run round status to choose the round, then retry attention add.');
+}
+
+function requiredAttentionRoundId(value, defaultRoundId) {
+  if (value == null || (typeof value === 'string' && !value.trim())) {
+    if (defaultRoundId == null) throw new Error('attention.roundId is required. Run round status / round start to choose or create a round, then retry attention add.');
+    return boundedString(defaultRoundId, 'attention.roundId', 180);
+  }
+  return boundedString(value, 'attention.roundId', 180);
+}
+
+export function normalizeAttentionInput(input, { defaultRoundId } = {}) {
   const unwrapped = input && !Array.isArray(input) && typeof input === 'object'
     && Object.keys(input).length === 1 && input.attention && !Array.isArray(input.attention) && typeof input.attention === 'object'
     ? input.attention
@@ -3693,7 +3734,7 @@ export function normalizeAttentionInput(input) {
     requiredActions,
     url,
     applicationId,
-    roundId: string(value.roundId, 'attention.roundId', 180),
+    roundId: requiredAttentionRoundId(value.roundId, defaultRoundId),
     createdAt: isoDate(value.createdAt, 'attention.createdAt'),
     evidence,
   };
@@ -3733,8 +3774,11 @@ function attentionSessionBinding(event, localBindingFields) {
   }
 }
 
-async function attentionAdd(input, { notify = true } = {}) {
-  const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input);
+async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
+  const fallbackRoundId = attentionRoundIdMissing(input)
+    ? (defaultRoundId ?? attentionDefaultRoundId(input, await openRoundIds()))
+    : undefined;
+  const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input, { defaultRoundId: fallbackRoundId });
   let company = terminalPlain(value.company);
   let role = terminalPlain(value.role) || terminalPlain(value.title);
   if (!company || !role) {
@@ -3796,9 +3840,12 @@ async function attentionAddBatch(input) {
     onlyError: 'attention add with "items" takes only {"items": [...]}.',
   });
   if (!batch) return attentionAdd(items[0]);
+  const missingRoundId = items.some(attentionRoundIdMissing);
+  const openIds = missingRoundId ? await openRoundIds() : [];
+  const defaults = items.map((item) => attentionDefaultRoundId(item, openIds));
   items.forEach((item, index) => {
     try {
-      const normalized = normalizeAttentionInput(item);
+      const normalized = normalizeAttentionInput(item, { defaultRoundId: defaults[index] });
       // The real attention id does not exist yet; every other binding value is checked here so a bad
       // one cannot leave earlier items (or its own opened event) recorded.
       const bindingFields = extractSessionBindingFields(normalized.value);
@@ -3809,7 +3856,7 @@ async function attentionAddBatch(input) {
     }
   });
   const results = [];
-  for (const item of items) results.push(await attentionAdd(item));
+  for (const [index, item] of items.entries()) results.push(await attentionAdd(item, { defaultRoundId: defaults[index] }));
   return { recordedCount: results.length, itemCount: results.length, items: results };
 }
 

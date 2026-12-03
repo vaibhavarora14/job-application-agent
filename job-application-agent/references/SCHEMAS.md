@@ -214,6 +214,8 @@ Use `round source --stdin` for per-source search/blocker reports and optional at
 
 ## Attention input
 
+`attention add --stdin` may omit or send an empty `roundId` only when exactly one open round exists. With no open round, run `round start`; with several, run `round status` and supply the chosen ID. An empty ID without one unambiguous open round and an overlong supplied ID each get a specific error.
+
 ```json
 {
   "roundId": "round-...",

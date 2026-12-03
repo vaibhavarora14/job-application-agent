@@ -394,7 +394,44 @@ test('attention add maps canonicalUrl and confirm-location', () => {
   });
   assert.equal(pause.url, 'https://jobs.example.com/role');
   assert.deepEqual(pause.requiredActions, ['verify-claim']);
+  assert.equal(normalizeAttentionInput({
+    roundId: '', url: 'https://jobs.example.com/role', stage: 'submission', blocker: 'captcha', requiredActions: ['complete-captcha'],
+  }, { defaultRoundId: 'round-default' }).roundId, 'round-default');
+  assert.throws(() => normalizeAttentionInput({
+    roundId: 'r'.repeat(181), url: 'https://jobs.example.com/role', stage: 'submission', blocker: 'captcha', requiredActions: ['complete-captcha'],
+  }), /attention\.roundId is too long \(got 181 characters; max 180\)/);
 });
+
+test('attention add defaults roundId only for one open round and names the next step otherwise', async (t) => {
+  const { directory, run } = await cliFixture(t);
+  const attention = {
+    url: 'https://jobs.example.com/role',
+    stage: 'submission',
+    blocker: 'captcha',
+    requiredActions: ['complete-captcha'],
+  };
+  const noRound = run(['attention', 'add', '--stdin'], attention);
+  assert.notEqual(noRound.status, 0);
+  assert.match(noRound.stderr, /attention\.roundId is required because no open round exists\. Run round start/);
+  assert.doesNotMatch(noRound.stderr, /jobs\.example\.com/);
+  assert.equal((await readFile(join(directory, 'attention.ndjson'), 'utf8').catch(() => '')).trim(), '');
+
+  const first = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  const firstRound = JSON.parse(first.stdout).roundId;
+  for (const roundId of ['', undefined]) {
+    const opened = run(['attention', 'add', '--stdin'], { ...attention, roundId });
+    assert.equal(opened.status, 0, opened.stderr);
+    assert.equal(JSON.parse(opened.stdout).roundId, firstRound);
+  }
+
+  const second = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(second.status, 0, second.stderr);
+  const ambiguous = run(['attention', 'add', '--stdin'], attention);
+  assert.notEqual(ambiguous.status, 0);
+  assert.match(ambiguous.stderr, /several rounds are open\. Run round status to choose the round/);
+  assert.doesNotMatch(ambiguous.stderr, /jobs\.example\.com/);
+});
+
 
 test('submission telemetry accepts integer-valued counts from numeric strings', () => {
   assert.deepEqual(validateSubmissionTelemetry({ fieldsFilled: '8', shortAnswerCount: '2.0', resumeUploaded: false }), {
