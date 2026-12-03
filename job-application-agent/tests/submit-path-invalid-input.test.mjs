@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { validateDelivery, validateLead } from '../scripts/application-accounting.mjs';
 import {
+  applicationIdFromUrl,
   coerceScore,
   inferAtsSourceFromUrl,
   knownDiscoverySourceId,
@@ -131,6 +132,48 @@ test('ledger add accepts title/jobUrl, rounds score, and defaults omitted submit
   assert.throws(() => validateLedgerEntry({ ...ledgerBase, score: 100.4 }), /entry\.score must be an integer from 0 to 100/);
   assert.throws(() => coerceScore(-0.4, 'entry.score'), /entry\.score must be an integer from 0 to 100/);
   assert.equal(coerceScore('86', 'entry.score'), 86);
+});
+
+test('ledger add derives entry.id from a URL and reports distinct id validation errors', () => {
+  const ledgerWithoutId = { ...ledgerBase };
+  delete ledgerWithoutId.id;
+  const derivedFromUrl = validateLedgerEntry(ledgerWithoutId);
+  assert.equal(derivedFromUrl.id, applicationIdFromUrl(ledgerBase.url));
+
+  const longJobUrl = `https://job-boards.greenhouse.io/example/jobs/${'long-role-'.repeat(20)}`;
+  const derivedFromIdUrl = validateLedgerEntry({ ...ledgerBase, id: longJobUrl, url: longJobUrl });
+  assert.equal(derivedFromIdUrl.id, applicationIdFromUrl(longJobUrl));
+
+  const derivedFromIdOnly = validateLedgerEntry({ ...ledgerBase, id: ledgerBase.url, url: undefined });
+  assert.equal(derivedFromIdOnly.id, applicationIdFromUrl(ledgerBase.url));
+  assert.equal(derivedFromIdOnly.url, ledgerBase.url);
+
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: 12345 }).id, '12345');
+
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: '', url: undefined }),
+    (error) => {
+      assert.match(error.message, /entry\.id is empty\. Send a non-empty string no longer than 180 characters, or omit it when entry\.url is a valid HTTP\(S\) job URL\./);
+      return true;
+    },
+  );
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: 'x'.repeat(181) }),
+    (error) => error.message === 'entry.id is 181 characters; the maximum is 180.',
+  );
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: {} }),
+    /entry\.id must be a string or finite number no longer than 180 characters\./,
+  );
+
+  assert.throws(
+    () => validateLedgerEntry({
+      ...ledgerBase,
+      id: 'https://jobs.example.com/role-a',
+      url: 'https://jobs.example.com/role-b',
+    }),
+    /entry\.id URL conflicts with entry\.url; both must canonicalize to the same HTTP\(S\) URL\./,
+  );
 });
 
 test('ledger add infers omitted source from the job URL and still names ATS mix-ups', () => {

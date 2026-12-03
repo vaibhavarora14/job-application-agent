@@ -1701,15 +1701,30 @@ function sourceMixUpMessage(value) {
 
 export function validateLedgerEntry(input) {
   const entry = remapAliases(object(input, 'entry'), { title: 'role', jobUrl: 'url', applicationId: 'id' });
+  // If the job URL was sent as entry.id and url/jobUrl is missing, reuse it as the URL.
+  if ((entry.url == null || (typeof entry.url === 'string' && !entry.url.trim())) && typeof entry.id === 'string' && safeNormalizeUrl(entry.id)) {
+    entry.url = entry.id;
+  }
   const errors = [];
   const applicationChannel = entry.applicationChannel == null
     ? null
     : collect(errors, () => normalizeApplicationChannel(entry.applicationChannel, { url: entry.url, label: 'entry.applicationChannel' }));
+  const ledgerEntryId = () => {
+    const rawId = entry.id;
+
+    if (rawId == null || (typeof rawId === 'string' && !rawId.trim())) {
+      if (safeNormalizeUrl(entry.url)) return applicationIdFromUrl(entry.url);
+      throw new Error('entry.id must be a non-empty string no longer than 180 characters, or may be omitted when entry.url is a valid HTTP(S) URL.');
+    }
+    if (typeof rawId !== 'string') throw new Error('entry.id must be a non-empty string no longer than 180 characters.');
+    if (rawId.length > 180) throw new Error(`entry.id is too long (got ${rawId.length} characters; max 180).`);
+    return string(rawId, 'entry.id', 180);
+  };
   const rawStatus = entry.status == null || (typeof entry.status === 'string' && !entry.status.trim())
     ? 'submitted'
     : entry.status;
   const normalized = {
-    id: collect(errors, () => string(entry.id, 'entry.id', 180)),
+    id: collect(errors, ledgerEntryId),
     company: collect(errors, () => string(entry.company, 'entry.company', 300)),
     role: collect(errors, () => string(entry.role, 'entry.role', 300)),
     url: collect(errors, () => {
@@ -1736,7 +1751,7 @@ export function validateLedgerEntry(input) {
     normalized.discoverySourceId = collect(errors, () => knownDiscoverySourceId(entry.discoverySourceId, 'entry.discoverySourceId'));
   }
   if (applicationChannel != null) normalized.applicationChannel = applicationChannel;
-  if (entry.roundId != null) normalized.roundId = collect(errors, () => string(entry.roundId, 'entry.roundId', 180));
+  if (entry.roundId != null) normalized.roundId = collect(errors, () => boundedString(entry.roundId, 'entry.roundId', 180));
   if (normalized.status != null && normalized.status !== 'submitted') errors.push('New ledger entries must have status submitted.');
   if (normalized.approval != null && !APPROVALS.has(normalized.approval)) {
     errors.push(`entry.approval is invalid. ${APPROVAL_HINT}`);
@@ -1829,7 +1844,10 @@ export function validateSubmissionTelemetry(input) {
     if (cleaned[key] != null && Number.isNaN(Date.parse(cleaned[key]))) throw new Error(`entry.telemetry.${key} must be an ISO date.`);
   }
   for (const [key, max] of [['fieldsFilled', 500], ['shortAnswerCount', 100]]) {
-    if (cleaned[key] != null && (!Number.isInteger(cleaned[key]) || cleaned[key] < 0 || cleaned[key] > max)) throw new Error(`entry.telemetry.${key} must be an integer from 0 to ${max}.`);
+    if (cleaned[key] == null) continue;
+    const numeric = typeof cleaned[key] === 'string' && cleaned[key].trim() ? Number(cleaned[key].trim()) : cleaned[key];
+    if (!Number.isSafeInteger(numeric) || numeric < 0 || numeric > max) throw new Error(`entry.telemetry.${key} must be an integer from 0 to ${max}.`);
+    cleaned[key] = numeric;
   }
   if (cleaned.resumeUploaded != null && typeof cleaned.resumeUploaded !== 'boolean') throw new Error('entry.telemetry.resumeUploaded must be a Boolean.');
   if (cleaned.otpVerified != null && typeof cleaned.otpVerified !== 'boolean') throw new Error('entry.telemetry.otpVerified must be a Boolean.');
