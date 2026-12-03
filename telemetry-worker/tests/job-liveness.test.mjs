@@ -596,6 +596,39 @@ test('sweep fetches each Greenhouse, Ashby, and Lever board once and classifies 
   assert.equal(byId.get('ashby-missing').status, 'closed');
   assert.equal(byId.get('lever-present').status, 'open');
   assert.equal(byId.get('lever-missing').status, 'closed');
+  assert.equal([...calls.keys()].some((url) => url.includes('non-user-graphql')), false);
+});
+
+test('single Ashby job uses GraphQL while a shared Ashby board uses one board download', async () => {
+  const one = { jobId: 'ashby-single', url: 'https://jobs.ashbyhq.com/acme/ashby-1', role: 'Designer', livenessStatus: 'unknown' };
+  const singleStore = sweepStore([one]);
+  const singleCalls = [];
+  await runJobLivenessSweep({}, {
+    store: singleStore.store, limit: 1, log() {},
+    fetchImpl: async (url, init) => {
+      singleCalls.push({ url: String(url), method: init?.method });
+      return Response.json({ data: { jobPosting: { id: 'ashby-1', title: 'Designer', isListed: true } } });
+    },
+  });
+  assert.equal(singleCalls.length, 1);
+  assert.match(singleCalls[0].url, /non-user-graphql/);
+  assert.equal(singleCalls[0].method, 'POST');
+  assert.equal(singleCalls.some(({ url }) => /posting-api\/job-board/.test(url)), false);
+
+  const shared = sweepStore([
+    { ...one, jobId: 'ashby-shared-1' },
+    { ...one, jobId: 'ashby-shared-2', url: 'https://jobs.ashbyhq.com/acme/ashby-2' },
+  ]);
+  const sharedCalls = [];
+  await runJobLivenessSweep({}, {
+    store: shared.store, limit: 2, log() {},
+    fetchImpl: async (url) => {
+      sharedCalls.push(String(url));
+      return Response.json({ jobs: [{ id: 'ashby-1', title: 'Designer', isListed: true }] });
+    },
+  });
+  assert.equal(sharedCalls.filter((url) => /posting-api\/job-board/.test(url)).length, 1);
+  assert.equal(sharedCalls.some((url) => url.includes('non-user-graphql')), false);
 });
 
 test('a rate-limited board list preserves known statuses and leaves unknown jobs unknown', async () => {
@@ -640,6 +673,34 @@ test('subrequest exhaustion leaves the failed and unstarted jobs unwritten', asy
     assert.equal(records.get(job.jobId).livenessStatus, job.livenessStatus);
     assert.equal(records.get(job.jobId).lastCheckedAt, job.lastCheckedAt);
   }
+});
+
+test('hasMore is true when subrequest exhaustion leaves jobs in the loaded page unchecked', async () => {
+  const jobs = [1, 2, 3].map((id) => ({
+    jobId: `partial-${id}`,
+    url: `https://partial-${id}.example/jobs/${id}`,
+    role: 'Engineer',
+    livenessStatus: 'unknown',
+    lastCheckedAt: null,
+    closedAt: null,
+  }));
+  const { store, records, patches } = sweepStore(jobs);
+  let calls = 0;
+  store.listDueForLivenessCheck = async ({ limit }) => ({ jobs: [...records.values()].slice(0, limit), hasMore: false });
+  const summary = await runJobLivenessSweep({}, {
+    store, limit: 3, concurrency: 1, log() {},
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return new Response('<html><h1>Engineer</h1></html>', { status: 200 });
+      throw new Error('Too many subrequests');
+    },
+  });
+  assert.equal(summary.checked, 1);
+  assert.equal(summary.hasMore, true);
+  assert.deepEqual(patches.map(({ jobId }) => jobId), ['partial-1']);
+  assert.equal(records.get('partial-1').livenessStatus, 'open');
+  assert.equal(records.get('partial-2').lastCheckedAt, null);
+  assert.equal(records.get('partial-3').lastCheckedAt, null);
 });
 
 test('sweep caps concurrent requests to the same host', async () => {

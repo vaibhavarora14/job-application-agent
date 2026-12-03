@@ -609,10 +609,19 @@ export async function runJobLivenessSweep(env, {
     if (target && ['greenhouse', 'ashby', 'lever'].includes(target.kind)) {
       const listUrl = target.kind === 'ashby' ? target.boardApiUrl : target.boardListUrl;
       const key = `${target.kind}\n${listUrl}`;
+      // Single Ashby checks stay on the GraphQL path: downloading a whole board
+      // can exceed the cron's Workers Free CPU budget. Shared boards amortize it.
       if (!boardGroups.has(key)) boardGroups.set(key, { kind: 'board', target, listUrl, indexes: [] });
       boardGroups.get(key).indexes.push(index);
     } else {
       tasks.push({ kind: 'job', index });
+    }
+  }
+  // A one-job Ashby group must use checkAshbyLiveness's GraphQL-first path.
+  for (const [key, group] of boardGroups) {
+    if (group.kind === 'board' && group.target.kind === 'ashby' && group.indexes.length === 1) {
+      tasks.push({ kind: 'job', index: group.indexes[0] });
+      boardGroups.delete(key);
     }
   }
   tasks.push(...boardGroups.values());
@@ -705,7 +714,7 @@ export async function runJobLivenessSweep(env, {
     closed: counts.closed,
     unknown: counts.unknown,
     reasons: counts.reasons,
-    hasMore: Boolean(page?.hasMore),
+    hasMore: Boolean(page?.hasMore) || completedResults.length < jobs.length,
   };
   const reasonParts = Object.entries(counts.reasons)
     .sort((left, right) => right[1] - left[1])
