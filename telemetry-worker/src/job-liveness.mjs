@@ -142,7 +142,8 @@ export function atsTarget(value) {
       const apiHost = url.hostname.includes('.eu.')
         ? 'boards-api.greenhouse.io'
         : 'boards-api.greenhouse.io';
-      return { kind: 'greenhouse', id, url: `https://${apiHost}/v1/boards/${encodeURIComponent(board)}/jobs/${id}` };
+      const boardListUrl = `https://${apiHost}/v1/boards/${encodeURIComponent(board)}/jobs`;
+      return { kind: 'greenhouse', id, board, boardListUrl, url: `${boardListUrl}/${id}` };
     }
   }
 
@@ -154,6 +155,8 @@ export function atsTarget(value) {
       return {
         kind: 'lever',
         id,
+        board,
+        boardListUrl: `https://${url.hostname === 'jobs.eu.lever.co' ? 'api.eu.lever.co' : 'api.lever.co'}/v0/postings/${encodeURIComponent(board)}`,
         url: `https://${url.hostname === 'jobs.eu.lever.co' ? 'api.eu.lever.co' : 'api.lever.co'}/v0/postings/${encodeURIComponent(board)}/${id}`,
       };
     }
@@ -162,7 +165,8 @@ export function atsTarget(value) {
   // Reddit's own careers pages (reddit.com/careers/<id>) are its Greenhouse board.
   if (['reddit.com', 'www.reddit.com', 'redditinc.com', 'www.redditinc.com'].includes(url.hostname)
     && parts[0]?.toLowerCase() === 'careers' && /^\d+$/.test(parts[1] ?? '')) {
-    return { kind: 'greenhouse', id: parts[1], board: 'reddit', url: `https://boards-api.greenhouse.io/v1/boards/reddit/jobs/${parts[1]}` };
+    const boardListUrl = 'https://boards-api.greenhouse.io/v1/boards/reddit/jobs';
+    return { kind: 'greenhouse', id: parts[1], board: 'reddit', boardListUrl, url: `${boardListUrl}/${parts[1]}` };
   }
 
   // Workday: https://<tenant>.wd<N>.myworkdayjobs.com/[<locale>/]<site>/job/<...>/<slug>_<reqId>
@@ -514,6 +518,53 @@ function closedAtFor(job, result) {
   return existingClosedAt;
 }
 
+function isRateLimitReason(reason) {
+  return /^(?:ats|generic)_(?:http_(?:403|406|429|999)|subrequest_limit)$/.test(reason ?? '');
+}
+
+function preserveRateLimitedResult(job, result) {
+  if (result.status !== 'unknown' || !isRateLimitReason(result.reason)
+    || !['open', 'closed'].includes(job.livenessStatus)) return result;
+  return { ...result, status: job.livenessStatus, reason: `${result.reason}_preserved` };
+}
+
+function boardListMatch(job, target, data) {
+  if (target.kind === 'greenhouse') {
+    if (!Array.isArray(data?.jobs)) return checked('unknown', '', 'ats_bad_response');
+    const entry = Array.isArray(data?.jobs) ? data.jobs.find((item) => String(item?.id) === target.id) : null;
+    if (!entry) return checked('closed', '', 'ats_closed_missing');
+    return checked('open', '', titlesMatch(entry.title, job.role) ? 'ats_open' : 'ats_open_retitled');
+  }
+  if (target.kind === 'ashby') {
+    if (!Array.isArray(data?.jobs)) return checked('unknown', '', 'ats_bad_response');
+    const match = postingMatches(job, target, data);
+    return checked(match.ok ? 'open' : 'closed', '', match.reason);
+  }
+  if (!Array.isArray(data)) return checked('unknown', '', 'ats_bad_response');
+  const entry = Array.isArray(data) ? data.find((item) => item?.id === target.id) : null;
+  if (!entry) return checked('closed', '', 'ats_closed_missing');
+  return checked('open', '', titlesMatch(entry.text, job.role) ? 'ats_open' : 'ats_open_retitled');
+}
+
+function createHostLimiter(capacity = 1) {
+  const states = new Map();
+  return async (host, operation) => {
+    let state = states.get(host);
+    if (!state) {
+      state = { active: 0, waiting: [] };
+      states.set(host, state);
+    }
+    if (state.active >= capacity) await new Promise((resolve) => state.waiting.push(resolve));
+    state.active += 1;
+    try {
+      return await operation();
+    } finally {
+      state.active -= 1;
+      state.waiting.shift()?.();
+    }
+  };
+}
+
 function summarize(results) {
   let open = 0;
   let closed = 0;
@@ -550,43 +601,120 @@ export async function runJobLivenessSweep(env, {
   const page = await jobStore.listDueForLivenessCheck({ limit: batchLimit });
   const jobs = page?.jobs ?? [];
   const results = new Array(jobs.length);
+  const tasks = [];
+  const targets = jobs.map((job) => atsTarget(job?.url));
+  const boardGroups = new Map();
+  for (let index = 0; index < jobs.length; index += 1) {
+    const target = targets[index];
+    if (target && ['greenhouse', 'ashby', 'lever'].includes(target.kind)) {
+      const listUrl = target.kind === 'ashby' ? target.boardApiUrl : target.boardListUrl;
+      const key = `${target.kind}\n${listUrl}`;
+      // Single Ashby checks stay on the GraphQL path: downloading a whole board
+      // can exceed the cron's Workers Free CPU budget. Shared boards amortize it.
+      if (!boardGroups.has(key)) boardGroups.set(key, { kind: 'board', target, listUrl, indexes: [] });
+      boardGroups.get(key).indexes.push(index);
+    } else {
+      tasks.push({ kind: 'job', index });
+    }
+  }
+  // A one-job Ashby group must use checkAshbyLiveness's GraphQL-first path.
+  for (const [key, group] of boardGroups) {
+    if (group.kind === 'board' && group.target.kind === 'ashby' && group.indexes.length === 1) {
+      tasks.push({ kind: 'job', index: group.indexes[0] });
+      boardGroups.delete(key);
+    }
+  }
+  tasks.push(...boardGroups.values());
+  const runForHost = createHostLimiter(1);
+  let subrequestLimitHit = false;
   let position = 0;
-  const workers = Array.from({ length: Math.max(1, concurrency) }, async () => {
-    while (position < jobs.length) {
-      const index = position++;
+  const writeResult = (index, result) => {
+    const job = jobs[index];
+    const preserved = preserveRateLimitedResult(job, result);
+    results[index] = {
+      jobId: job.jobId,
+      status: preserved.status,
+      checkedAt: preserved.checkedAt,
+      closedAt: closedAtFor(job, preserved),
+      reason: preserved.reason,
+    };
+  };
+  const processTask = async (task) => {
+    if (task.kind === 'job') {
+      const { index } = task;
       const job = jobs[index];
-      const result = await checkJobLiveness(job, { fetchImpl, now, sleep });
-      results[index] = {
-        jobId: job.jobId,
-        status: result.status,
-        checkedAt: result.checkedAt,
-        closedAt: closedAtFor(job, result),
-        reason: result.reason,
-      };
+      let host;
+      try { host = new URL(targets[index]?.url ?? job.url).hostname; } catch { host = `invalid-${index}`; }
+      const result = await runForHost(host, async () => {
+        if (subrequestLimitHit) return checked('unknown', now.toISOString(), 'ats_subrequest_limit');
+        const checkedResult = await checkJobLiveness(job, { fetchImpl, now, sleep });
+        if (checkedResult.reason === 'ats_subrequest_limit' || checkedResult.reason === 'generic_subrequest_limit') {
+          subrequestLimitHit = true;
+        }
+        return checkedResult;
+      });
+      if (result.reason === 'ats_subrequest_limit' || result.reason === 'generic_subrequest_limit') {
+        // The isolate ran out of subrequests before this job could be checked; leave its row untouched.
+        subrequestLimitHit = true;
+        return;
+      }
+      writeResult(index, result);
+      return;
+    }
+
+    const fetched = await runForHost(new URL(task.listUrl).hostname, async () => {
+      if (subrequestLimitHit) return { ok: false, status: 0, reason: 'ats_subrequest_limit' };
+      const response = await fetchJson(fetchImpl, task.listUrl, { sleep });
+      if (response.reason === 'ats_subrequest_limit') subrequestLimitHit = true;
+      return response;
+    });
+    if (fetched.reason === 'ats_subrequest_limit') {
+      // The board list was never retrieved because the isolate exhausted subrequests; leave every job in it untouched.
+      subrequestLimitHit = true;
+      return;
+    }
+    for (const index of task.indexes) {
+      let result;
+      if (fetched.ok) {
+        result = boardListMatch(jobs[index], targets[index], fetched.data);
+        result = { ...result, checkedAt: now.toISOString() };
+      } else if (fetched.reason === 'ats_http_404' || fetched.reason === 'ats_http_410') {
+        result = checked('closed', now.toISOString(), fetched.reason);
+      } else {
+        result = checked('unknown', now.toISOString(), fetched.reason || 'ats_fetch_error');
+      }
+      writeResult(index, result);
+    }
+  };
+  const workers = Array.from({ length: Math.max(1, concurrency) }, async () => {
+    while (position < tasks.length && !subrequestLimitHit) {
+      const task = tasks[position++];
+      await processTask(task);
     }
   });
   await Promise.all(workers);
 
-  if (results.length > 0) {
+  const completedResults = results.filter(Boolean);
+  if (completedResults.length > 0) {
     if (jobStore.updateLivenessBatch) {
-      await jobStore.updateLivenessBatch(results.map(({ jobId, status, checkedAt, closedAt }) => ({
+      await jobStore.updateLivenessBatch(completedResults.map(({ jobId, status, checkedAt, closedAt }) => ({
         jobId, status, checkedAt, closedAt,
       })));
     } else {
-      for (const patch of results) {
+      for (const patch of completedResults) {
         await jobStore.updateLiveness(patch.jobId, patch);
       }
     }
   }
 
-  const counts = summarize(results);
+  const counts = summarize(completedResults);
   const summary = {
-    checked: results.length,
+    checked: completedResults.length,
     open: counts.open,
     closed: counts.closed,
     unknown: counts.unknown,
     reasons: counts.reasons,
-    hasMore: Boolean(page?.hasMore),
+    hasMore: Boolean(page?.hasMore) || completedResults.length < jobs.length,
   };
   const reasonParts = Object.entries(counts.reasons)
     .sort((left, right) => right[1] - left[1])
