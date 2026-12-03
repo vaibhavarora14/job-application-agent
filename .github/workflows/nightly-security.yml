@@ -8,8 +8,9 @@ name: Nightly security
 # - codeql-full: CodeQL over the whole repository with the security-and-quality suite
 #   (validate.yml runs the default suite only when code paths change). Results are summarized
 #   in the job summary and NOT uploaded, so no code scanning alerts are added.
-# - npm-audit: production and full dependency audits for the CLI and site lockfiles. Fails
-#   only on a CRITICAL advisory in production dependencies; everything else is reported.
+# - npm-audit: production and full dependency audits for the CLI and site lockfiles, with a
+#   per-package table of dev/build-only advisories. Fails only on a CRITICAL advisory in
+#   production dependencies; everything else is reported.
 #
 # No secrets, deploys or publishes.
 
@@ -117,6 +118,52 @@ jobs:
             echo "- all deps (incl. build/dev tooling): $(printf '%s' "$all" | summary)"
             echo ""
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          # Dev/build-only advisories (in the full audit but not the production one), with package,
+          # severity, advisory and fix, so the report is actionable without a local re-run (#349).
+          printf '%s' "$prod" > "$RUNNER_TEMP/audit-prod.json"
+          printf '%s' "$all" > "$RUNNER_TEMP/audit-all.json"
+          node - "$RUNNER_TEMP/audit-prod.json" "$RUNNER_TEMP/audit-all.json" <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          const fs = require('node:fs');
+          const read = (f) => {
+            try {
+              const vulnerabilities = JSON.parse(fs.readFileSync(f, 'utf8'))?.vulnerabilities;
+              return vulnerabilities && typeof vulnerabilities === 'object' && !Array.isArray(vulnerabilities) ? vulnerabilities : {};
+            } catch { return {}; }
+          };
+          const prod = read(process.argv[2]);
+          const all = read(process.argv[3]);
+          const rank = { critical: 0, high: 1, moderate: 2, low: 3, info: 4 };
+          const cell = (v) => String(v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+          const advisoryKey = (x) => x.source ?? x.url ?? x.title;
+          const advisoryObjects = (v) => (Array.isArray(v?.via) ? v.via : [])
+            .filter((x) => x && typeof x === 'object' && !Array.isArray(x) && advisoryKey(x) != null);
+          const rows = Object.values(all).map((v) => {
+            const fullAdvisories = advisoryObjects(v);
+            const prodEntry = prod[v.name];
+            if (!prodEntry) return { ...v, shownAdvisories: fullAdvisories, showStrings: true };
+            const prodKeys = new Set(advisoryObjects(prodEntry).map(advisoryKey));
+            const extras = [...new Map(fullAdvisories.map((x) => [advisoryKey(x), x]))]
+              .filter(([key]) => !prodKeys.has(key)).map(([, x]) => x);
+            return extras.length ? { ...v, shownAdvisories: extras, showStrings: false } : null;
+          }).filter(Boolean)
+            .sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.name.localeCompare(b.name));
+          console.log(`<details><summary>Dev/build-only advisories: ${rows.length}</summary>`);
+          console.log('');
+          if (rows.length) {
+            console.log('| Package | Severity | Range | Advisory | Fix |');
+            console.log('|---|---|---|---|---|');
+            for (const v of rows.slice(0, 100)) {
+              const advisories = v.shownAdvisories
+                .map((x) => (x.url ? `[${cell(x.title ?? x.url)}](${x.url})` : cell(x.title ?? x.source))).join('<br>')
+                || (v.showStrings ? `via ${(Array.isArray(v.via) ? v.via : []).filter((x) => typeof x === 'string').map(cell).join(', ')}` : '');
+              const fix = v.fixAvailable === true ? 'yes' : v.fixAvailable ? `${cell(v.fixAvailable.name)}@${cell(v.fixAvailable.version)}${v.fixAvailable.isSemVerMajor ? ' (major)' : ''}` : 'no';
+              console.log(`| ${cell(v.name)} | ${v.severity} | ${cell(v.range ?? '')} | ${advisories} | ${fix} |`);
+            }
+          }
+          console.log('');
+          console.log('</details>');
+          console.log('');
+          JS
           npm audit --omit=dev --package-lock-only || true
           # Gate (report-only workflow): only a critical production advisory fails the job.
           npm audit --omit=dev --package-lock-only --audit-level=critical
