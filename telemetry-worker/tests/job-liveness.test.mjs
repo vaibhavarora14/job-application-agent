@@ -200,6 +200,7 @@ test('ATS fetch timeout / 403 / bad JSON surface reason codes as unknown', async
 
   const forbidden = await checkJobLiveness(job, {
     now: new Date('2026-10-14T12:00:00.000Z'),
+    sleep: async () => {},
     fetchImpl: async () => new Response('nope', { status: 403 }),
   });
   assert.equal(forbidden.status, 'unknown');
@@ -228,20 +229,190 @@ test('greenhouse 404 is closed with reason', async () => {
   });
 });
 
-test('title mismatch on a supported ATS is closed', async () => {
-  const result = await checkJobLiveness({
-    ...FIXTURES.greenhouse_gitlab.job,
-    role: 'Staff Engineer',
+test('a listed ATS posting with this id is open even when retitled or its URL points elsewhere', async () => {
+  const now = new Date('2026-10-14T12:00:00.000Z');
+  const retitled = await checkJobLiveness({ ...FIXTURES.greenhouse_gitlab.job, role: 'Staff Engineer' }, {
+    now,
+    fetchImpl: async () => Response.json({ id: 8826920002, title: 'Completely Different Role', absolute_url: FIXTURES.greenhouse_gitlab.job.url }),
+  });
+  assert.equal(retitled.status, 'open');
+  assert.equal(retitled.reason, 'ats_open_retitled');
+
+  // Gemini-style: absolute_url is the Greenhouse embed / company page for the same gh_jid.
+  const embed = await checkJobLiveness({
+    jobId: 'community-job-1111111111111111',
+    url: 'https://job-boards.greenhouse.io/gemini/jobs/8214272',
+    role: 'Software Engineering Intern (Winter 2027)',
   }, {
-    now: new Date('2026-10-14T12:00:00.000Z'),
+    now,
     fetchImpl: async () => Response.json({
-      id: 8826920002,
-      title: 'Completely Different Role',
-      absolute_url: FIXTURES.greenhouse_gitlab.job.url,
+      id: 8214272,
+      title: 'Software Engineering Intern (Winter 2027)',
+      absolute_url: 'https://boards.greenhouse.io/embed/job_app?for=gemini&token=8214272&gh_jid=8214272',
     }),
   });
-  assert.equal(result.status, 'closed');
-  assert.equal(result.reason, 'ats_closed_title');
+  assert.equal(embed.status, 'open');
+  assert.equal(embed.reason, 'ats_open');
+
+  // Ashby GraphQL: same posting id, listed, employer renamed the role.
+  const ashby = await checkJobLiveness({
+    jobId: 'community-job-2222222222222222',
+    url: 'https://jobs.ashbyhq.com/profound/9b429dfb-bb80-4bd6-b996-e5dd3a96908e',
+    role: 'Software Engineer, Fullstack',
+  }, {
+    now,
+    fetchImpl: async () => Response.json({ data: { jobPosting: { id: '9b429dfb-bb80-4bd6-b996-e5dd3a96908e', title: 'Member of Technical Staff, Fullstack', isListed: true } } }),
+  });
+  assert.equal(ashby.status, 'open');
+  assert.equal(ashby.reason, 'ats_open_retitled');
+
+  // A different id or an unlisted posting still closes.
+  const other = await checkJobLiveness(FIXTURES.greenhouse_gitlab.job, {
+    now,
+    fetchImpl: async () => Response.json({ id: 1, title: 'Senior Frontend Engineer' }),
+  });
+  assert.equal(other.status, 'closed');
+  assert.equal(other.reason, 'ats_closed_missing');
+});
+
+test('403/406/429/999 are retried with backoff; a persistent one stays unknown, never closed', async () => {
+  const now = new Date('2026-10-14T12:00:00.000Z');
+  const sleeps = [];
+  const sleep = async (ms) => { sleeps.push(ms); };
+  const statuses = [429, 403, 200];
+  const calls = [];
+  const recovered = await checkJobLiveness(FIXTURES.greenhouse_gitlab.job, {
+    now,
+    sleep,
+    fetchImpl: async (url, init) => {
+      calls.push(init.headers.accept);
+      const status = statuses.shift();
+      return status === 200
+        ? Response.json(FIXTURES.greenhouse_gitlab.api)
+        : new Response('slow down', { status, headers: status === 429 ? { 'retry-after': '2' } : {} });
+    },
+  });
+  assert.equal(recovered.status, 'open');
+  assert.deepEqual(sleeps, [2000, 3000]);
+  assert.equal(calls.length, 3);
+
+  for (const status of [403, 406, 429, 999]) {
+    let attempts = 0;
+    const seenAccept = [];
+    const result = await checkGenericHtmlLiveness({
+      jobId: 'community-job-3333333333333333',
+      url: 'https://www.linkedin.com/jobs/view/4469858786',
+      role: 'Engineer',
+    }, {
+      now,
+      sleep: async () => {},
+      fetchImpl: async (url, init) => {
+        attempts += 1;
+        seenAccept.push(init.headers.accept);
+        // Response() rejects non-standard codes such as LinkedIn's 999, so mimic its shape.
+        return status === 999 ? { status, ok: false, headers: new Headers(), url, body: null } : new Response('', { status });
+      },
+    });
+    assert.equal(result.status, 'unknown', `status ${status}`);
+    assert.equal(result.reason, `generic_http_${status}`);
+    assert.equal(attempts, 3, `status ${status} retried twice`);
+    if (status === 406) assert.equal(seenAccept[1], '*/*');
+  }
+
+  // A 404 is definitive and not retried.
+  let notFoundCalls = 0;
+  const gone = await checkGenericHtmlLiveness({ jobId: 'community-job-4444444444444444', url: 'https://www.linkedin.com/jobs/view/1', role: 'Engineer' }, {
+    now, sleep: async () => { throw new Error('should not sleep'); }, fetchImpl: async () => { notFoundCalls += 1; return new Response('', { status: 404 }); },
+  });
+  assert.equal(gone.status, 'closed');
+  assert.equal(notFoundCalls, 1);
+});
+
+test('JobStreet / SEEK expired-job marker closes; the same page without it stays as before', async () => {
+  const job = { jobId: 'community-job-5555555555555555', url: 'https://id.jobstreet.com/id/job/94625401', role: 'Full Stack Web Developer' };
+  const expired = await checkGenericHtmlLiveness(job, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    fetchImpl: async () => new Response('<div data-automation="expiredJobPage"><h2>Lowongan kerja ini tidak lagi diiklankan</h2></div>', { status: 200 }),
+  });
+  assert.equal(expired.status, 'closed');
+  assert.equal(expired.reason, 'generic_expired_marker');
+
+  const live = await checkGenericHtmlLiveness(job, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    fetchImpl: async () => new Response('<h1>Full Stack Web Developer</h1><script>{"isExpired":false}</script>', { status: 200 }),
+  });
+  assert.equal(live.status, 'open');
+
+  // The marker only counts on SEEK-family hosts.
+  const elsewhere = await checkGenericHtmlLiveness({ ...job, url: 'https://careers.example.com/jobs/1' }, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    fetchImpl: async () => new Response('<div data-automation="expiredJobPage"></div>', { status: 200 }),
+  });
+  assert.notEqual(elsewhere.status, 'closed');
+});
+
+test('reddit.com/careers/<id> is checked against Reddit\'s Greenhouse board', async () => {
+  const target = atsTarget('https://reddit.com/careers/8126946');
+  assert.equal(target.kind, 'greenhouse');
+  assert.equal(target.url, 'https://boards-api.greenhouse.io/v1/boards/reddit/jobs/8126946');
+  assert.equal(atsTarget('https://www.reddit.com/r/forhire/comments/abc/hiring/'), null);
+
+  const open = await checkJobLiveness({ jobId: 'community-job-6666666666666666', url: 'https://reddit.com/careers/8126946', role: 'Senior Data Scientist Consumer' }, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    fetchImpl: async () => Response.json({ id: 8126946, title: 'Senior Data Scientist, Consumer', absolute_url: 'https://www.redditinc.com/careers/8126946?gh_jid=8126946' }),
+  });
+  assert.equal(open.status, 'open');
+  const closed = await checkJobLiveness({ jobId: 'community-job-6666666666666666', url: 'https://reddit.com/careers/8126946', role: 'x' }, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    fetchImpl: async () => new Response('', { status: 404 }),
+  });
+  assert.equal(closed.status, 'closed');
+});
+
+test('Workday jobs use the CXS JSON API, retrying with page cookies on a 403', async () => {
+  const url = 'https://procore.wd12.myworkdayjobs.com/en-US/Procore_External_Careers/job/IN---India---Bangalore/Staff-Software-Engineer_R0018024';
+  const target = atsTarget(url);
+  assert.equal(target.kind, 'workday');
+  assert.equal(target.url, 'https://procore.wd12.myworkdayjobs.com/wday/cxs/procore/Procore_External_Careers/job/IN---India---Bangalore/Staff-Software-Engineer_R0018024');
+  assert.equal(atsTarget('https://amgen.wd1.myworkdayjobs.com/Careers/job/India---Hyderabad/Associate-Data-Scientist_R-246930/apply').url,
+    'https://amgen.wd1.myworkdayjobs.com/wday/cxs/amgen/Careers/job/India---Hyderabad/Associate-Data-Scientist_R-246930');
+
+  const job = { jobId: 'community-job-7777777777777777', url, role: 'Staff Software Engineer' };
+  const seen = [];
+  const open = await checkJobLiveness(job, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    sleep: async () => {},
+    fetchImpl: async (requestUrl, init) => {
+      seen.push({ requestUrl, cookie: init.headers.cookie, csrf: init.headers['x-calypso-csrf-token'] });
+      if (requestUrl === url) {
+        const headers = new Headers();
+        headers.append('set-cookie', 'PLAY_SESSION=abc; Path=/');
+        headers.append('set-cookie', 'CALYPSO_CSRF_TOKEN=tok; Path=/');
+        return new Response('<html></html>', { status: 200, headers });
+      }
+      if (!init.headers.cookie) return new Response('{"errorCode":"S22"}', { status: 403 });
+      return Response.json({ jobPostingInfo: { title: 'Staff Software Engineer', canApply: true } });
+    },
+  });
+  assert.equal(open.status, 'open');
+  const last = seen.at(-1);
+  assert.equal(last.cookie, 'PLAY_SESSION=abc; CALYPSO_CSRF_TOKEN=tok');
+  assert.equal(last.csrf, 'tok');
+
+  const gone = await checkJobLiveness(job, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    fetchImpl: async () => new Response('{"errorCode":"S21","httpStatus":404}', { status: 404 }),
+  });
+  assert.equal(gone.status, 'closed');
+  assert.equal(gone.reason, 'ats_http_404');
+
+  const walled = await checkJobLiveness(job, {
+    now: new Date('2026-10-14T12:00:00.000Z'),
+    sleep: async () => {},
+    fetchImpl: async (requestUrl) => (requestUrl === url ? new Response('', { status: 200 }) : new Response('', { status: 403 })),
+  });
+  assert.equal(walled.status, 'unknown');
+  assert.equal(walled.reason, 'ats_http_403');
 });
 
 test('non-ATS host uses generic HTML check (200 + title = open)', async () => {
