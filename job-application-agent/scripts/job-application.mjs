@@ -3215,7 +3215,13 @@ async function leadHistory(roundId) {
 const ROUND_START_KEYS = new Set(['requestedCount', 'startedAt']);
 
 export function normalizeRoundStartInput(input) {
-  const value = object(input, 'round');
+  const raw = object(input, 'round');
+  const requestedCountPresent = raw.requestedCount != null && !(typeof raw.requestedCount === 'string' && !raw.requestedCount.trim());
+  const targetCountPresent = raw.targetCount != null && !(typeof raw.targetCount === 'string' && !raw.targetCount.trim());
+  if (requestedCountPresent && targetCountPresent && !Object.is(raw.requestedCount, raw.targetCount)) {
+    throw new Error('round.requestedCount and round.targetCount must match when both are present.');
+  }
+  const value = remapAliases(raw, { targetCount: 'requestedCount' });
   if (Object.hasOwn(value, 'roundId') || Object.hasOwn(value, 'id')) {
     throw new Error('round start creates a new round and returns its id; to continue an existing round use `round status <round-id>`. Allowed: requestedCount, startedAt.');
   }

@@ -101,6 +101,12 @@ test('round start with roundId or id explains how to resume (#296)', () => {
     () => normalizeRoundStartInput({ requestedCount: 8, discoverySource: 'linkedin' }),
     /Unknown round property: discoverySource\. Allowed: requestedCount, startedAt\./,
   );
+  assert.equal(normalizeRoundStartInput({ targetCount: 7 }).requestedCount, 7);
+  assert.equal(normalizeRoundStartInput({ requestedCount: 7, targetCount: 7 }).requestedCount, 7);
+  assert.throws(
+    () => normalizeRoundStartInput({ requestedCount: 7, targetCount: 8 }),
+    /round\.requestedCount and round\.targetCount must match when both are present/,
+  );
 });
 
 test('unknown lead fields list the allowed accounting keys (#296)', () => {
