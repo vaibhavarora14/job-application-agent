@@ -120,10 +120,14 @@ test('ledger add accepts title/jobUrl, rounds score, and defaults omitted submit
   assert.ok(Math.abs(Date.parse(recorded.submittedAt) - now) < 60_000);
 
   assert.equal(validateLedgerEntry({ ...ledgerBase, score: 84.4 }).score, 84);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 0 }).score, 0);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 1 }).score, 1);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 0.84 }).score, 84);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: '0.84' }).score, 84);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 0.845 }).score, 85);
   const submittedAt = '2026-01-15T10:00:00.000Z';
   assert.equal(validateLedgerEntry({ ...ledgerBase, submittedAt: Date.parse(submittedAt) }).submittedAt, submittedAt);
   assert.equal(validateLedgerEntry({ ...ledgerBase, submittedAt: Date.parse(submittedAt) / 1000 }).submittedAt, submittedAt);
-  assert.throws(() => validateLedgerEntry({ ...ledgerBase, score: 0.84 }), /entry\.score must be an integer from 0 to 100.*0–1 fraction/);
   assert.throws(() => validateLedgerEntry({ ...ledgerBase, score: 100.4 }), /entry\.score must be an integer from 0 to 100/);
   assert.throws(() => coerceScore(-0.4, 'entry.score'), /entry\.score must be an integer from 0 to 100/);
   assert.equal(coerceScore('86', 'entry.score'), 86);

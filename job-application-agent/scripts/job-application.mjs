@@ -1144,8 +1144,8 @@ export function inferAtsSourceFromUrl(value) {
 export function coerceScore(value, label) {
   const fractionHint = ` Send the integer score from score --stdin (for example 84), not a 0–1 fraction.`;
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value > 0 && value < 1) throw new Error(`${label} must be an integer from 0 to 100.${fractionHint}`);
     if (value < 0 || value > 100) throw new Error(`${label} must be an integer from 0 to 100.`);
+    if (value > 0 && value < 1) return Math.round(value * 100);
     return Math.round(value);
   }
   if (typeof value === 'string' && value.trim()) {
