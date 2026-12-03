@@ -438,9 +438,7 @@ test('admin liveness sweep requires Bearer SIGNING_SECRET and processes a batch'
     reviewStatus: 'maintainer-reviewed',
   });
   bindings.LIVENESS_FETCH = async () => Response.json({
-    id: 555555,
-    title: 'SRE',
-    absolute_url: job.url,
+    jobs: [{ id: 555555, title: 'SRE', absolute_url: job.url }],
   });
 
   const unauthorized = await worker.fetch(new Request('https://relay.example.com/v1/admin/jobs/liveness-sweep', {
@@ -481,8 +479,8 @@ test('scheduled handler runs a liveness sweep and updates the job store', async 
   });
 
   bindings.LIVENESS_FETCH = async (url) => {
-    assert.equal(url, 'https://boards-api.greenhouse.io/v1/boards/example/jobs/424242');
-    return Response.json({ id: 424242, title: 'Platform Engineer', absolute_url: job.url });
+    assert.equal(url, 'https://boards-api.greenhouse.io/v1/boards/example/jobs');
+    return Response.json({ jobs: [{ id: 424242, title: 'Platform Engineer', absolute_url: job.url }] });
   };
   await worker.scheduled({}, bindings);
   assert.equal(bindings.communityJobs.get(jobId).livenessStatus, 'open');
