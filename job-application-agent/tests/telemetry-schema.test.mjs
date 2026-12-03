@@ -187,6 +187,7 @@ test('install source is an optional envelope enum and rejects paths, names, and 
   const plain = createTelemetryEnvelope(base);
   assert.equal('installSource' in plain, false);
   assert.equal('installCache' in plain, false);
+  assert.ok(INSTALL_SOURCE_VALUES.includes('mcp'));
   for (const installSource of INSTALL_SOURCE_VALUES) {
     const envelope = validateTelemetryEnvelope({ ...base, schemaVersion: 1, installSource });
     assert.equal(envelope.installSource, installSource);

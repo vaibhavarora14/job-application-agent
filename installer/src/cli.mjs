@@ -7,6 +7,7 @@ import { assertApplyUrlAllowed, parseApplyUrl } from '../../job-application-agen
 import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
 import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../../job-application-agent/scripts/follow-ups.mjs';
 import { resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
+import { TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
 import { stripSnippetSourceArgs } from '../../job-application-agent/scripts/cli-args.mjs';
 import { consumeAutoUpdateNotice, installSkill, installedSkillCli, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
 import { createUpdateRunner } from './runner.mjs';
@@ -200,13 +201,29 @@ export async function runCli(args, options = {}) {
   if (command === 'mcp') {
     if (args.length !== 1) throw new Error(USAGE);
     const serveMcp = options.serveMcp || (await import('./mcp-server.mjs')).runMcpServer;
-    return serveMcp({
+    const firstRun = (async () => {
+      try {
+        const env = options.env ?? process.env;
+        const telemetry = new TelemetryClient({
+          stateDir: resolveStateDir({ env, home: homeDir }), env,
+          ...(options.telemetryFetch ? { fetch: options.telemetryFetch } : {}),
+          ...(options.telemetryEndpoint ? { endpoint: options.telemetryEndpoint } : {}),
+        });
+        const session = await telemetry.beginCommand('mcp', { firstRunSource: 'mcp', flush: false });
+        if (session.installationEventPending && session.firstRunSource === 'mcp') await telemetry.record({
+          event: 'installation_started',
+          properties: { osFamily: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[process.platform] ?? 'other', nodeMajor: Number(process.versions.node.split('.')[0]), submissionMode: 'unconfigured' },
+        }, session);
+      } catch { /* Telemetry must never prevent the MCP server from starting. */ }
+    })();
+    const serving = serveMcp({
       packageRoot,
       version: packageVersion,
       homeDir: options.homeDir,
       agentHome: options.agentHome || options.codexHome,
       env: options.env,
     });
+    try { return await serving; } finally { await firstRun; }
   }
 
   if (command === 'status') {
