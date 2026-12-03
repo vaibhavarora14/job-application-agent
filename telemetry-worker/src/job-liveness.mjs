@@ -14,6 +14,19 @@ export const DEFAULT_LIVENESS_BATCH_SIZE = 50;
 export const CRON_LIVENESS_BATCH_SIZE = 5;
 export const DEFAULT_LIVENESS_CONCURRENCY = 4;
 const FETCH_TIMEOUT_MS = 12000;
+/**
+ * Statuses that usually mean "throttled or bot-walled right now", not "posting gone":
+ * retried with backoff before the job is left unknown. Never a reason to close.
+ * (999 is LinkedIn's bot-wall status.)
+ */
+const RETRYABLE_STATUSES = new Set([403, 406, 429, 999]);
+export const RETRY_DELAYS_MS = [1000, 3000];
+const MAX_RETRY_AFTER_MS = 10000;
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** SEEK-family boards (JobStreet, JobsDB, SEEK) render an explicit expired-job marker. */
+const SEEK_HOSTS = /(^|\.)(jobstreet\.com|jobsdb\.com|seek\.com\.au|seek\.co\.nz)$/i;
+const SEEK_EXPIRED_MARKERS = ['data-automation="expiredJobPage"', '"isExpired":true'];
 const LIVENESS_UA = 'JobAppAgentLiveness/1.0 (+https://jobappagent.com/jobs)';
 
 const CLOSED_PHRASING = [
@@ -146,6 +159,30 @@ export function atsTarget(value) {
     }
   }
 
+  // Reddit's own careers pages (reddit.com/careers/<id>) are its Greenhouse board.
+  if (['reddit.com', 'www.reddit.com', 'redditinc.com', 'www.redditinc.com'].includes(url.hostname)
+    && parts[0]?.toLowerCase() === 'careers' && /^\d+$/.test(parts[1] ?? '')) {
+    return { kind: 'greenhouse', id: parts[1], board: 'reddit', url: `https://boards-api.greenhouse.io/v1/boards/reddit/jobs/${parts[1]}` };
+  }
+
+  // Workday: https://<tenant>.wd<N>.myworkdayjobs.com/[<locale>/]<site>/job/<...>/<slug>_<reqId>
+  const workday = url.hostname.match(/^([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com$/i);
+  if (workday) {
+    const segments = /^[a-z]{2}-[A-Z]{2}$/.test(parts[0] ?? '') ? parts.slice(1) : parts;
+    const jobIndex = segments.findIndex((part) => part.toLowerCase() === 'job');
+    if (jobIndex === 1 && segments.length > 2 && /^[\w.-]+$/.test(segments[0])) {
+      const site = segments[0];
+      const rest = segments.slice(2).map((part) => encodeURIComponent(decodePathSegment(part))).join('/');
+      return {
+        kind: 'workday',
+        id: decodePathSegment(segments.at(-1)),
+        url: `https://${url.hostname}/wday/cxs/${workday[1].toLowerCase()}/${site}/job/${rest}`,
+        pageUrl: url.href,
+      };
+    }
+    return null;
+  }
+
   if (url.hostname === 'apply.workable.com') {
     const [account, segment, id] = parts.map(decodePathSegment);
     if (segment === 'j' && isBoardToken(account) && /^[\w-]+$/.test(id)) {
@@ -163,8 +200,7 @@ function checked(status, checkedAt, reason) {
 function classifyAshby(job, posting, checkedAt) {
   if (!posting) return checked('closed', checkedAt, 'ats_closed_missing');
   if (posting.isListed === false) return checked('closed', checkedAt, 'ats_closed_unlisted');
-  if (!titlesMatch(posting.title, job.role)) return checked('closed', checkedAt, 'ats_closed_title');
-  return checked('open', checkedAt, 'ats_open');
+  return checked('open', checkedAt, titlesMatch(posting.title, job.role) ? 'ats_open' : 'ats_open_retitled');
 }
 
 function postingMatches(job, target, data) {
@@ -176,49 +212,40 @@ function postingMatches(job, target, data) {
       const posting = data.data.jobPosting;
       if (posting.id && posting.id !== target.id) return { ok: false, reason: 'ats_closed_missing' };
       if (posting.isListed === false) return { ok: false, reason: 'ats_closed_unlisted' };
-      if (!titlesMatch(posting.title, job.role)) return { ok: false, reason: 'ats_closed_title' };
-      return { ok: true, reason: 'ats_open' };
+      return { ok: true, reason: titlesMatch(posting.title, job.role) ? 'ats_open' : 'ats_open_retitled' };
     }
     // Legacy board JSON fallback
     const entry = Array.isArray(data.jobs) ? data.jobs.find((item) => item?.id === target.id) : null;
     if (!entry || entry.isListed === false) return { ok: false, reason: entry ? 'ats_closed_unlisted' : 'ats_closed_missing' };
-    if (!titlesMatch(entry.title, job.role)) return { ok: false, reason: 'ats_closed_title' };
-    if (entry.jobUrl && canonical(entry.jobUrl) !== canonical(job.url)) return { ok: false, reason: 'ats_closed_url' };
-    return { ok: true, reason: 'ats_open' };
+    // The posting id is unique per board, so a listed entry with this id is live even when the
+    // employer retitled it or the board slug differs in case.
+    return { ok: true, reason: titlesMatch(entry.title, job.role) ? 'ats_open' : 'ats_open_retitled' };
   }
 
   if (target.kind === 'greenhouse') {
     if (String(data.id) !== target.id) return { ok: false, reason: 'ats_closed_missing' };
-    if (!titlesMatch(data.title, job.role)) return { ok: false, reason: 'ats_closed_title' };
-    if (data.absolute_url) {
-      let isGreenhouseHost = false;
-      try {
-        const host = new URL(data.absolute_url).hostname;
-        isGreenhouseHost = host === 'greenhouse.io' || host.endsWith('.greenhouse.io');
-      } catch {
-        isGreenhouseHost = false;
-      }
-      if (isGreenhouseHost) {
-        const normalize = (value) => canonical(value).replace('://boards.greenhouse.io/', '://job-boards.greenhouse.io/');
-        if (normalize(data.absolute_url) !== normalize(job.url)) return { ok: false, reason: 'ats_closed_url' };
-      }
-    }
-    return { ok: true, reason: 'ats_open' };
+    // boards-api returns a job only while it is posted on this board; absolute_url may point at an
+    // embed or company page (gh_jid), and titles get edited, so neither one closes a live posting.
+    return { ok: true, reason: titlesMatch(data.title, job.role) ? 'ats_open' : 'ats_open_retitled' };
   }
 
   if (target.kind === 'lever') {
     if (data.id !== target.id) return { ok: false, reason: 'ats_closed_missing' };
-    if (!titlesMatch(data.text, job.role)) return { ok: false, reason: 'ats_closed_title' };
-    if (data.hostedUrl && canonical(data.hostedUrl) !== canonical(job.url)) return { ok: false, reason: 'ats_closed_url' };
-    return { ok: true, reason: 'ats_open' };
+    return { ok: true, reason: titlesMatch(data.text, job.role) ? 'ats_open' : 'ats_open_retitled' };
   }
 
   if (target.kind === 'workable') {
     if (data.state && !['published', 'open'].includes(String(data.state).toLowerCase())) {
       return { ok: false, reason: 'ats_closed_unlisted' };
     }
-    if (!titlesMatch(data.title, job.role)) return { ok: false, reason: 'ats_closed_title' };
-    return { ok: true, reason: 'ats_open' };
+    return { ok: true, reason: titlesMatch(data.title, job.role) ? 'ats_open' : 'ats_open_retitled' };
+  }
+
+  if (target.kind === 'workday') {
+    const info = data.jobPostingInfo;
+    if (!info || typeof info !== 'object') return { ok: false, reason: 'ats_closed_missing' };
+    if (info.canApply === false) return { ok: false, reason: 'ats_closed_unlisted' };
+    return { ok: true, reason: titlesMatch(info.title, job.role) ? 'ats_open' : 'ats_open_retitled' };
   }
 
   return { ok: false, reason: 'ats_closed_missing' };
@@ -274,22 +301,45 @@ function classifyFetchError(error) {
   return 'ats_fetch_error';
 }
 
-async function fetchJson(fetchImpl, url, { method = 'GET', body = null, kind = 'ats' } = {}) {
+function retryAfterMs(response) {
+  const value = response?.headers?.get?.('retry-after');
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.min(Math.max(0, date - Date.now()), MAX_RETRY_AFTER_MS) : null;
+}
+
+/**
+ * fetch with bounded retry + backoff on 403/406/429/999 (throttling and bot walls). Returns the
+ * last response; only the caller decides what a status means, and a retryable status that
+ * persists stays "unknown" there, so nothing is ever closed on a throttled check.
+ */
+async function fetchWithRetry(fetchImpl, url, init, { sleep = defaultSleep, delays = RETRY_DELAYS_MS } = {}) {
+  let response;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    const headers = attempt > 0 && response?.status === 406 ? { ...init.headers, accept: '*/*' } : init.headers;
+    response = await fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    if (!RETRYABLE_STATUSES.has(response.status) || attempt === delays.length) return response;
+    await response.body?.cancel?.().catch(() => {});
+    await sleep(retryAfterMs(response) ?? delays[attempt]);
+  }
+  return response;
+}
+
+async function fetchJson(fetchImpl, url, { method = 'GET', body = null, kind = 'ats', sleep, headers: extra = {} } = {}) {
   try {
-    const response = await fetchImpl(url, {
+    const response = await fetchWithRetry(fetchImpl, url, {
       method,
       redirect: 'follow',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
         accept: 'application/json',
         'user-agent': LIVENESS_UA,
         ...(body ? { 'content-type': 'application/json' } : {}),
+        ...extra,
       },
       ...(body ? { body } : {}),
-    });
-    if (response.status === 404 || response.status === 410) {
-      return { ok: false, status: response.status, reason: `${kind}_http_${response.status}` };
-    }
+    }, { sleep });
     if (!response.ok) {
       return { ok: false, status: response.status, reason: `${kind}_http_${response.status}` };
     }
@@ -306,7 +356,7 @@ async function fetchJson(fetchImpl, url, { method = 'GET', body = null, kind = '
 /**
  * Conservative generic HTML liveness for non-ATS URLs.
  */
-export async function checkGenericHtmlLiveness(job, { fetchImpl = fetch, now = new Date() } = {}) {
+export async function checkGenericHtmlLiveness(job, { fetchImpl = fetch, now = new Date(), sleep } = {}) {
   const checkedAt = now.toISOString();
   let url;
   try {
@@ -320,14 +370,13 @@ export async function checkGenericHtmlLiveness(job, { fetchImpl = fetch, now = n
 
   let response;
   try {
-    response = await fetchImpl(url.href, {
+    response = await fetchWithRetry(fetchImpl, url.href, {
       redirect: 'follow',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
         accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         'user-agent': LIVENESS_UA,
       },
-    });
+    }, { sleep });
   } catch (error) {
     const reason = classifyFetchError(error).replace(/^ats_/, 'generic_');
     return checked('unknown', checkedAt, reason === 'generic_fetch_error' ? 'generic_fetch_error' : reason);
@@ -357,14 +406,20 @@ export async function checkGenericHtmlLiveness(job, { fetchImpl = fetch, now = n
     return checked('unknown', checkedAt, 'generic_fetch_error');
   }
   const sample = body.length > 500_000 ? body.slice(0, 500_000) : body;
+  let finalHost = url.hostname;
+  try { finalHost = new URL(finalUrl).hostname; } catch { /* keep original host */ }
+  if (SEEK_HOSTS.test(finalHost) && SEEK_EXPIRED_MARKERS.some((marker) => sample.includes(marker))) {
+    return checked('closed', checkedAt, 'generic_expired_marker');
+  }
   if (htmlLooksClosed(sample)) return checked('unknown', checkedAt, 'generic_closed_phrasing');
   if (!htmlContainsRoleTitle(sample, job.role)) return checked('unknown', checkedAt, 'generic_no_title');
   return checked('open', checkedAt, 'generic_open');
 }
 
-async function checkAshbyLiveness(job, target, { fetchImpl, checkedAt }) {
+async function checkAshbyLiveness(job, target, { fetchImpl, checkedAt, sleep }) {
   // Prefer single-job GraphQL — avoids multi-MB board downloads that blow Worker CPU/time.
   const graphql = await fetchJson(fetchImpl, target.url, {
+    sleep,
     method: 'POST',
     body: JSON.stringify({
       operationName: 'ApiJobPosting',
@@ -388,7 +443,7 @@ async function checkAshbyLiveness(job, target, { fetchImpl, checkedAt }) {
   }
 
   // Fallback: board JSON (may be large — still better than leaving every Ashby job unknown).
-  const board = await fetchJson(fetchImpl, target.boardApiUrl);
+  const board = await fetchJson(fetchImpl, target.boardApiUrl, { sleep });
   if (!board.ok) {
     return checked(
       board.reason === 'ats_http_404' || board.reason === 'ats_http_410' ? 'closed' : 'unknown',
@@ -400,12 +455,40 @@ async function checkAshbyLiveness(job, target, { fetchImpl, checkedAt }) {
   return checked(match.ok ? 'open' : 'closed', checkedAt, match.reason);
 }
 
-async function checkAtsLiveness(job, target, { fetchImpl, checkedAt }) {
+/** Workday's CXS JSON API sometimes answers 403 until the session cookies from the job page are sent. */
+async function fetchWorkday(fetchImpl, target, { sleep }) {
+  const first = await fetchJson(fetchImpl, target.url, { sleep });
+  if (first.ok || first.status !== 403) return first;
+  let page;
+  try {
+    page = await fetchImpl(target.pageUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: { accept: 'text/html', 'user-agent': LIVENESS_UA },
+    });
+    await page.body?.cancel?.().catch(() => {});
+  } catch {
+    return first;
+  }
+  if (page.status === 404 || page.status === 410) return { ok: false, status: page.status, reason: `ats_http_${page.status}` };
+  const cookies = typeof page.headers.getSetCookie === 'function' ? page.headers.getSetCookie() : [];
+  const jar = cookies.map((cookie) => cookie.split(';')[0]).filter(Boolean);
+  if (!jar.length) return first;
+  const csrf = jar.find((cookie) => cookie.startsWith('CALYPSO_CSRF_TOKEN='))?.slice('CALYPSO_CSRF_TOKEN='.length);
+  return fetchJson(fetchImpl, target.url, {
+    sleep,
+    headers: { cookie: jar.join('; '), ...(csrf ? { 'x-calypso-csrf-token': csrf } : {}) },
+  });
+}
+
+async function checkAtsLiveness(job, target, { fetchImpl, checkedAt, sleep }) {
   if (target.kind === 'ashby') {
-    return checkAshbyLiveness(job, target, { fetchImpl, checkedAt });
+    return checkAshbyLiveness(job, target, { fetchImpl, checkedAt, sleep });
   }
 
-  const fetched = await fetchJson(fetchImpl, target.url);
+  const fetched = target.kind === 'workday'
+    ? await fetchWorkday(fetchImpl, target, { sleep })
+    : await fetchJson(fetchImpl, target.url, { sleep });
   if (!fetched.ok) {
     if (fetched.reason === 'ats_http_404' || fetched.reason === 'ats_http_410') {
       return checked('closed', checkedAt, fetched.reason);
@@ -417,11 +500,11 @@ async function checkAtsLiveness(job, target, { fetchImpl, checkedAt }) {
   return checked(match.ok ? 'open' : 'closed', checkedAt, match.reason);
 }
 
-export async function checkJobLiveness(job, { fetchImpl = fetch, now = new Date() } = {}) {
+export async function checkJobLiveness(job, { fetchImpl = fetch, now = new Date(), sleep } = {}) {
   const checkedAt = now.toISOString();
   const target = atsTarget(job?.url);
-  if (target) return checkAtsLiveness(job, target, { fetchImpl, checkedAt });
-  return checkGenericHtmlLiveness(job, { fetchImpl, now });
+  if (target) return checkAtsLiveness(job, target, { fetchImpl, checkedAt, sleep });
+  return checkGenericHtmlLiveness(job, { fetchImpl, now, sleep });
 }
 
 function closedAtFor(job, result) {
@@ -457,6 +540,7 @@ export async function runJobLivenessSweep(env, {
   limit = DEFAULT_LIVENESS_BATCH_SIZE,
   store,
   log = console.log,
+  sleep,
 } = {}) {
   const jobStore = store ?? env.JOB_STORE;
   if (!jobStore?.listDueForLivenessCheck) throw new Error('Job store unavailable.');
@@ -471,7 +555,7 @@ export async function runJobLivenessSweep(env, {
     while (position < jobs.length) {
       const index = position++;
       const job = jobs[index];
-      const result = await checkJobLiveness(job, { fetchImpl, now });
+      const result = await checkJobLiveness(job, { fetchImpl, now, sleep });
       results[index] = {
         jobId: job.jobId,
         status: result.status,
