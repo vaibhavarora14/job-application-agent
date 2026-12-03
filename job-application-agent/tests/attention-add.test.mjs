@@ -56,7 +56,7 @@ test('review-form, a string requiredActions, and a missing applicationId with a 
   const { applicationId: _unused, ...withoutId } = validPause;
   const derived = normalizeAttentionInput(withoutId);
   assert.equal(derived.applicationId, applicationIdFromUrl(validPause.url));
-  assert.match(derived.applicationId, /^jobs-example-com-role$/);
+  assert.match(derived.applicationId, /^jobs-example-com-role-[0-9a-f]{12}$/);
   assert.ok(derived.applicationId.length <= 180);
 });
 

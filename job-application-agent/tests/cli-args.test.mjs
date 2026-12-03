@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { COMMAND_USAGE, REGISTERED_SKILL_COMMANDS, normalizeCliArgs, registeredSkillCommands, usageError, usageFor } from '../scripts/cli-args.mjs';
 import { coerceIsoDateTime, leadObservedAt } from '../scripts/application-accounting.mjs';
+import { PROFILE_FIELDS } from '../scripts/job-application.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
 
@@ -31,8 +32,22 @@ test('normalizeCliArgs handles help, version, no-op flags, stdin aliases and inl
   assert.deepEqual(normalizeCliArgs(['round', 'lead', '-']).args, ['round', 'lead', '--stdin']);
   assert.deepEqual(normalizeCliArgs(['cloud', 'lease', 'acquire']).args, ['cloud', 'lease-acquire']);
   assert.deepEqual(normalizeCliArgs(['cloud', 'intent', 'prepare', '--stdin']).args, ['cloud', 'intent-prepare', '--stdin']);
-  assert.deepEqual(normalizeCliArgs(['profile', 'show']).args, ['profile', 'check']);
-  assert.deepEqual(normalizeCliArgs(['profile', 'get', 'email']).args, ['profile', 'field', 'email']);
+  assert.deepEqual(normalizeCliArgs(['profile', 'show'], PROFILE_FIELDS).args, ['profile', 'check']);
+  for (const input of [
+    ['profile', 'field', 'email'],
+    ['profile', 'get', 'email'],
+    ['profile', 'show', 'email'],
+    ['profile', 'field', '--name', 'email'],
+    ['profile', 'field', '--field', 'email'],
+    ['profile', 'field', '--name=email'],
+    ['profile', 'field', '--field=email'],
+    ['profile', 'email'],
+  ]) assert.deepEqual(normalizeCliArgs(input, PROFILE_FIELDS).args, ['profile', 'field', 'email'], input.join(' '));
+  assert.deepEqual(normalizeCliArgs(['profile', 'field', 'Email'], PROFILE_FIELDS).args, ['profile', 'field', 'email']);
+  assert.deepEqual(normalizeCliArgs(['profile', 'field'], PROFILE_FIELDS).args, ['profile', 'field']);
+  assert.deepEqual(normalizeCliArgs(['profile', 'get'], PROFILE_FIELDS).args, ['profile', 'field']);
+  assert.deepEqual(normalizeCliArgs(['profile', 'field', 'email', 'private-value'], PROFILE_FIELDS).args, ['profile', 'field', 'email', '--profile-write-attempt']);
+  assert.deepEqual(normalizeCliArgs(['profile', 'field', 'email=private-value'], PROFILE_FIELDS).args, ['profile', 'field', 'email', '--profile-write-attempt']);
   const inline = normalizeCliArgs(['round', 'start', '{"requestedCount":2}']);
   assert.deepEqual(inline.args, ['round', 'start', '--stdin']);
   assert.deepEqual(inline.inlineJson, { requestedCount: 2 });
@@ -101,6 +116,29 @@ test('inline JSON, "-" and --json work for stdin commands', async (t) => {
   assert.equal(JSON.parse(inline.stdout).requestedCount, 2);
   assert.equal(ok(['round', 'start', '-'], { requestedCount: 3 }).requestedCount, 3);
   assert.equal(ok(['cloud', 'status', '--json']).configured, false);
+});
+
+test('profile field errors name the exact next command without echoing values', async (t) => {
+  const { cli } = await fixture(t);
+  const missing = cli(['profile', 'field']);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Usage \(profile field, missing <name>\).*profile field <name>/);
+  for (const field of PROFILE_FIELDS) assert.match(missing.stderr, new RegExp(`\\b${field}\\b`));
+
+  for (const args of [
+    ['profile', 'field', 'email', 'private@example.invalid'],
+    ['profile', 'field', 'email=private@example.invalid'],
+  ]) {
+    const writeAttempt = cli(args);
+    assert.notEqual(writeAttempt.status, 0);
+    assert.match(writeAttempt.stderr, /profile migrate --stdin/);
+    assert.doesNotMatch(writeAttempt.stderr, /private@example\.invalid/);
+  }
+
+  const unknown = cli(['profile', 'field', 'private-field-name']);
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /Profile field is not allowed\. Allowed: /);
+  assert.doesNotMatch(unknown.stderr, /private-field-name/);
 });
 
 test('leadObservedAt defaults missing values and accepts ISO strings and epochs', () => {

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { validateDelivery, validateLead } from '../scripts/application-accounting.mjs';
 import {
+  applicationIdFromUrl,
   coerceScore,
   inferAtsSourceFromUrl,
   knownDiscoverySourceId,
@@ -21,6 +22,7 @@ import {
   skillErrorProperties,
   validateLedgerEntry,
   validateProfile,
+  validateSubmissionTelemetry,
 } from '../scripts/job-application.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
@@ -120,13 +122,92 @@ test('ledger add accepts title/jobUrl, rounds score, and defaults omitted submit
   assert.ok(Math.abs(Date.parse(recorded.submittedAt) - now) < 60_000);
 
   assert.equal(validateLedgerEntry({ ...ledgerBase, score: 84.4 }).score, 84);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 0 }).score, 0);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 1 }).score, 1);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 0.84 }).score, 84);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: '0.84' }).score, 84);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, score: 0.845 }).score, 85);
   const submittedAt = '2026-01-15T10:00:00.000Z';
   assert.equal(validateLedgerEntry({ ...ledgerBase, submittedAt: Date.parse(submittedAt) }).submittedAt, submittedAt);
   assert.equal(validateLedgerEntry({ ...ledgerBase, submittedAt: Date.parse(submittedAt) / 1000 }).submittedAt, submittedAt);
-  assert.throws(() => validateLedgerEntry({ ...ledgerBase, score: 0.84 }), /entry\.score must be an integer from 0 to 100.*0–1 fraction/);
   assert.throws(() => validateLedgerEntry({ ...ledgerBase, score: 100.4 }), /entry\.score must be an integer from 0 to 100/);
   assert.throws(() => coerceScore(-0.4, 'entry.score'), /entry\.score must be an integer from 0 to 100/);
   assert.equal(coerceScore('86', 'entry.score'), 86);
+});
+
+test('profile score and coverage fields convert 0–1 fractions to percentages without reinterpreting 0 or 1', () => {
+  assert.equal(validateProfile({ ...target, autoSubmitMinScore: 0.84 }).autoSubmitMinScore, 84);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: 0.7 }).minMustHaveCoverage, 70);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: '0.7' }).minMustHaveCoverage, 70);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: 0 }).minMustHaveCoverage, 0);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: 1 }).minMustHaveCoverage, 1);
+  assert.throws(() => validateProfile({ ...target, minMustHaveCoverage: -0.4 }), /profile\.minMustHaveCoverage must be an integer from 0 to 100/);
+  assert.throws(() => validateProfile({ ...target, minMustHaveCoverage: 100.4 }), /profile\.minMustHaveCoverage must be an integer from 0 to 100/);
+});
+
+test('ledger add derives a missing id from the valid job URL and distinguishes an overlong id', () => {
+  const url = 'https://jobs.example.com/roles/senior-engineer?job=123';
+  const expectedId = applicationIdFromUrl(url);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: undefined, url }).id, expectedId);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: '  ', url: undefined, jobUrl: url }).id, expectedId);
+  const underscoredRoleUrl = 'https://example.com/jobs/engineer_platform';
+  const hyphenatedRoleUrl = 'https://example.com/jobs/engineer-platform';
+  assert.notEqual(applicationIdFromUrl(underscoredRoleUrl), applicationIdFromUrl(hyphenatedRoleUrl));
+  const longUrlA = `https://example.com/jobs/${'long-role-'.repeat(30)}a`;
+  const longUrlB = `https://example.com/jobs/${'long-role-'.repeat(30)}b`;
+  assert.notEqual(applicationIdFromUrl(longUrlA), applicationIdFromUrl(longUrlB));
+  assert.ok(applicationIdFromUrl(longUrlA).length <= 180);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: 'caller-supplied-id', url }).id, 'caller-supplied-id');
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: 'i'.repeat(181) }),
+    /entry\.id is 181 characters; the maximum is 180\./,
+  );
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: '', url: '' }),
+    /entry\.id is empty[\s\S]*entry\.url must be a non-empty string/,
+  );
+});
+
+test('ledger add derives entry.id from a URL and reports distinct id validation errors', () => {
+  const ledgerWithoutId = { ...ledgerBase };
+  delete ledgerWithoutId.id;
+  const derivedFromUrl = validateLedgerEntry(ledgerWithoutId);
+  assert.equal(derivedFromUrl.id, applicationIdFromUrl(ledgerBase.url));
+
+  const longJobUrl = `https://job-boards.greenhouse.io/example/jobs/${'long-role-'.repeat(20)}`;
+  const derivedFromIdUrl = validateLedgerEntry({ ...ledgerBase, id: longJobUrl, url: longJobUrl });
+  assert.equal(derivedFromIdUrl.id, applicationIdFromUrl(longJobUrl));
+
+  const derivedFromIdOnly = validateLedgerEntry({ ...ledgerBase, id: ledgerBase.url, url: undefined });
+  assert.equal(derivedFromIdOnly.id, applicationIdFromUrl(ledgerBase.url));
+  assert.equal(derivedFromIdOnly.url, ledgerBase.url);
+
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: 12345 }).id, '12345');
+
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: '', url: undefined }),
+    (error) => {
+      assert.match(error.message, /entry\.id is empty\. Send a non-empty string no longer than 180 characters, or omit it when entry\.url is a valid HTTP\(S\) job URL\./);
+      return true;
+    },
+  );
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: 'x'.repeat(181) }),
+    (error) => error.message === 'entry.id is 181 characters; the maximum is 180.',
+  );
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: {} }),
+    /entry\.id must be a string or finite number no longer than 180 characters\./,
+  );
+
+  assert.throws(
+    () => validateLedgerEntry({
+      ...ledgerBase,
+      id: 'https://jobs.example.com/role-a',
+      url: 'https://jobs.example.com/role-b',
+    }),
+    /entry\.id URL conflicts with entry\.url; both must canonicalize to the same HTTP\(S\) URL\./,
+  );
 });
 
 test('ledger add infers omitted source from the job URL and still names ATS mix-ups', () => {
@@ -159,6 +240,30 @@ test('score infers omitted source and maps eligibility aliases', () => {
   assert.equal(yes.decision, omitted.decision);
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'unknown' }, target).decision, 'ask');
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'no' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'work authorized' }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'Eligible to work in the United States' }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: true }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not authorized to work in Canada' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not work-authorized' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not-yes' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: "isn't authorized" }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'non-authorized' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not eligible to work in the United States' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not-eligible to work in the United States' }, target).decision, 'exclude');
+  assert.throws(
+    () => scoreJob({ ...matchingJob, eligibility: 'This posting discusses immigration sponsorship requirements in considerable detail.' }, target),
+    { message: "job.eligibility must be eligible, unclear, or ineligible (the candidate's status for this job), not the posting's work-authorization text. Allowed: eligible, unclear, ineligible." },
+  );
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: '' }, target), /job\.eligibility is empty/);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'ineligible' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: false }, target).decision, 'exclude');
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'eligible but not eligible' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'not authorized but eligible' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'not required to be authorized' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
+  assert.throws(
+    () => scoreJob({ ...matchingJob, eligibility: null }, target),
+    { message: 'job.eligibility must be a string or boolean. Allowed values: eligible, unclear, ineligible.' },
+  );
 
   assert.throws(
     () => scoreJob({ ...matchingJob, source: undefined, url: undefined, applicationChannel: undefined }, target),
@@ -304,6 +409,66 @@ test('attention add maps canonicalUrl and confirm-location', () => {
   });
   assert.equal(pause.url, 'https://jobs.example.com/role');
   assert.deepEqual(pause.requiredActions, ['verify-claim']);
+  assert.equal(normalizeAttentionInput({
+    roundId: '', url: 'https://jobs.example.com/role', stage: 'submission', blocker: 'captcha', requiredActions: ['complete-captcha'],
+  }, { defaultRoundId: 'round-default' }).roundId, 'round-default');
+  assert.throws(() => normalizeAttentionInput({
+    roundId: 'r'.repeat(181), url: 'https://jobs.example.com/role', stage: 'submission', blocker: 'captcha', requiredActions: ['complete-captcha'],
+  }), /attention\.roundId is too long \(got 181 characters; max 180\)/);
+});
+
+test('attention add defaults roundId only for one open round and names the next step otherwise', async (t) => {
+  const { directory, run } = await cliFixture(t);
+  const attention = {
+    url: 'https://jobs.example.com/role',
+    stage: 'submission',
+    blocker: 'captcha',
+    requiredActions: ['complete-captcha'],
+  };
+  const noRound = run(['attention', 'add', '--stdin'], attention);
+  assert.notEqual(noRound.status, 0);
+  assert.match(noRound.stderr, /attention\.roundId is required because no open round exists\. Run round start/);
+  assert.doesNotMatch(noRound.stderr, /jobs\.example\.com/);
+  assert.equal((await readFile(join(directory, 'attention.ndjson'), 'utf8').catch(() => '')).trim(), '');
+
+  const first = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  const firstRound = JSON.parse(first.stdout).roundId;
+  for (const roundId of ['', undefined]) {
+    const opened = run(['attention', 'add', '--stdin'], { ...attention, roundId });
+    assert.equal(opened.status, 0, opened.stderr);
+    assert.equal(JSON.parse(opened.stdout).roundId, firstRound);
+  }
+
+  const second = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(second.status, 0, second.stderr);
+  const ambiguous = run(['attention', 'add', '--stdin'], attention);
+  assert.notEqual(ambiguous.status, 0);
+  assert.match(ambiguous.stderr, /several rounds are open\. Run round status to choose the round/);
+  assert.doesNotMatch(ambiguous.stderr, /jobs\.example\.com/);
+});
+
+test('submission telemetry accepts integer-valued counts from numeric strings', () => {
+  assert.deepEqual(validateSubmissionTelemetry({ fieldsFilled: '8', shortAnswerCount: '2.0', resumeUploaded: false }), {
+    fieldsFilled: 8,
+    shortAnswerCount: 2,
+    resumeUploaded: false,
+  });
+  for (const fieldsFilled of ['8.5', '-1', '501', 'private-value']) {
+    assert.throws(() => validateSubmissionTelemetry({ fieldsFilled }), /entry\.telemetry\.fieldsFilled must be an integer from 0 to 500/);
+  }
+});
+
+test('round lead batch errors describe the expected accounting object shape', async (t) => {
+  const { directory, run } = await cliFixture(t);
+  const started = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const invalidBatch = run(['round', 'lead', '--stdin'], [42]);
+  assert.notEqual(invalidBatch.status, 0);
+  assert.match(invalidBatch.stderr, /leads\[0\]: Accounting event must be a single JSON object with allowed fields:/);
+  assert.match(invalidBatch.stderr, /roundId, sourceId, url, company, role, employerJobId, disposition, observedAt, evidence/);
+  assert.match(invalidBatch.stderr, /Supported batch commands accept a JSON array of these objects/);
+  assert.doesNotMatch(invalidBatch.stderr, /\b42\b/);
+  assert.equal((await readFile(join(directory, 'discovery.ndjson'), 'utf8').catch(() => '')).trim(), '');
 });
 
 test('round source maps leadsReviewed and coverage status aliases', () => {
@@ -679,7 +844,8 @@ test('round lead blocker, round source leadsFound, and community sourceId aliase
   for (const alias of ['community', 'community-feed', 'community-jobs', 'community-job-feed', 'sources-jobs']) {
     assert.equal(knownDiscoverySourceId(alias, 'coverage.sourceId'), 'community-jobs-feed');
   }
-  assert.throws(() => knownDiscoverySourceId('linkedin', 'lead.sourceId'), /Did you mean linkedin-jobs-feed\?/);
+  assert.equal(knownDiscoverySourceId('linkedin', 'lead.sourceId'), 'linkedin-jobs-feed');
+  assert.throws(() => knownDiscoverySourceId('linkdin', 'lead.sourceId'), /Did you mean linkedin-jobs-feed/);
   assert.throws(() => knownDiscoverySourceId('totally-made-up-board', 'coverage.sourceId'), /Allowed packaged IDs: .*community-jobs-feed/);
 
   const { directory, run } = await cliFixture(t);
@@ -781,18 +947,14 @@ test('profile coerces single-string arrays/percent integers and distinguishes mi
     workModes: 'remote',
     yearsExperience: '10',
     minMustHaveCoverage: '75%',
-    autoSubmitMinScore: 79.6,
+    autoSubmitMinScore: 79,
   });
   assert.deepEqual(coerced.seniority, ['senior']);
   assert.deepEqual(coerced.workModes, ['remote']);
   assert.equal(coerced.yearsExperience, 10);
   assert.equal(coerced.minMustHaveCoverage, 75);
-  assert.equal(coerced.autoSubmitMinScore, 80);
-
-  assert.throws(
-    () => validateProfile({ ...target, minMustHaveCoverage: 0.7 }),
-    /profile\.minMustHaveCoverage must be an integer from 0 to 100\. Send an integer percentage \(for example 70\), not a 0–1 fraction\./,
-  );
+  assert.equal(coerced.autoSubmitMinScore, 79);
+  assert.equal(validateProfile({ ...target, autoSubmitMinScore: 79.6 }).autoSubmitMinScore, 80);
 
   // When no profile exists, score --stdin must report the missing profile cleanly, NOT "needs migration".
   const { directory, run } = await cliFixture(t);
@@ -821,9 +983,21 @@ test('profile coerces single-string arrays/percent integers and distinguishes mi
     JOB_APPLICATION_AGENT_PROFILE_KEY: keyHex,
   };
   const platformOverride = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'linux' });")}`;
-  const fieldRes = spawnSync(process.execPath, ['--import', platformOverride, script, 'profile', 'field', 'email'], { env: envWithKey, encoding: 'utf8' });
-  assert.equal(fieldRes.status, 0, fieldRes.stderr);
-  assert.deepEqual(JSON.parse(fieldRes.stdout), { email: 'legacy@example.com' });
+  const fieldShapes = [
+    ['profile', 'field', 'email'],
+    ['profile', 'get', 'Email'],
+    ['profile', 'show', 'email'],
+    ['profile', 'field', '--name', 'email'],
+    ['profile', 'field', '--field', 'Email'],
+    ['profile', 'field', '--name=email'],
+    ['profile', 'field', '--field=Email'],
+    ['profile', 'email'],
+  ];
+  for (const shape of fieldShapes) {
+    const fieldRes = spawnSync(process.execPath, ['--import', platformOverride, script, ...shape], { env: envWithKey, encoding: 'utf8' });
+    assert.equal(fieldRes.status, 0, `${shape.join(' ')}: ${fieldRes.stderr}`);
+    assert.deepEqual(JSON.parse(fieldRes.stdout), { email: 'legacy@example.com' }, shape.join(' '));
+  }
 });
 
 test('score rejects empty and multi-job arrays as invalid_input and counts them toward the invalid-input stop (#318)', async (t) => {

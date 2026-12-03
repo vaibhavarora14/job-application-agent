@@ -55,6 +55,60 @@ const ACTION_ALIASES = Object.freeze({
   ledger: { submit: 'add', record: 'add', log: 'add' },
 });
 
+function profileFieldName(value, profileFields) {
+  if (typeof value !== 'string' || !Array.isArray(profileFields)) return null;
+  const matches = profileFields.filter((field) => field.toLowerCase() === value.toLowerCase());
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function normalizedProfileFieldArgs(args, profileFields) {
+  if (args[0] !== 'profile' || args.length < 2) return null;
+  const [, action, ...rest] = args;
+  if (['field', 'get', 'show'].includes(action)) {
+    if (action === 'show' && rest.length === 0) return ['profile', 'check'];
+    let candidate;
+    let trailing;
+    if (rest[0] === '--name' || rest[0] === '--field') {
+      candidate = rest[1];
+      trailing = rest.slice(candidate === undefined ? 1 : 2);
+    } else {
+      const flag = /^--(?:name|field)=(.*)$/.exec(rest[0] ?? '');
+      if (flag) {
+        candidate = flag[1];
+        trailing = rest.slice(1);
+      } else {
+        candidate = rest[0];
+        trailing = rest.slice(1);
+      }
+    }
+    if (candidate === undefined) return ['profile', 'field'];
+    let writeAttempt = false;
+    if (typeof candidate === 'string') {
+      const equals = candidate.indexOf('=');
+      if (equals > 0) {
+        const field = profileFieldName(candidate.slice(0, equals), profileFields);
+        if (field) {
+          candidate = field;
+          writeAttempt = true;
+        }
+      }
+    }
+    const field = profileFieldName(candidate, profileFields) ?? candidate;
+    return ['profile', 'field', field, ...(writeAttempt || trailing.length ? ['--profile-write-attempt'] : [])];
+  }
+
+  if (args.length === 2) {
+    const field = profileFieldName(action, profileFields);
+    if (field) return ['profile', 'field', field];
+    const equals = action.indexOf('=');
+    if (equals > 0) {
+      const assignmentField = profileFieldName(action.slice(0, equals), profileFields);
+      if (assignmentField) return ['profile', 'field', assignmentField, '--profile-write-attempt'];
+    }
+  }
+  return null;
+}
+
 function parseInlineJson(value) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -80,7 +134,7 @@ function parseInlineJson(value) {
  * - `cloud lease acquire` → `cloud lease-acquire`, `cloud intent prepare` → `cloud intent-prepare`;
  * - small aliases such as `profile show` → `profile check`, `profile get <name>` → `profile field <name>`.
  */
-export function normalizeCliArgs(input) {
+export function normalizeCliArgs(input, profileFields = []) {
   const stripped = stripSnippetSourceArgs(Array.isArray(input) ? input : []);
   const keepListJson = stripped[0] === 'ledger' && stripped[1] === 'list';
   let args = stripped.filter((arg) => (arg === '--json' && keepListJson) || !NO_OP_FLAGS.has(arg));
@@ -101,6 +155,8 @@ export function normalizeCliArgs(input) {
   if (area === 'cloud' && (args[1] === 'lease' || args[1] === 'intent') && /^[a-z]+$/.test(args[2] ?? '')) {
     args = ['cloud', `${args[1]}-${args[2]}`, ...args.slice(3)];
   }
+  const profileArgs = normalizedProfileFieldArgs(args, profileFields);
+  if (profileArgs) args = profileArgs;
   const aliases = Object.hasOwn(ACTION_ALIASES, area) ? ACTION_ALIASES[area] : undefined;
   const alias = aliases && Object.hasOwn(aliases, args[1]) ? aliases[args[1]] : undefined;
   if (alias) args = [area, alias, ...args.slice(2)];

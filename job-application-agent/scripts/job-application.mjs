@@ -454,7 +454,9 @@ export function applicationIdFromUrl(url) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   if (!slug) throw new Error('attention.applicationId must be a non-empty string no longer than 180 characters, or omit it when attention.url is a valid HTTP(S) job URL.');
-  return slug.slice(0, 180);
+  const digest = createHash('sha256').update(canonical).digest('hex').slice(0, 12);
+  const readableSlug = slug.slice(0, 180 - digest.length - 1).replace(/-+$/g, '');
+  return `${readableSlug}-${digest}`;
 }
 
 function submissionApprovalMode(entry) {
@@ -1015,6 +1017,13 @@ function string(value, label, max = 5000) {
   return value.trim();
 }
 
+function boundedString(value, label, max) {
+  if (typeof value !== 'string') throw new Error(`${label} must be a string no longer than ${max} characters.`);
+  if (!value.trim()) throw new Error(`${label} must be a non-empty string.`);
+  if (value.length > max) throw new Error(`${label} is too long (got ${value.length} characters; max ${max}).`);
+  return value.trim();
+}
+
 function optionalPresentString(candidate, key, max) {
   if (!Object.hasOwn(candidate, key)) return '';
   return string(candidate[key], `candidate.${key}`, max);
@@ -1088,6 +1097,23 @@ export function suggestDiscoverySourceIds(id, limit = 3) {
 export function knownDiscoverySourceId(value, label) {
   const id = sourceId(value, label);
   if (COMMUNITY_FEED_ALIASES.has(id)) return COMMUNITY_FEED_SOURCE_ID;
+  const sourceAliases = {
+    linkedin: 'linkedin-jobs-feed',
+    'direct-company': 'direct-company-careers',
+    direct: 'direct-company-careers',
+    careers: 'direct-company-careers',
+    company: 'direct-company-careers',
+    'company-site': 'direct-company-careers',
+    'company-website': 'direct-company-careers',
+    'careers-page': 'direct-company-careers',
+    'hacker-news': 'hacker-news-who-is-hiring',
+    hackernews: 'hacker-news-who-is-hiring',
+    hn: 'hacker-news-who-is-hiring',
+    workatastartup: 'yc-work-at-a-startup',
+    x: 'x-hiring-feed',
+    twitter: 'x-hiring-feed',
+  };
+  if (Object.hasOwn(sourceAliases, id)) return sourceAliases[id];
   if (SOURCE_CATALOG_IDS.has(id) || COMMUNITY_SOURCE_ID.test(id) || id === COMMUNITY_FEED_SOURCE_ID) return id;
   const suggestions = suggestDiscoverySourceIds(id);
   const hint = suggestions.length
@@ -1142,17 +1168,16 @@ export function inferAtsSourceFromUrl(value) {
 }
 
 export function coerceScore(value, label) {
-  const fractionHint = ` Send the integer score from score --stdin (for example 84), not a 0–1 fraction.`;
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value > 0 && value < 1) throw new Error(`${label} must be an integer from 0 to 100.${fractionHint}`);
     if (value < 0 || value > 100) throw new Error(`${label} must be an integer from 0 to 100.`);
+    if (value > 0 && value < 1) return Math.round(value * 100);
     return Math.round(value);
   }
   if (typeof value === 'string' && value.trim()) {
     const parsed = Number(value.trim());
     if (Number.isFinite(parsed)) return coerceScore(parsed, label);
   }
-  throw new Error(`${label} must be an integer from 0 to 100.${fractionHint}`);
+  throw new Error(`${label} must be an integer from 0 to 100.`);
 }
 
 const ELIGIBILITY_ALIASES = Object.freeze({
@@ -1175,10 +1200,55 @@ const ELIGIBILITY_ALIASES = Object.freeze({
 
 function normalizeEligibility(value, label = 'job.eligibility') {
   if (typeof value === 'boolean') return value ? 'eligible' : 'ineligible';
-  const raw = string(value, label, 40).toLowerCase();
+  if (value === undefined || (typeof value === 'string' && !value.trim())) {
+    throw new Error(`${label} is empty. Use eligible, unclear, or ineligible (the candidate's status for this job).`);
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`${label} must be a string or boolean. Allowed values: eligible, unclear, ineligible.`);
+  }
+  const raw = value.trim().toLowerCase();
   const mapped = ELIGIBILITY_ALIASES[raw] ?? raw;
-  if (!ELIGIBILITY.has(mapped)) throw new Error(`${label} must be eligible, unclear, or ineligible. Allowed: eligible, unclear, ineligible.`);
-  return mapped;
+  if (ELIGIBILITY.has(mapped)) return mapped;
+
+  const terms = [
+    ...[...ELIGIBILITY].map((status) => [status, status]),
+    ...Object.entries(ELIGIBILITY_ALIASES),
+  ].sort((left, right) => right[0].length - left[0].length);
+  const matchedSpans = [];
+  const statuses = new Set();
+  const explicitNegation = /\b(?:not|non|never|cannot|[a-z]+n't)\b/gi;
+  for (const [term, status] of terms) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`\\b${escaped}\\b`, 'g');
+    for (const match of raw.matchAll(pattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (matchedSpans.some((span) => start < span.end && end > span.start)) continue;
+      let matchedStatus = status;
+      let negationSpan;
+      if (status === 'eligible') {
+        const prefix = raw.slice(0, start);
+        const negation = prefix.match(/\b(?:not|non|never|cannot|[a-z]+n't)[\s-]+$/i);
+        if (negation) {
+          matchedStatus = 'ineligible';
+          negationSpan = { start: negation.index, end: start };
+        }
+      }
+      matchedSpans.push({ start, end, status: matchedStatus, negationSpan });
+      statuses.add(matchedStatus);
+    }
+  }
+  for (const negation of raw.matchAll(explicitNegation)) {
+    const start = negation.index;
+    const end = start + negation[0].length;
+    const representedByStatus = matchedSpans.some((span) => span.start <= start && span.end >= end && (span.status === 'ineligible' || span.status === 'unclear'));
+    const directlyNegatesEligibleAlias = matchedSpans.some((span) => span.negationSpan?.start === start && span.negationSpan.end >= end);
+    if (!representedByStatus && !directlyNegatesEligibleAlias) {
+      throw new Error(`${label} must be eligible, unclear, or ineligible (the candidate's status for this job), not the posting's work-authorization text. Allowed: eligible, unclear, ineligible.`);
+    }
+  }
+  if (statuses.size === 1) return statuses.values().next().value;
+  throw new Error(`${label} must be eligible, unclear, or ineligible (the candidate's status for this job), not the posting's work-authorization text. Allowed: eligible, unclear, ineligible.`);
 }
 
 const ATS_SOURCE_ALIASES = Object.freeze({
@@ -1450,9 +1520,7 @@ function matchesAny(text, values) {
 
 function coerceProfileInteger(value, label, min, max, { allowPercent = false } = {}) {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (allowPercent && value > 0 && value < 1) {
-      throw new Error(`${label} must be an integer from ${min} to ${max}. Send an integer percentage (for example 70), not a 0–1 fraction.`);
-    }
+    if (allowPercent && value > 0 && value < 1) return Math.round(value * 100);
     if (value < min || value > max) throw new Error(`${label} must be an integer from ${min} to ${max}.`);
     return Math.round(value);
   }
@@ -1701,15 +1769,42 @@ function sourceMixUpMessage(value) {
 
 export function validateLedgerEntry(input) {
   const entry = remapAliases(object(input, 'entry'), { title: 'role', jobUrl: 'url', applicationId: 'id' });
+  // If the job URL was sent as entry.id and url/jobUrl is missing, reuse it as the URL.
+  if ((entry.url == null || (typeof entry.url === 'string' && !entry.url.trim())) && typeof entry.id === 'string' && safeNormalizeUrl(entry.id)) {
+    entry.url = entry.id;
+  }
   const errors = [];
   const applicationChannel = entry.applicationChannel == null
     ? null
     : collect(errors, () => normalizeApplicationChannel(entry.applicationChannel, { url: entry.url, label: 'entry.applicationChannel' }));
+  const ledgerEntryId = () => {
+    const rawId = entry.id;
+
+    if (rawId == null || (typeof rawId === 'string' && !rawId.trim())) {
+      if (safeNormalizeUrl(entry.url)) return applicationIdFromUrl(entry.url);
+      throw new Error('entry.id is empty. Send a non-empty string no longer than 180 characters, or omit it when entry.url is a valid HTTP(S) job URL.');
+    }
+    if (typeof rawId === 'number') {
+      if (!Number.isFinite(rawId)) throw new Error('entry.id must be a string or finite number no longer than 180 characters.');
+      return string(String(rawId), 'entry.id', 180);
+    }
+    if (typeof rawId !== 'string') throw new Error('entry.id must be a string or finite number no longer than 180 characters.');
+    const canonicalIdUrl = safeNormalizeUrl(rawId);
+    if (canonicalIdUrl) {
+      const canonicalEntryUrl = entry.url == null || entry.url === '' ? null : safeNormalizeUrl(entry.url);
+      if (canonicalEntryUrl && canonicalEntryUrl !== canonicalIdUrl) {
+        throw new Error('entry.id URL conflicts with entry.url; both must canonicalize to the same HTTP(S) URL.');
+      }
+      return applicationIdFromUrl(rawId);
+    }
+    if (rawId.length > 180) throw new Error(`entry.id is ${rawId.length} characters; the maximum is 180.`);
+    return string(rawId, 'entry.id', 180);
+  };
   const rawStatus = entry.status == null || (typeof entry.status === 'string' && !entry.status.trim())
     ? 'submitted'
     : entry.status;
   const normalized = {
-    id: collect(errors, () => string(entry.id, 'entry.id', 180)),
+    id: collect(errors, ledgerEntryId),
     company: collect(errors, () => string(entry.company, 'entry.company', 300)),
     role: collect(errors, () => string(entry.role, 'entry.role', 300)),
     url: collect(errors, () => {
@@ -1736,7 +1831,7 @@ export function validateLedgerEntry(input) {
     normalized.discoverySourceId = collect(errors, () => knownDiscoverySourceId(entry.discoverySourceId, 'entry.discoverySourceId'));
   }
   if (applicationChannel != null) normalized.applicationChannel = applicationChannel;
-  if (entry.roundId != null) normalized.roundId = collect(errors, () => string(entry.roundId, 'entry.roundId', 180));
+  if (entry.roundId != null) normalized.roundId = collect(errors, () => boundedString(entry.roundId, 'entry.roundId', 180));
   if (normalized.status != null && normalized.status !== 'submitted') errors.push('New ledger entries must have status submitted.');
   if (normalized.approval != null && !APPROVALS.has(normalized.approval)) {
     errors.push(`entry.approval is invalid. ${APPROVAL_HINT}`);
@@ -1829,7 +1924,10 @@ export function validateSubmissionTelemetry(input) {
     if (cleaned[key] != null && Number.isNaN(Date.parse(cleaned[key]))) throw new Error(`entry.telemetry.${key} must be an ISO date.`);
   }
   for (const [key, max] of [['fieldsFilled', 500], ['shortAnswerCount', 100]]) {
-    if (cleaned[key] != null && (!Number.isInteger(cleaned[key]) || cleaned[key] < 0 || cleaned[key] > max)) throw new Error(`entry.telemetry.${key} must be an integer from 0 to ${max}.`);
+    if (cleaned[key] == null) continue;
+    const numeric = typeof cleaned[key] === 'string' && cleaned[key].trim() ? Number(cleaned[key].trim()) : cleaned[key];
+    if (!Number.isSafeInteger(numeric) || numeric < 0 || numeric > max) throw new Error(`entry.telemetry.${key} must be an integer from 0 to ${max}.`);
+    cleaned[key] = numeric;
   }
   if (cleaned.resumeUploaded != null && typeof cleaned.resumeUploaded !== 'boolean') throw new Error('entry.telemetry.resumeUploaded must be a Boolean.');
   if (cleaned.otpVerified != null && typeof cleaned.otpVerified !== 'boolean') throw new Error('entry.telemetry.otpVerified must be a Boolean.');
@@ -3162,7 +3260,13 @@ async function leadHistory(roundId) {
 const ROUND_START_KEYS = new Set(['requestedCount', 'startedAt']);
 
 export function normalizeRoundStartInput(input) {
-  const value = object(input, 'round');
+  const raw = object(input, 'round');
+  const requestedCountPresent = raw.requestedCount != null && !(typeof raw.requestedCount === 'string' && !raw.requestedCount.trim());
+  const targetCountPresent = raw.targetCount != null && !(typeof raw.targetCount === 'string' && !raw.targetCount.trim());
+  if (requestedCountPresent && targetCountPresent && !Object.is(raw.requestedCount, raw.targetCount)) {
+    throw new Error('round.requestedCount and round.targetCount must match when both are present.');
+  }
+  const value = remapAliases(raw, { targetCount: 'requestedCount' });
   if (Object.hasOwn(value, 'roundId') || Object.hasOwn(value, 'id')) {
     throw new Error('round start creates a new round and returns its id; to continue an existing round use `round status <round-id>`. Allowed: requestedCount, startedAt.');
   }
@@ -3565,7 +3669,41 @@ function normalizeAttentionActions(value) {
   return [...new Set(actions)];
 }
 
-export function normalizeAttentionInput(input) {
+function attentionInputObject(input) {
+  return input && !Array.isArray(input) && typeof input === 'object'
+    && Object.keys(input).length === 1 && input.attention && !Array.isArray(input.attention) && typeof input.attention === 'object'
+    ? input.attention
+    : input;
+}
+
+function attentionRoundIdMissing(input) {
+  const value = attentionInputObject(input);
+  return Boolean(value && !Array.isArray(value) && typeof value === 'object'
+    && (value.roundId == null || (typeof value.roundId === 'string' && !value.roundId.trim())));
+}
+
+async function openRoundIds() {
+  const events = await jsonLines(join(await ensureStateDir(), 'rounds.ndjson'));
+  const completed = new Set(events.filter((event) => event.type === 'completed').map((event) => event.roundId));
+  return [...new Set(events.filter((event) => event.type === 'started' && event.roundId && !completed.has(event.roundId)).map((event) => event.roundId))];
+}
+
+function attentionDefaultRoundId(input, openIds) {
+  if (!attentionRoundIdMissing(input)) return undefined;
+  if (openIds.length === 1) return openIds[0];
+  if (!openIds.length) throw new Error('attention.roundId is required because no open round exists. Run round start, then retry attention add.');
+  throw new Error('attention.roundId is required because several rounds are open. Run round status to choose the round, then retry attention add.');
+}
+
+function requiredAttentionRoundId(value, defaultRoundId) {
+  if (value == null || (typeof value === 'string' && !value.trim())) {
+    if (defaultRoundId == null) throw new Error('attention.roundId is required. Run round status / round start to choose or create a round, then retry attention add.');
+    return boundedString(defaultRoundId, 'attention.roundId', 180);
+  }
+  return boundedString(value, 'attention.roundId', 180);
+}
+
+export function normalizeAttentionInput(input, { defaultRoundId } = {}) {
   const unwrapped = input && !Array.isArray(input) && typeof input === 'object'
     && Object.keys(input).length === 1 && input.attention && !Array.isArray(input.attention) && typeof input.attention === 'object'
     ? input.attention
@@ -3617,7 +3755,7 @@ export function normalizeAttentionInput(input) {
     requiredActions,
     url,
     applicationId,
-    roundId: string(value.roundId, 'attention.roundId', 180),
+    roundId: requiredAttentionRoundId(value.roundId, defaultRoundId),
     createdAt: isoDate(value.createdAt, 'attention.createdAt'),
     evidence,
   };
@@ -3657,8 +3795,11 @@ function attentionSessionBinding(event, localBindingFields) {
   }
 }
 
-async function attentionAdd(input, { notify = true } = {}) {
-  const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input);
+async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
+  const fallbackRoundId = attentionRoundIdMissing(input)
+    ? (defaultRoundId ?? attentionDefaultRoundId(input, await openRoundIds()))
+    : undefined;
+  const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input, { defaultRoundId: fallbackRoundId });
   let company = terminalPlain(value.company);
   let role = terminalPlain(value.role) || terminalPlain(value.title);
   if (!company || !role) {
@@ -3720,9 +3861,12 @@ async function attentionAddBatch(input) {
     onlyError: 'attention add with "items" takes only {"items": [...]}.',
   });
   if (!batch) return attentionAdd(items[0]);
+  const missingRoundId = items.some(attentionRoundIdMissing);
+  const openIds = missingRoundId ? await openRoundIds() : [];
+  const defaults = items.map((item) => attentionDefaultRoundId(item, openIds));
   items.forEach((item, index) => {
     try {
-      const normalized = normalizeAttentionInput(item);
+      const normalized = normalizeAttentionInput(item, { defaultRoundId: defaults[index] });
       // The real attention id does not exist yet; every other binding value is checked here so a bad
       // one cannot leave earlier items (or its own opened event) recorded.
       const bindingFields = extractSessionBindingFields(normalized.value);
@@ -3733,7 +3877,7 @@ async function attentionAddBatch(input) {
     }
   });
   const results = [];
-  for (const item of items) results.push(await attentionAdd(item));
+  for (const [index, item] of items.entries()) results.push(await attentionAdd(item, { defaultRoundId: defaults[index] }));
   return { recordedCount: results.length, itemCount: results.length, items: results };
 }
 
@@ -4396,10 +4540,12 @@ async function executeCommand(argv, telemetry, session, community) {
     result = await profileMigrate(await jsonStdin());
   } else if (area === 'profile' && action === 'check') {
     result = profileCheck();
-  } else if (area === 'profile' && action === 'field' && value) {
-    if (!PROFILE_FIELDS.includes(value)) throw invalidInputError(`Profile field "${value}" is not allowed. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
+  } else if (area === 'profile' && action === 'field') {
+    if (!value) throw invalidInputError(`Usage (profile field, missing <name>): Run profile field <name>. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
+    if (!PROFILE_FIELDS.includes(value)) throw invalidInputError(`Profile field is not allowed. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
+    if (argv.length > 3) throw invalidInputError('Profile field reads do not accept a value. Pipe JSON through profile migrate --stdin to update a profile field.');
     result = { [value]: storedProfileRaw()[value] ?? null };
-  }   else if (area === 'resume' && action === 'import') result = await importResumeCommand(value);
+  } else if (area === 'resume' && action === 'import') result = await importResumeCommand(value);
   else if (area === 'resume' && action === 'path' && value == null) result = await withFirstJob(await canonicalResumePath());
   else if (area === 'score' && action === 'guard' && value == null) result = await assessmentGuard().status(writePrivateJson);
   else if (area === 'score' && action === 'guard-reset' && value == null) result = await assessmentGuard().reset(writePrivateJson);
@@ -4630,7 +4776,7 @@ async function recordInstallationStart(telemetry, session) {
 }
 
 async function main(rawArgs) {
-  const normalized = normalizeCliArgs(rawArgs);
+  const normalized = normalizeCliArgs(rawArgs, PROFILE_FIELDS);
   if (normalized.help) return print(usageFor(normalized.help === true ? null : normalized.help));
   if (normalized.version) return print({ version: SKILL_VERSION });
   let args = normalized.args;
