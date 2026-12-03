@@ -454,7 +454,9 @@ export function applicationIdFromUrl(url) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   if (!slug) throw new Error('attention.applicationId must be a non-empty string no longer than 180 characters, or omit it when attention.url is a valid HTTP(S) job URL.');
-  return slug.slice(0, 180);
+  const digest = createHash('sha256').update(canonical).digest('hex').slice(0, 12);
+  const readableSlug = slug.slice(0, 180 - digest.length - 1).replace(/-+$/g, '');
+  return `${readableSlug}-${digest}`;
 }
 
 function submissionApprovalMode(entry) {
@@ -1214,6 +1216,7 @@ function normalizeEligibility(value, label = 'job.eligibility') {
   ].sort((left, right) => right[0].length - left[0].length);
   const matchedSpans = [];
   const statuses = new Set();
+  const explicitNegation = /\b(?:not|non|never|cannot|[a-z]+n't)\b/gi;
   for (const [term, status] of terms) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(`\\b${escaped}\\b`, 'g');
@@ -1221,8 +1224,27 @@ function normalizeEligibility(value, label = 'job.eligibility') {
       const start = match.index;
       const end = start + match[0].length;
       if (matchedSpans.some((span) => start < span.end && end > span.start)) continue;
-      matchedSpans.push({ start, end });
-      statuses.add(status);
+      let matchedStatus = status;
+      let negationSpan;
+      if (status === 'eligible') {
+        const prefix = raw.slice(0, start);
+        const negation = prefix.match(/\b(?:not|non|never|cannot|[a-z]+n't)[\s-]+$/i);
+        if (negation) {
+          matchedStatus = 'ineligible';
+          negationSpan = { start: negation.index, end: start };
+        }
+      }
+      matchedSpans.push({ start, end, status: matchedStatus, negationSpan });
+      statuses.add(matchedStatus);
+    }
+  }
+  for (const negation of raw.matchAll(explicitNegation)) {
+    const start = negation.index;
+    const end = start + negation[0].length;
+    const representedByStatus = matchedSpans.some((span) => span.start <= start && span.end >= end && (span.status === 'ineligible' || span.status === 'unclear'));
+    const directlyNegatesEligibleAlias = matchedSpans.some((span) => span.negationSpan?.start === start && span.negationSpan.end >= end);
+    if (!representedByStatus && !directlyNegatesEligibleAlias) {
+      throw new Error(`${label} must be eligible, unclear, or ineligible (the candidate's status for this job), not the posting's work-authorization text. Allowed: eligible, unclear, ineligible.`);
     }
   }
   if (statuses.size === 1) return statuses.values().next().value;

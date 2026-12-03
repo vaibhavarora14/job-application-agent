@@ -150,6 +150,14 @@ test('ledger add derives a missing id from the valid job URL and distinguishes a
   const expectedId = applicationIdFromUrl(url);
   assert.equal(validateLedgerEntry({ ...ledgerBase, id: undefined, url }).id, expectedId);
   assert.equal(validateLedgerEntry({ ...ledgerBase, id: '  ', url: undefined, jobUrl: url }).id, expectedId);
+  const underscoredRoleUrl = 'https://example.com/jobs/engineer_platform';
+  const hyphenatedRoleUrl = 'https://example.com/jobs/engineer-platform';
+  assert.notEqual(applicationIdFromUrl(underscoredRoleUrl), applicationIdFromUrl(hyphenatedRoleUrl));
+  const longUrlA = `https://example.com/jobs/${'long-role-'.repeat(30)}a`;
+  const longUrlB = `https://example.com/jobs/${'long-role-'.repeat(30)}b`;
+  assert.notEqual(applicationIdFromUrl(longUrlA), applicationIdFromUrl(longUrlB));
+  assert.ok(applicationIdFromUrl(longUrlA).length <= 180);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: 'caller-supplied-id', url }).id, 'caller-supplied-id');
   assert.throws(
     () => validateLedgerEntry({ ...ledgerBase, id: 'i'.repeat(181) }),
     /entry\.id is 181 characters; the maximum is 180\./,
@@ -235,6 +243,11 @@ test('score infers omitted source and maps eligibility aliases', () => {
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'work authorized' }, target).decision, omitted.decision);
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'Eligible to work in the United States' }, target).decision, omitted.decision);
   assert.equal(scoreJob({ ...matchingJob, eligibility: true }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not authorized to work in Canada' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not work-authorized' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not-yes' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: "isn't authorized" }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'non-authorized' }, target).decision, 'exclude');
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'not eligible to work in the United States' }, target).decision, 'exclude');
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'not-eligible to work in the United States' }, target).decision, 'exclude');
   assert.throws(
@@ -245,6 +258,8 @@ test('score infers omitted source and maps eligibility aliases', () => {
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'ineligible' }, target).decision, 'exclude');
   assert.equal(scoreJob({ ...matchingJob, eligibility: false }, target).decision, 'exclude');
   assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'eligible but not eligible' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'not authorized but eligible' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'not required to be authorized' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
   assert.throws(
     () => scoreJob({ ...matchingJob, eligibility: null }, target),
     { message: 'job.eligibility must be a string or boolean. Allowed values: eligible, unclear, ineligible.' },
