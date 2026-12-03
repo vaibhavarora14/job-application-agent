@@ -446,11 +446,11 @@ test('ledger add reports every invalid field in one error and names source mix-u
     answers: {},
   };
   const missing = (() => { try { validateLedgerEntry(base); } catch (error) { return error; } })();
-  assert.match(missing.message, /^ledger add: 3 fields invalid:/);
-  assert.match(missing.message, /entry\.id must be a non-empty string/);
+  assert.match(missing.message, /^ledger add: 2 fields invalid:/);
+  assert.doesNotMatch(missing.message, /entry\.id /);
   assert.match(missing.message, /entry\.approval must be a non-empty string/);
   assert.match(missing.message, /entry\.score must be an integer from 0 to 100/);
-  assert.equal(telemetryErrorFieldLabel(missing), 'entry.id');
+  assert.equal(telemetryErrorFieldLabel(missing), 'entry.score');
   assert.equal(telemetryErrorCode(missing), 'invalid_input');
 
   assert.throws(

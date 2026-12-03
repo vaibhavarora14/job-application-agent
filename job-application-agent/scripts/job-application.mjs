@@ -1142,7 +1142,6 @@ export function inferAtsSourceFromUrl(value) {
 }
 
 export function coerceScore(value, label) {
-  const fractionHint = ` Send the integer score from score --stdin (for example 84), not a 0–1 fraction.`;
   if (typeof value === 'number' && Number.isFinite(value)) {
     if (value < 0 || value > 100) throw new Error(`${label} must be an integer from 0 to 100.`);
     if (value > 0 && value < 1) return Math.round(value * 100);
@@ -1152,8 +1151,9 @@ export function coerceScore(value, label) {
     const parsed = Number(value.trim());
     if (Number.isFinite(parsed)) return coerceScore(parsed, label);
   }
-  throw new Error(`${label} must be an integer from 0 to 100.${fractionHint}`);
+  throw new Error(`${label} must be an integer from 0 to 100.`);
 }
+
 
 const ELIGIBILITY_ALIASES = Object.freeze({
   yes: 'eligible',
@@ -1714,10 +1714,22 @@ export function validateLedgerEntry(input) {
 
     if (rawId == null || (typeof rawId === 'string' && !rawId.trim())) {
       if (safeNormalizeUrl(entry.url)) return applicationIdFromUrl(entry.url);
-      throw new Error('entry.id must be a non-empty string no longer than 180 characters, or may be omitted when entry.url is a valid HTTP(S) URL.');
+      throw new Error('entry.id is empty. Send a non-empty string no longer than 180 characters, or omit it when entry.url is a valid HTTP(S) job URL.');
     }
-    if (typeof rawId !== 'string') throw new Error('entry.id must be a non-empty string no longer than 180 characters.');
-    if (rawId.length > 180) throw new Error(`entry.id is too long (got ${rawId.length} characters; max 180).`);
+    if (typeof rawId === 'number') {
+      if (!Number.isFinite(rawId)) throw new Error('entry.id must be a string or finite number no longer than 180 characters.');
+      return string(String(rawId), 'entry.id', 180);
+    }
+    if (typeof rawId !== 'string') throw new Error('entry.id must be a string or finite number no longer than 180 characters.');
+    const canonicalIdUrl = safeNormalizeUrl(rawId);
+    if (canonicalIdUrl) {
+      const canonicalEntryUrl = entry.url == null || entry.url === '' ? null : safeNormalizeUrl(entry.url);
+      if (canonicalEntryUrl && canonicalEntryUrl !== canonicalIdUrl) {
+        throw new Error('entry.id URL conflicts with entry.url; both must canonicalize to the same HTTP(S) URL.');
+      }
+      return applicationIdFromUrl(rawId);
+    }
+    if (rawId.length > 180) throw new Error(`entry.id is ${rawId.length} characters; the maximum is 180.`);
     return string(rawId, 'entry.id', 180);
   };
   const rawStatus = entry.status == null || (typeof entry.status === 'string' && !entry.status.trim())

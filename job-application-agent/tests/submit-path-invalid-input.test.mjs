@@ -134,6 +134,21 @@ test('ledger add accepts title/jobUrl, rounds score, and defaults omitted submit
   assert.equal(coerceScore('86', 'entry.score'), 86);
 });
 
+test('ledger add derives a missing id from the valid job URL and distinguishes an overlong id', () => {
+  const url = 'https://jobs.example.com/roles/senior-engineer?job=123';
+  const expectedId = applicationIdFromUrl(url);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: undefined, url }).id, expectedId);
+  assert.equal(validateLedgerEntry({ ...ledgerBase, id: '  ', url: undefined, jobUrl: url }).id, expectedId);
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: 'i'.repeat(181) }),
+    /entry\.id is 181 characters; the maximum is 180\./,
+  );
+  assert.throws(
+    () => validateLedgerEntry({ ...ledgerBase, id: '', url: '' }),
+    /entry\.id is empty[\s\S]*entry\.url must be a non-empty string/,
+  );
+});
+
 test('ledger add derives entry.id from a URL and reports distinct id validation errors', () => {
   const ledgerWithoutId = { ...ledgerBase };
   delete ledgerWithoutId.id;
