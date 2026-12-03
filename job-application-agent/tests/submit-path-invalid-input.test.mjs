@@ -134,6 +134,16 @@ test('ledger add accepts title/jobUrl, rounds score, and defaults omitted submit
   assert.equal(coerceScore('86', 'entry.score'), 86);
 });
 
+test('profile score and coverage fields convert 0–1 fractions to percentages without reinterpreting 0 or 1', () => {
+  assert.equal(validateProfile({ ...target, autoSubmitMinScore: 0.84 }).autoSubmitMinScore, 84);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: 0.7 }).minMustHaveCoverage, 70);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: '0.7' }).minMustHaveCoverage, 70);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: 0 }).minMustHaveCoverage, 0);
+  assert.equal(validateProfile({ ...target, minMustHaveCoverage: 1 }).minMustHaveCoverage, 1);
+  assert.throws(() => validateProfile({ ...target, minMustHaveCoverage: -0.4 }), /profile\.minMustHaveCoverage must be an integer from 0 to 100/);
+  assert.throws(() => validateProfile({ ...target, minMustHaveCoverage: 100.4 }), /profile\.minMustHaveCoverage must be an integer from 0 to 100/);
+});
+
 test('ledger add derives a missing id from the valid job URL and distinguishes an overlong id', () => {
   const url = 'https://jobs.example.com/roles/senior-engineer?job=123';
   const expectedId = applicationIdFromUrl(url);
@@ -860,18 +870,14 @@ test('profile coerces single-string arrays/percent integers and distinguishes mi
     workModes: 'remote',
     yearsExperience: '10',
     minMustHaveCoverage: '75%',
-    autoSubmitMinScore: 79.6,
+    autoSubmitMinScore: 79,
   });
   assert.deepEqual(coerced.seniority, ['senior']);
   assert.deepEqual(coerced.workModes, ['remote']);
   assert.equal(coerced.yearsExperience, 10);
   assert.equal(coerced.minMustHaveCoverage, 75);
-  assert.equal(coerced.autoSubmitMinScore, 80);
-
-  assert.throws(
-    () => validateProfile({ ...target, minMustHaveCoverage: 0.7 }),
-    /profile\.minMustHaveCoverage must be an integer from 0 to 100\. Send an integer percentage \(for example 70\), not a 0–1 fraction\./,
-  );
+  assert.equal(coerced.autoSubmitMinScore, 79);
+  assert.equal(validateProfile({ ...target, autoSubmitMinScore: 79.6 }).autoSubmitMinScore, 80);
 
   // When no profile exists, score --stdin must report the missing profile cleanly, NOT "needs migration".
   const { directory, run } = await cliFixture(t);

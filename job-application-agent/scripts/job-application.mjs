@@ -1475,9 +1475,7 @@ function matchesAny(text, values) {
 
 function coerceProfileInteger(value, label, min, max, { allowPercent = false } = {}) {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (allowPercent && value > 0 && value < 1) {
-      throw new Error(`${label} must be an integer from ${min} to ${max}. Send an integer percentage (for example 70), not a 0–1 fraction.`);
-    }
+    if (allowPercent && value > 0 && value < 1) return Math.round(value * 100);
     if (value < min || value > max) throw new Error(`${label} must be an integer from ${min} to ${max}.`);
     return Math.round(value);
   }
