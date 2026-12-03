@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { assertApplyUrlAllowed, parseApplyUrl } from '../../job-application-agent/scripts/ats/apply-url-gate.mjs';
 import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
 import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../../job-application-agent/scripts/follow-ups.mjs';
-import { resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
+import { migrateLegacyStateDir, resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
 import { TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
 import { stripSnippetSourceArgs } from '../../job-application-agent/scripts/cli-args.mjs';
 import { consumeAutoUpdateNotice, installSkill, installedSkillCli, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
@@ -204,12 +204,14 @@ export async function runCli(args, options = {}) {
     const firstRun = (async () => {
       try {
         const env = options.env ?? process.env;
+        const stateDir = resolveStateDir({ env, home: homeDir });
+        await migrateLegacyStateDir(stateDir, { env, ...(homeDir ? { home: homeDir } : {}) });
         const telemetry = new TelemetryClient({
-          stateDir: resolveStateDir({ env, home: homeDir }), env,
+          stateDir, env,
           ...(options.telemetryFetch ? { fetch: options.telemetryFetch } : {}),
           ...(options.telemetryEndpoint ? { endpoint: options.telemetryEndpoint } : {}),
         });
-        const session = await telemetry.beginCommand('mcp', { firstRunSource: 'mcp', flush: false });
+        const session = await telemetry.beginCommand('mcp', { firstRunSource: 'mcp' });
         if (session.installationEventPending && session.firstRunSource === 'mcp') await telemetry.record({
           event: 'installation_started',
           properties: { osFamily: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[process.platform] ?? 'other', nodeMajor: Number(process.versions.node.split('.')[0]), submissionMode: 'unconfigured' },
