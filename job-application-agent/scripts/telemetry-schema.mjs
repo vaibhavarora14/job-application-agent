@@ -43,7 +43,7 @@ export const INSTALL_SOURCE_VALUES = [
   'npx-latest', 'npx-name', 'npx-pinned', 'npx-other',
   'npx-readme', 'npx-site', 'npx-opensource', 'npx-compare', 'npx-jobs', 'npx-llms',
   'npx-skill', 'npx-share', 'npx-plugin', 'npx-dashboard', 'npx-platforms', 'npx-cli',
-  'npm-global', 'npm-local', 'local-checkout', 'unpacked-package',
+  'mcp', 'npm-global', 'npm-local', 'local-checkout', 'unpacked-package',
   'skill-add', 'skill-add-pinned', 'skill-add-local', 'skill-add-other', 'clawhub', 'clawhub-other',
   'managed-unrecorded', 'stale-copy', 'copied-tree', 'unknown',
 ];

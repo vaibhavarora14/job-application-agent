@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Telemetry: MCP first runs have a closed install source (#353).** A first run through `job-application-agent mcp` records `mcp` and sends the existing anonymous installation event; a local marker keeps the source on retries. Existing telemetry opt-outs are respected. Registry launches are not separately identified. No paths or free-form source values are sent.
 - **Jobs feed: the liveness checker retries throttling and bot walls, and handles Workday, Reddit careers and JobStreet/SEEK.** 403/406/429/999 are retried twice with backoff (honouring `Retry-After`, max 10 s) and stay `unknown` if they persist, never `closed`. A listed Greenhouse/Ashby/Lever/Workable posting with the job's id is now `open` even when the employer retitled it or its URL points at an embed or company page (`ats_open_retitled`). Workday jobs use the CXS JSON API (with the job page's session cookies after a 403), so a 404 closes them. `reddit.com/careers/<id>` is checked against Reddit's Greenhouse board, and JobStreet/SEEK's explicit expired-job marker closes a job. Telemetry relay only; not part of the npm package.
 
 ## 3.8.15 — 1 Dec 2026

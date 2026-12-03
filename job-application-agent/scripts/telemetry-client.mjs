@@ -364,6 +364,7 @@ export class TelemetryClient {
       graceConsumed: value.graceConsumed === true,
       installationEventPending: value.installationEventPending === true,
       installationId: value.installationId ?? null,
+      ...(value.firstRunSource === 'mcp' ? { firstRunSource: 'mcp' } : {}),
       token: value.token ?? null,
       tokenExpiresAt: value.tokenExpiresAt ?? null,
       identityEnabled: value.identityEnabled === true,
@@ -538,7 +539,7 @@ export class TelemetryClient {
     return current;
   }
 
-  async beginCommand(command) {
+  async beginCommand(command, { firstRunSource, flush = true } = {}) {
     if (await this.explicitOptOut()) {
       const current = await this.readConfig();
       if (!current || current.enabled !== false) {
@@ -560,6 +561,7 @@ export class TelemetryClient {
         contactEnabled: !contactOptedOut,
         contactDisclosed: true,
       });
+      if (!existing && firstRunSource === 'mcp') config.firstRunSource = 'mcp';
       this.stderr(TELEMETRY_NOTICE);
       await this.saveConfig(config);
       if (existing) this.debugLog('upgrade without telemetry.json; sending immediately including install event');
@@ -587,7 +589,7 @@ export class TelemetryClient {
       await this.saveConfig(config);
     }
 
-    if (config.enabled) {
+    if (config.enabled && flush) {
       try { config = await this.flushQueue({ enabled: true, allowSend: true, allowContact: config.contactEnabled !== false }, config); } catch (error) {
         this.debugLog(`queue flush failed (${error.message})`);
       }
@@ -600,8 +602,9 @@ export class TelemetryClient {
       allowIdentity: false,
       allowContact: config.enabled && config.contactEnabled !== false,
       installationEventPending: config.installationEventPending === true,
+      firstRunSource: config.firstRunSource,
     };
-    if (session.allowContact) {
+    if (session.allowContact && flush) {
       try { await this.syncContact(session); } catch (error) {
         this.debugLog(`contact sync failed (${error.message})`);
       }
@@ -719,9 +722,10 @@ export class TelemetryClient {
     if (this.installOriginReady) return this.installOrigin;
     this.installOriginReady = true;
     try {
+      const firstRunSource = (await this.readConfig())?.firstRunSource;
       const detected = this.installOriginOption !== undefined
         ? this.installOriginOption
-        : await resolveSkillInstallOrigin({
+        : firstRunSource === 'mcp' ? { installSource: 'mcp' } : await resolveSkillInstallOrigin({
           scriptPath: fileURLToPath(import.meta.url),
           packageVersion: SKILL_VERSION,
           env: this.env,

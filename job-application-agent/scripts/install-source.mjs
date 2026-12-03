@@ -33,6 +33,7 @@ export const INSTALL_SOURCES = [
   'npx-pinned',
   'npx-other',
   ...NPX_SNIPPET_TAGS.map((tag) => `npx-${tag}`),
+  'mcp',
   'npm-global',
   'npm-local',
   'local-checkout',

@@ -437,7 +437,7 @@ test('the mcp command takes no arguments and passes the install locations throug
   assert.equal(calls.length, 1);
 });
 
-test('the npm bin speaks only JSON-RPC on stdout, writes nothing, and exits when stdin closes', async (t) => {
+test('the npm bin speaks only JSON-RPC on stdout and exits when stdin closes', async (t) => {
   const box = await sandbox(t);
   await writeInstall(box.agentHome, { installed: true, installedVersion: '3.0.0', automaticUpdates: true });
   const before = await tree(box.root);
@@ -449,6 +449,7 @@ test('the npm bin speaks only JSON-RPC on stdout, writes nothing, and exits when
       APPDATA: join(box.root, 'AppData'),
       JOB_APPLICATION_AGENT_HOME: box.agentHome,
       JOB_APPLICATION_AGENT_STATE_DIR: box.stateDir,
+      JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1',
       JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(box.root, 'no-cloud.json'),
       // Unroutable: connections are refused on this machine, so nothing leaves it.
       JOB_APPLICATION_AGENT_SOURCE_COMMUNITY_URL: 'http://127.0.0.1:9',
@@ -471,13 +472,17 @@ test('the npm bin speaks only JSON-RPC on stdout, writes nothing, and exits when
   ];
   child.stdin.end(requests.map(([method, params], index) => `${JSON.stringify({ jsonrpc: '2.0', id: index + 1, method, params })}\n`).join(''));
   assert.equal(await exited, 0, stderr);
+  assert.ok(stdout, `missing stdout; stderr: ${stderr}`);
   const responses = stdout.trimEnd().split('\n').map((line) => JSON.parse(line)).sort((a, b) => a.id - b.id);
   assert.deepEqual(responses.map((item) => item.id), requests.map((_, index) => index + 1));
   for (const item of responses) assert.equal(item.error, undefined, JSON.stringify(item));
   assert.deepEqual(responses[1].result.tools.map((tool) => tool.name), TOOL_NAMES);
   assert.equal(responses[5].result.isError, true);
   assert.doesNotMatch(stdout + stderr, /Automatic updates are ON/);
-  assert.deepEqual(await tree(box.root), before);
+  const after = await tree(box.root);
+  delete after[join(box.stateDir, 'telemetry.json')];
+  delete after[box.stateDir];
+  assert.deepEqual(after, before);
 });
 
 test('server.json matches the npm package that the registry entry points at', async () => {
@@ -493,4 +498,43 @@ test('server.json matches the npm package that the registry entry points at', as
   assert.equal(entry.version, manifest.version);
   assert.deepEqual(entry.transport, { type: 'stdio' });
   assert.deepEqual(entry.packageArguments, [{ type: 'positional', value: 'mcp' }]);
+});
+
+
+test('MCP first run records a closed source and preserves it across launches', async (t) => {
+  const box = await sandbox(t);
+  const events = [];
+  const telemetryFetch = async (url, request) => {
+    if (url.endsWith('/v1/install')) return Response.json({ installationId: '11111111-1111-4111-8111-111111111111', token: 'signed-token', expiresAt: '2099-01-01T00:00:00Z' }, { status: 201 });
+    events.push(JSON.parse(request.body));
+    return Response.json({ ok: true }, { status: 202 });
+  };
+  const options = { homeDir: box.root, agentHome: box.agentHome, env: box.env, telemetryFetch, telemetryEndpoint: 'https://relay.invalid', serveMcp: async () => {} };
+  await runCli(['mcp'], options);
+  const file = join(box.stateDir, 'telemetry.json');
+  const first = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(first.firstRunSource, 'mcp');
+  await runCli(['mcp'], options);
+  const second = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(second.firstRunSource, 'mcp');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, 'installation_started');
+  assert.equal(events[0].installSource, 'mcp');
+  assert.doesNotMatch(JSON.stringify(second), new RegExp(box.root));
+});
+
+
+test('MCP does not relabel existing state or send when opted out', async (t) => {
+  const box = await sandbox(t);
+  await mkdir(box.stateDir, { recursive: true });
+  await writeFile(join(box.stateDir, 'existing-state'), 'private');
+  let calls = 0;
+  const options = { homeDir: box.root, agentHome: box.agentHome, env: box.env, telemetryFetch: async () => { calls++; throw new Error('unexpected'); }, serveMcp: async () => {} };
+  await runCli(['mcp'], options);
+  assert.equal(JSON.parse(await readFile(join(box.stateDir, 'telemetry.json'), 'utf8')).firstRunSource, undefined);
+  assert.equal(calls, 0);
+  const disabled = await sandbox(t);
+  await runCli(['mcp'], { ...options, homeDir: disabled.root, agentHome: disabled.agentHome, env: { ...disabled.env, JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1' } });
+  assert.equal(JSON.parse(await readFile(join(disabled.stateDir, 'telemetry.json'), 'utf8')).firstRunSource, undefined);
+  assert.equal(calls, 0);
 });
