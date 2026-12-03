@@ -455,3 +455,8 @@ test('snippet --source= args are a closed overlay and are stripped before apply 
   );
   assert.deepEqual(publicInstallOrigin({ installSource: 'npx-readme', cacheKey: 'deadbeefdeadbeef' }), { installSource: 'npx-readme' });
 });
+
+ test('MCP is a closed public install source without cache or private fields', () => {
+  assert.deepEqual(publicInstallOrigin({ installSource: 'mcp', installCache: 'fresh', path: '/home/Alex' }), { installSource: 'mcp' });
+  assertPublicOrigin({ installSource: 'mcp' });
+});

@@ -889,6 +889,9 @@ test('install source is forwarded to PostHog and a path is rejected', async () =
   assert.equal(bindings.captured.at(-1).body.properties.installSource, 'npx-pinned');
   assert.equal(bindings.captured.at(-1).body.properties.installCache, 'cached');
   assert.equal(bindings.captured.at(-1).body.properties.skillVersion, '3.8.6');
+  assert.equal((await send({ installSource: 'mcp' })).status, 202);
+  assert.equal(bindings.captured.at(-1).body.properties.installSource, 'mcp');
+  assert.equal((await send({ installSource: 'mcp-registry' })).status, 400);
   assert.equal((await send({ installSource: 'copied-tree' })).status, 202);
   assert.equal(bindings.captured.at(-1).body.properties.installSource, 'copied-tree');
   assert.equal('installCache' in bindings.captured.at(-1).body.properties, false);
