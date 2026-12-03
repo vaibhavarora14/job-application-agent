@@ -1175,10 +1175,35 @@ const ELIGIBILITY_ALIASES = Object.freeze({
 
 function normalizeEligibility(value, label = 'job.eligibility') {
   if (typeof value === 'boolean') return value ? 'eligible' : 'ineligible';
-  const raw = string(value, label, 40).toLowerCase();
+  if (value === undefined || (typeof value === 'string' && !value.trim())) {
+    throw new Error(`${label} is empty. Use eligible, unclear, or ineligible (the candidate's status for this job).`);
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`${label} must be a string or boolean. Allowed values: eligible, unclear, ineligible.`);
+  }
+  const raw = value.trim().toLowerCase();
   const mapped = ELIGIBILITY_ALIASES[raw] ?? raw;
-  if (!ELIGIBILITY.has(mapped)) throw new Error(`${label} must be eligible, unclear, or ineligible. Allowed: eligible, unclear, ineligible.`);
-  return mapped;
+  if (ELIGIBILITY.has(mapped)) return mapped;
+
+  const terms = [
+    ...[...ELIGIBILITY].map((status) => [status, status]),
+    ...Object.entries(ELIGIBILITY_ALIASES),
+  ].sort((left, right) => right[0].length - left[0].length);
+  const matchedSpans = [];
+  const statuses = new Set();
+  for (const [term, status] of terms) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`\\b${escaped}\\b`, 'g');
+    for (const match of raw.matchAll(pattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (matchedSpans.some((span) => start < span.end && end > span.start)) continue;
+      matchedSpans.push({ start, end });
+      statuses.add(status);
+    }
+  }
+  if (statuses.size === 1) return statuses.values().next().value;
+  throw new Error(`${label} must be eligible, unclear, or ineligible (the candidate's status for this job), not the posting's work-authorization text. Allowed: eligible, unclear, ineligible.`);
 }
 
 const ATS_SOURCE_ALIASES = Object.freeze({

@@ -221,6 +221,23 @@ test('score infers omitted source and maps eligibility aliases', () => {
   assert.equal(yes.decision, omitted.decision);
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'unknown' }, target).decision, 'ask');
   assert.equal(scoreJob({ ...matchingJob, eligibility: 'no' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'work authorized' }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'Eligible to work in the United States' }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: true }, target).decision, omitted.decision);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not eligible to work in the United States' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'not-eligible to work in the United States' }, target).decision, 'exclude');
+  assert.throws(
+    () => scoreJob({ ...matchingJob, eligibility: 'This posting discusses immigration sponsorship requirements in considerable detail.' }, target),
+    { message: "job.eligibility must be eligible, unclear, or ineligible (the candidate's status for this job), not the posting's work-authorization text. Allowed: eligible, unclear, ineligible." },
+  );
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: '' }, target), /job\.eligibility is empty/);
+  assert.equal(scoreJob({ ...matchingJob, eligibility: 'ineligible' }, target).decision, 'exclude');
+  assert.equal(scoreJob({ ...matchingJob, eligibility: false }, target).decision, 'exclude');
+  assert.throws(() => scoreJob({ ...matchingJob, eligibility: 'eligible but not eligible' }, target), /job\.eligibility must be eligible, unclear, or ineligible/);
+  assert.throws(
+    () => scoreJob({ ...matchingJob, eligibility: null }, target),
+    { message: 'job.eligibility must be a string or boolean. Allowed values: eligible, unclear, ineligible.' },
+  );
 
   assert.throws(
     () => scoreJob({ ...matchingJob, source: undefined, url: undefined, applicationChannel: undefined }, target),

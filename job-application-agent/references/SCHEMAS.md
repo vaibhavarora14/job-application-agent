@@ -83,6 +83,8 @@ Allowed sources: `linkedin`, `greenhouse`, `lever`, `ashby`, `workable`, `comeet
 
 Assessment output retains `review`, `ask`, `skip`, and `exclude`, and adds `autoEligible`, `mustHaveCoverage`, and structured `gates`. `review` does not itself authorize submission.
 
+A short eligibility sentence is accepted when it contains exactly one unambiguous status or alias as a whole word (for example `Eligible to work in the United States` → `eligible`, or `not eligible`). Unmatched or conflicting work-authorization prose is not inferred and is rejected with the allowed enum values (`eligible`, `unclear`, `ineligible`).
+
 ## Duplicate check input
 
 `ledger check` accepts any one identifier set: job URL, internal application id, employer job id plus company, or company+role. `title` is accepted as a `role` alias and `jobUrl` as a `url` alias. Include more identifiers when known. Company-only, role-only, and empty objects are rejected. When no identifier set is present, the error lists the key names received (never their values).
