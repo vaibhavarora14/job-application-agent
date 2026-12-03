@@ -1350,7 +1350,7 @@ test('policy guard refusals classify as policy_blocked while usage and validatio
     ['Routine-auto submit refused for Example: the latest score decision is "ask".', 'policy_blocked', 'policy'],
     ['A possible same-company role duplicate requires NEW REQUISITION CONFIRMED: matching company + role.', 'policy_blocked', 'policy'],
     ['Profile field is not allowed.', 'invalid_input', 'profile'],
-    ['Profile field "firstName" is not allowed. Allowed: name, email.', 'invalid_input', 'profile'],
+    ['Profile field is not allowed. Allowed: name, email.', 'invalid_input', 'profile'],
     ['Usage (ledger check, missing --stdin): Pipe one JSON object.', 'invalid_input', 'usage'],
     ['Usage (score, missing subcommand): score --stdin', 'invalid_input', 'usage'],
     ['Résumé file not found at the given path; pass an absolute path or a Google Doc URL.', 'upload_failed', 'upload'],
@@ -1370,7 +1370,8 @@ test('profile field names the allowed fields (#297)', async (t) => {
   await writeFile(join(directory, 'telemetry.json'), JSON.stringify({ version: 1, enabled: false, disclosed: true, graceConsumed: true, installationEventPending: false }));
   const result = await runCli(script, ['profile', 'field', 'firstName'], undefined, isolatedCliEnv(directory));
   assert.equal(result.code, 1);
-  assert.match(result.stderr, /Profile field "firstName" is not allowed\. Allowed: /);
+  assert.match(result.stderr, /Profile field is not allowed\. Allowed: /);
+  assert.doesNotMatch(result.stderr, /firstName/);
   for (const field of PROFILE_FIELDS) assert.match(result.stderr, new RegExp(`\\b${field}\\b`));
   assert.equal(skillErrorProperties(new Error(result.stderr.replace(/^Error: /, '')), 'profile').errorCode, 'invalid_input');
 });

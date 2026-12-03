@@ -432,7 +432,6 @@ test('attention add defaults roundId only for one open round and names the next 
   assert.doesNotMatch(ambiguous.stderr, /jobs\.example\.com/);
 });
 
-
 test('submission telemetry accepts integer-valued counts from numeric strings', () => {
   assert.deepEqual(validateSubmissionTelemetry({ fieldsFilled: '8', shortAnswerCount: '2.0', resumeUploaded: false }), {
     fieldsFilled: 8,
@@ -969,9 +968,21 @@ test('profile coerces single-string arrays/percent integers and distinguishes mi
     JOB_APPLICATION_AGENT_PROFILE_KEY: keyHex,
   };
   const platformOverride = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'linux' });")}`;
-  const fieldRes = spawnSync(process.execPath, ['--import', platformOverride, script, 'profile', 'field', 'email'], { env: envWithKey, encoding: 'utf8' });
-  assert.equal(fieldRes.status, 0, fieldRes.stderr);
-  assert.deepEqual(JSON.parse(fieldRes.stdout), { email: 'legacy@example.com' });
+  const fieldShapes = [
+    ['profile', 'field', 'email'],
+    ['profile', 'get', 'Email'],
+    ['profile', 'show', 'email'],
+    ['profile', 'field', '--name', 'email'],
+    ['profile', 'field', '--field', 'Email'],
+    ['profile', 'field', '--name=email'],
+    ['profile', 'field', '--field=Email'],
+    ['profile', 'email'],
+  ];
+  for (const shape of fieldShapes) {
+    const fieldRes = spawnSync(process.execPath, ['--import', platformOverride, script, ...shape], { env: envWithKey, encoding: 'utf8' });
+    assert.equal(fieldRes.status, 0, `${shape.join(' ')}: ${fieldRes.stderr}`);
+    assert.deepEqual(JSON.parse(fieldRes.stdout), { email: 'legacy@example.com' }, shape.join(' '));
+  }
 });
 
 test('score rejects empty and multi-job arrays as invalid_input and counts them toward the invalid-input stop (#318)', async (t) => {

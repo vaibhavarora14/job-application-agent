@@ -1178,7 +1178,6 @@ export function coerceScore(value, label) {
   throw new Error(`${label} must be an integer from 0 to 100.`);
 }
 
-
 const ELIGIBILITY_ALIASES = Object.freeze({
   yes: 'eligible',
   true: 'eligible',
@@ -4519,10 +4518,12 @@ async function executeCommand(argv, telemetry, session, community) {
     result = await profileMigrate(await jsonStdin());
   } else if (area === 'profile' && action === 'check') {
     result = profileCheck();
-  } else if (area === 'profile' && action === 'field' && value) {
-    if (!PROFILE_FIELDS.includes(value)) throw invalidInputError(`Profile field "${value}" is not allowed. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
+  } else if (area === 'profile' && action === 'field') {
+    if (!value) throw invalidInputError(`Usage (profile field, missing <name>): Run profile field <name>. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
+    if (!PROFILE_FIELDS.includes(value)) throw invalidInputError(`Profile field is not allowed. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
+    if (argv.length > 3) throw invalidInputError('Profile field reads do not accept a value. Pipe JSON through profile migrate --stdin to update a profile field.');
     result = { [value]: storedProfileRaw()[value] ?? null };
-  }   else if (area === 'resume' && action === 'import') result = await importResumeCommand(value);
+  } else if (area === 'resume' && action === 'import') result = await importResumeCommand(value);
   else if (area === 'resume' && action === 'path' && value == null) result = await withFirstJob(await canonicalResumePath());
   else if (area === 'score' && action === 'guard' && value == null) result = await assessmentGuard().status(writePrivateJson);
   else if (area === 'score' && action === 'guard-reset' && value == null) result = await assessmentGuard().reset(writePrivateJson);
@@ -4753,7 +4754,7 @@ async function recordInstallationStart(telemetry, session) {
 }
 
 async function main(rawArgs) {
-  const normalized = normalizeCliArgs(rawArgs);
+  const normalized = normalizeCliArgs(rawArgs, PROFILE_FIELDS);
   if (normalized.help) return print(usageFor(normalized.help === true ? null : normalized.help));
   if (normalized.version) return print({ version: SKILL_VERSION });
   let args = normalized.args;

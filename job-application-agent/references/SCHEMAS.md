@@ -38,6 +38,8 @@ Required fields are `name`, `email`, `phone`, `location`, `workAuthorization`, `
 
 For array fields (`roleFamilies`, `seniority`, `skills`, `targetLocations`, `excludedLocations`, `workModes`, `industries`, `excludedCompanies`), a single non-empty string is wrapped as a one-item array. Integer fields (`yearsExperience`, `autoSubmitMinScore`, `manualReviewMinScore`, `minMustHaveCoverage`) accept numeric strings (including `%` on percentages). The three score/coverage percentages accept decimals strictly between 0 and 1 by multiplying by 100 before rounding (`0.7` → `70`); integer `0` and `1` remain unchanged, and values outside 0–100 are rejected. `profile field <name>` reads stored fields directly without failing on pending profile migration.
 
+Read a field with `profile field <name>` / `profile get <name>`, `profile show <name>`, `profile <name>`, or `profile field --name|--field <name>` (also `--name=<name>` / `--field=<name>`); matching is case-insensitive. Bare `profile show` remains `profile check`. A field read takes no value; to write, pipe JSON through `profile migrate --stdin`.
+
 `submissionMode` defaults to `review-each` (you approve every application). `routine-auto` takes effect only when it is set explicitly through `profile set` or `profile migrate`, which records `submissionModeChosenAt`; a stored `routine-auto` without that timestamp (written by a default or migration before 3.7.22) is treated as `review-each`, and the CLI prints a one-time notice.
 
 `compensationFloor` is optional and must use a three-letter currency code and `period: "year"`. Compare a job salary only when its basis and currency are directly comparable.
