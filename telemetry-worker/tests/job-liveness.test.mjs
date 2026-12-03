@@ -70,6 +70,8 @@ test('atsTarget parses real Greenhouse / Ashby / Lever / Workable URLs', () => {
   assert.deepEqual(atsTarget(FIXTURES.greenhouse_gitlab.job.url), {
     kind: 'greenhouse',
     id: '8826920002',
+    board: 'gitlab',
+    boardListUrl: 'https://boards-api.greenhouse.io/v1/boards/gitlab/jobs',
     url: 'https://boards-api.greenhouse.io/v1/boards/gitlab/jobs/8826920002',
   });
   const ashby = atsTarget(FIXTURES.ashby_livekit.job.url);
@@ -524,11 +526,12 @@ test('runJobLivenessSweep logs reason histogram and open/closed/unknown', async 
     now: new Date('2026-10-14T12:00:00.000Z'),
     log: (message) => logs.push(message),
     fetchImpl: async (url, init) => {
-      if (String(url).includes('greenhouse')) return Response.json(FIXTURES.greenhouse_gitlab.api);
-      if (String(url).includes('non-user-graphql')) {
-        assert.equal(init.method, 'POST');
-        return Response.json(FIXTURES.ashby_livekit.graphql);
-      }
+      if (String(url).includes('/boards/gitlab/jobs')) return Response.json({ jobs: [FIXTURES.greenhouse_gitlab.api] });
+      if (String(url).includes('/job-board/livekit')) return Response.json({ jobs: [{
+        id: FIXTURES.ashby_livekit.graphql.data.jobPosting.id,
+        title: FIXTURES.ashby_livekit.graphql.data.jobPosting.title,
+        isListed: true,
+      }] });
       return new Response('nope', { status: 500 });
     },
   });
@@ -542,4 +545,122 @@ test('runJobLivenessSweep logs reason histogram and open/closed/unknown', async 
   assert.equal(records.get('ashby-open').livenessStatus, 'open');
   assert.match(logs[0], /checked=2 open=2 closed=0 unknown=0/);
   assert.match(logs[0], /ats_open=2/);
+});
+
+function sweepStore(jobs) {
+  const records = new Map(jobs.map((job) => [job.jobId, { ...job }]));
+  const patches = [];
+  return {
+    records,
+    patches,
+    store: {
+      async listDueForLivenessCheck({ limit }) { return { jobs: [...records.values()].slice(0, limit), hasMore: false }; },
+      async updateLivenessBatch(batch) {
+        patches.push(...batch);
+        for (const patch of batch) records.set(patch.jobId, { ...records.get(patch.jobId), livenessStatus: patch.status, lastCheckedAt: patch.checkedAt, closedAt: patch.closedAt });
+      },
+    },
+  };
+}
+
+test('sweep fetches each Greenhouse, Ashby, and Lever board once and classifies all jobs', async () => {
+  const jobs = [
+    { jobId: 'gh-present', url: 'https://boards.greenhouse.io/acme/jobs/101', role: 'Engineer', livenessStatus: 'unknown' },
+    { jobId: 'gh-retitled', url: 'https://boards.greenhouse.io/acme/jobs/102', role: 'Old title', livenessStatus: 'unknown' },
+    { jobId: 'gh-missing', url: 'https://boards.greenhouse.io/acme/jobs/103', role: 'Gone', livenessStatus: 'unknown' },
+    { jobId: 'ashby-present', url: 'https://jobs.ashbyhq.com/acme/ashby-1', role: 'Designer', livenessStatus: 'unknown' },
+    { jobId: 'ashby-missing', url: 'https://jobs.ashbyhq.com/acme/ashby-2', role: 'Gone', livenessStatus: 'unknown' },
+    { jobId: 'lever-present', url: 'https://jobs.lever.co/acme/lever-1', role: 'Analyst', livenessStatus: 'unknown' },
+    { jobId: 'lever-missing', url: 'https://jobs.lever.co/acme/lever-2', role: 'Gone', livenessStatus: 'unknown' },
+  ];
+  const { store, patches } = sweepStore(jobs);
+  const calls = new Map();
+  const summary = await runJobLivenessSweep({}, {
+    store, limit: 20, now: new Date('2026-12-03T00:00:00.000Z'), log() {},
+    fetchImpl: async (url) => {
+      const key = String(url);
+      calls.set(key, (calls.get(key) ?? 0) + 1);
+      if (key.endsWith('/boards/acme/jobs')) return Response.json({ jobs: [{ id: 101, title: 'Engineer' }, { id: 102, title: 'New title' }] });
+      if (key.endsWith('/job-board/acme')) return Response.json({ jobs: [{ id: 'ashby-1', title: 'Designer', isListed: true }] });
+      if (key.endsWith('/postings/acme')) return Response.json([{ id: 'lever-1', text: 'Analyst' }]);
+      throw new Error(`Unexpected URL ${key}`);
+    },
+  });
+  assert.equal(calls.size, 3);
+  assert.deepEqual([...calls.values()], [1, 1, 1]);
+  const byId = new Map(patches.map((patch) => [patch.jobId, patch]));
+  assert.equal(byId.get('gh-present').status, 'open');
+  assert.equal(summary.reasons.ats_open_retitled, 1);
+  assert.equal(byId.get('gh-missing').status, 'closed');
+  assert.equal(byId.get('ashby-present').status, 'open');
+  assert.equal(byId.get('ashby-missing').status, 'closed');
+  assert.equal(byId.get('lever-present').status, 'open');
+  assert.equal(byId.get('lever-missing').status, 'closed');
+});
+
+test('a rate-limited board list preserves known statuses and leaves unknown jobs unknown', async () => {
+  const jobs = [
+    { jobId: 'open', url: 'https://boards.greenhouse.io/acme/jobs/101', role: 'Engineer', livenessStatus: 'open', closedAt: '2026-01-01T00:00:00.000Z' },
+    { jobId: 'closed', url: 'https://boards.greenhouse.io/acme/jobs/102', role: 'Engineer', livenessStatus: 'closed', closedAt: '2026-02-01T00:00:00.000Z' },
+    { jobId: 'unknown', url: 'https://boards.greenhouse.io/acme/jobs/103', role: 'Engineer', livenessStatus: 'unknown', closedAt: null },
+  ];
+  const { store, patches } = sweepStore(jobs);
+  let calls = 0;
+  const summary = await runJobLivenessSweep({}, {
+    store, limit: 10, log() {}, sleep: async () => {},
+    fetchImpl: async () => { calls += 1; return new Response('', { status: 429, headers: { 'retry-after': '0' } }); },
+  });
+  assert.equal(calls, 3);
+  const byId = new Map(patches.map((patch) => [patch.jobId, patch]));
+  assert.equal(byId.get('open').status, 'open');
+  assert.equal(summary.reasons.ats_http_429_preserved, 2);
+  assert.equal(byId.get('open').closedAt, null);
+  assert.equal(byId.get('closed').status, 'closed');
+  assert.equal(byId.get('closed').closedAt, jobs[1].closedAt);
+  assert.equal(byId.get('unknown').status, 'unknown');
+  assert.equal(summary.reasons.ats_http_429, 1);
+});
+
+test('subrequest exhaustion leaves the failed and unstarted jobs unwritten', async () => {
+  const jobs = [
+    { jobId: 'open', url: 'https://one.example/jobs/1', role: 'Engineer', livenessStatus: 'open', closedAt: null, lastCheckedAt: '2026-01-01T00:00:00.000Z' },
+    { jobId: 'closed', url: 'https://two.example/jobs/2', role: 'Engineer', livenessStatus: 'closed', closedAt: '2026-02-01T00:00:00.000Z', lastCheckedAt: '2026-01-01T00:00:00.000Z' },
+    { jobId: 'untouched', url: 'https://three.example/jobs/3', role: 'Engineer', livenessStatus: 'open', closedAt: null, lastCheckedAt: '2026-01-01T00:00:00.000Z' },
+  ];
+  const { store, records, patches } = sweepStore(jobs);
+  let calls = 0;
+  const summary = await runJobLivenessSweep({}, {
+    store, limit: 10, concurrency: 1, log() {},
+    fetchImpl: async () => { calls += 1; throw new Error('Too many subrequests'); },
+  });
+  assert.equal(calls, 1);
+  assert.equal(summary.checked, 0);
+  assert.deepEqual(patches, []);
+  for (const job of jobs) {
+    assert.equal(records.get(job.jobId).livenessStatus, job.livenessStatus);
+    assert.equal(records.get(job.jobId).lastCheckedAt, job.lastCheckedAt);
+  }
+});
+
+test('sweep caps concurrent requests to the same host', async () => {
+  const jobs = [1, 2, 3].map((id) => ({
+    jobId: `generic-${id}`,
+    url: `https://same.example/jobs/${id}`,
+    role: 'Engineer',
+    livenessStatus: 'unknown',
+  }));
+  const { store } = sweepStore(jobs);
+  let active = 0;
+  let maxActive = 0;
+  await runJobLivenessSweep({}, {
+    store, limit: 10, concurrency: 4, log() {},
+    fetchImpl: async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return new Response('<html>no matching role</html>', { status: 200 });
+    },
+  });
+  assert.equal(maxActive, 1);
 });
