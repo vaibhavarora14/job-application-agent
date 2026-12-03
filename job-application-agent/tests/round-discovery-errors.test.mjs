@@ -135,4 +135,13 @@ test('unknown lead fields list the allowed accounting keys (#296)', () => {
     }),
     /Unknown accounting field: notes\. Allowed: version, type, id, roundId, sourceId, url, company, role, employerJobId, disposition, observedAt, evidence, applicationId, supersedes\./,
   );
+  assert.throws(
+    () => validateLead(42),
+    (error) => {
+      assert.match(error.message, /Accounting event must be a single JSON object with allowed fields:/);
+      assert.match(error.message, /roundId, sourceId, url, company, role, employerJobId, disposition, observedAt, evidence/);
+      assert.match(error.message, /Supported batch commands accept a JSON array of these objects/);
+      return true;
+    },
+  );
 });

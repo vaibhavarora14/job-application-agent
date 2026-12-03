@@ -444,6 +444,19 @@ test('submission telemetry accepts integer-valued counts from numeric strings', 
   }
 });
 
+test('round lead batch errors describe the expected accounting object shape', async (t) => {
+  const { directory, run } = await cliFixture(t);
+  const started = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.equal(started.status, 0, started.stderr);
+  const invalidBatch = run(['round', 'lead', '--stdin'], [42]);
+  assert.notEqual(invalidBatch.status, 0);
+  assert.match(invalidBatch.stderr, /leads\[0\]: Accounting event must be a single JSON object with allowed fields:/);
+  assert.match(invalidBatch.stderr, /roundId, sourceId, url, company, role, employerJobId, disposition, observedAt, evidence/);
+  assert.match(invalidBatch.stderr, /Supported batch commands accept a JSON array of these objects/);
+  assert.doesNotMatch(invalidBatch.stderr, /\b42\b/);
+  assert.equal((await readFile(join(directory, 'discovery.ndjson'), 'utf8').catch(() => '')).trim(), '');
+});
+
 test('round source maps leadsReviewed and coverage status aliases', () => {
   const searched = normalizeSourceCoverage({
     roundId: 'round-1',

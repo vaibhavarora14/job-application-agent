@@ -33,7 +33,9 @@ export function leadObservedAt(value, now = new Date()) {
   return coerceIsoDateTime(value, 'observedAt', now);
 }
 function object(input, allowed) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Accounting event must be an object.');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error(`Accounting event must be a single JSON object with allowed fields: ${allowed.join(', ')}. Supported batch commands accept a JSON array of these objects.`);
+  }
   for (const key of Object.keys(input)) if (!allowed.includes(key)) throw new Error(`Unknown accounting field: ${key}. Allowed: ${allowed.join(', ')}.`);
 }
 export function canonicalUrl(value) {
