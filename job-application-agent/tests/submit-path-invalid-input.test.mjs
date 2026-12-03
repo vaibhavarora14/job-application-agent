@@ -22,6 +22,7 @@ import {
   skillErrorProperties,
   validateLedgerEntry,
   validateProfile,
+  validateSubmissionTelemetry,
 } from '../scripts/job-application.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
@@ -393,6 +394,17 @@ test('attention add maps canonicalUrl and confirm-location', () => {
   });
   assert.equal(pause.url, 'https://jobs.example.com/role');
   assert.deepEqual(pause.requiredActions, ['verify-claim']);
+});
+
+test('submission telemetry accepts integer-valued counts from numeric strings', () => {
+  assert.deepEqual(validateSubmissionTelemetry({ fieldsFilled: '8', shortAnswerCount: '2.0', resumeUploaded: false }), {
+    fieldsFilled: 8,
+    shortAnswerCount: 2,
+    resumeUploaded: false,
+  });
+  for (const fieldsFilled of ['8.5', '-1', '501', 'private-value']) {
+    assert.throws(() => validateSubmissionTelemetry({ fieldsFilled }), /entry\.telemetry\.fieldsFilled must be an integer from 0 to 500/);
+  }
 });
 
 test('round source maps leadsReviewed and coverage status aliases', () => {

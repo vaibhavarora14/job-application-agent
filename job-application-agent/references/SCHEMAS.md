@@ -111,7 +111,7 @@ Add only after visible success confirmation. `ledger add` reports every invalid 
 
 Minimal valid live entry:
 
-If `id` is omitted or empty and `url` / `jobUrl` is a valid HTTP(S) URL, the CLI derives the same stable 180-character application slug used by attention. A caller-supplied overlong ID is rejected with its length and the maximum; it is never truncated.
+If `id` is omitted or empty and `url` / `jobUrl` is a valid HTTP(S) URL, the CLI derives the same stable 180-character application slug used by attention. A caller-supplied overlong ID is rejected with its length and the maximum; it is never truncated. `telemetry.fieldsFilled` accepts an integer-valued numeric string as an integer count from 0 to 500. It is never inferred when live submission telemetry is missing.
 
 ```json
 {
