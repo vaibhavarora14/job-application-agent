@@ -1,0 +1,169 @@
+name: Nightly security
+
+# Nightly security pass for this public repository (standard GitHub-hosted runners are free).
+# Report-only: nothing here is a required check; `quality-gate` in validate.yml is unchanged.
+# The nightly CLI matrix and site E2E runs live in ci-matrix.yml and site-e2e.yml (their own
+# schedules); this workflow adds the scans that are too slow or noisy for every PR:
+#
+# - codeql-full: CodeQL over the whole repository with the security-and-quality suite
+#   (validate.yml runs the default suite only when code paths change). Results are summarized
+#   in the job summary and NOT uploaded, so no code scanning alerts are added.
+# - npm-audit: production and full dependency audits for the CLI and site lockfiles, with a
+#   per-package table of dev/build-only advisories. Fails only on a CRITICAL advisory in
+#   production dependencies; everything else is reported.
+#
+# No secrets, deploys or publishes.
+
+on:
+  schedule:
+    # 04:00 IST nightly.
+    - cron: '30 22 * * *'
+  workflow_dispatch:
+  pull_request:
+    # Only when this workflow itself changes, to prove it on the PR.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/nightly-security.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  codeql-full:
+    name: codeql-full
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+      - name: Analyze
+        uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4
+        with:
+          category: nightly-security-and-quality
+          # Report-only: findings go to the job summary, not to code scanning alerts, so this
+          # pass adds no alerts to the Security tab. The existing validate.yml CodeQL job still uploads.
+          upload: never
+          output: codeql-results
+      - name: Summarize findings
+        if: always()
+        shell: bash
+        run: |
+          node - <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const dir = 'codeql-results';
+          const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.sarif')) : [];
+          const counts = new Map();
+          let total = 0;
+          const findings = [];
+          for (const file of files) {
+            const sarif = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+            for (const run of sarif.runs ?? []) for (const result of run.results ?? []) {
+              total += 1;
+              const key = `${result.level ?? 'warning'} ${result.ruleId}`;
+              counts.set(key, (counts.get(key) ?? 0) + 1);
+              const where = result.locations?.[0]?.physicalLocation;
+              findings.push(`${result.ruleId} ${where?.artifactLocation?.uri ?? '?'}:${where?.region?.startLine ?? '?'}`);
+            }
+          }
+          console.log(`### CodeQL security-and-quality: ${total} findings`);
+          console.log('');
+          for (const [key, n] of [...counts].sort((a, b) => b[1] - a[1])) console.log(`- ${key}: ${n}`);
+          console.log('');
+          console.log('<details><summary>Locations</summary>');
+          console.log('');
+          for (const line of findings.sort().slice(0, 200)) console.log(`- ${line}`);
+          console.log('');
+          console.log('</details>');
+          JS
+
+  npm-audit:
+    name: npm-audit (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [., site]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - name: Audit dependencies
+        shell: bash
+        working-directory: ${{ matrix.dir }}
+        run: |
+          summary() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s).metadata?.vulnerabilities??{};console.log(`critical ${v.critical??0}, high ${v.high??0}, moderate ${v.moderate??0}, low ${v.low??0}`)})'; }
+          prod="$(npm audit --omit=dev --json --package-lock-only || true)"
+          all="$(npm audit --json --package-lock-only || true)"
+          {
+            echo "### npm audit: ${{ matrix.dir }}"
+            echo ""
+            echo "- production deps: $(printf '%s' "$prod" | summary)"
+            echo "- all deps (incl. build/dev tooling): $(printf '%s' "$all" | summary)"
+            echo ""
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # Dev/build-only advisories (in the full audit but not the production one), with package,
+          # severity, advisory and fix, so the report is actionable without a local re-run (#349).
+          printf '%s' "$prod" > "$RUNNER_TEMP/audit-prod.json"
+          printf '%s' "$all" > "$RUNNER_TEMP/audit-all.json"
+          node - "$RUNNER_TEMP/audit-prod.json" "$RUNNER_TEMP/audit-all.json" <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          const fs = require('node:fs');
+          const read = (f) => {
+            try {
+              const vulnerabilities = JSON.parse(fs.readFileSync(f, 'utf8'))?.vulnerabilities;
+              return vulnerabilities && typeof vulnerabilities === 'object' && !Array.isArray(vulnerabilities) ? vulnerabilities : {};
+            } catch { return {}; }
+          };
+          const prod = read(process.argv[2]);
+          const all = read(process.argv[3]);
+          const rank = { critical: 0, high: 1, moderate: 2, low: 3, info: 4 };
+          const cell = (v) => String(v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+          const advisoryKey = (x) => x.source ?? x.url ?? x.title;
+          const advisoryObjects = (v) => (Array.isArray(v?.via) ? v.via : [])
+            .filter((x) => x && typeof x === 'object' && !Array.isArray(x) && advisoryKey(x) != null);
+          const rows = Object.values(all).map((v) => {
+            const fullAdvisories = advisoryObjects(v);
+            const prodEntry = prod[v.name];
+            if (!prodEntry) return { ...v, shownAdvisories: fullAdvisories, showStrings: true };
+            const prodKeys = new Set(advisoryObjects(prodEntry).map(advisoryKey));
+            const extras = [...new Map(fullAdvisories.map((x) => [advisoryKey(x), x]))]
+              .filter(([key]) => !prodKeys.has(key)).map(([, x]) => x);
+            return extras.length ? { ...v, shownAdvisories: extras, showStrings: false } : null;
+          }).filter(Boolean)
+            .sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.name.localeCompare(b.name));
+          console.log(`<details><summary>Dev/build-only advisories: ${rows.length}</summary>`);
+          console.log('');
+          if (rows.length) {
+            console.log('| Package | Severity | Range | Advisory | Fix |');
+            console.log('|---|---|---|---|---|');
+            for (const v of rows.slice(0, 100)) {
+              const advisories = v.shownAdvisories
+                .map((x) => (x.url ? `[${cell(x.title ?? x.url)}](${x.url})` : cell(x.title ?? x.source))).join('<br>')
+                || (v.showStrings ? `via ${(Array.isArray(v.via) ? v.via : []).filter((x) => typeof x === 'string').map(cell).join(', ')}` : '');
+              const fix = v.fixAvailable === true ? 'yes' : v.fixAvailable ? `${cell(v.fixAvailable.name)}@${cell(v.fixAvailable.version)}${v.fixAvailable.isSemVerMajor ? ' (major)' : ''}` : 'no';
+              console.log(`| ${cell(v.name)} | ${v.severity} | ${cell(v.range ?? '')} | ${advisories} | ${fix} |`);
+            }
+          }
+          console.log('');
+          console.log('</details>');
+          console.log('');
+          JS
+          npm audit --omit=dev --package-lock-only || true
+          # Gate (report-only workflow): only a critical production advisory fails the job.
+          npm audit --omit=dev --package-lock-only --audit-level=critical

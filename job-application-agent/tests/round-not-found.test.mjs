@@ -51,3 +51,28 @@ test('round status with an unknown roundId lists the open round instead of a bar
   assert.match(missing.stderr, /Application round was not found: no round "round-does-not-exist"/);
   assert.ok(missing.stderr.includes(`${roundId} (open)`), missing.stderr);
 });
+
+// #342: round-state errors are recoverable usage mistakes with a next command, not internal_error.
+test('round-state errors classify as invalid_input / usage and name round start', async () => {
+  const { noRoundStartedError } = await import('../scripts/outreach-round.mjs');
+  const { telemetryErrorCode, telemetryErrorCategory } = await import('../scripts/job-application.mjs');
+  const errors = [
+    noRoundStartedError(),
+    roundNotFoundError([], null),
+    roundNotFoundError([{ type: 'started', roundId: 'r-open' }], 'r-typo'),
+  ];
+  for (const error of errors) {
+    assert.equal(telemetryErrorCode(error), 'invalid_input', error.message);
+    assert.equal(telemetryErrorCategory(error), 'usage', error.message);
+    assert.match(error.message, /round start --stdin/);
+  }
+  assert.match(errors[0].message, /^No application round has been started\. Start one with round start --stdin/);
+});
+
+test('round status with no rounds exits 1 and names the command that starts one', async (t) => {
+  const env = await cliEnv(t);
+  const missing = cli(env, ['round', 'status']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /No application round has been started\. Start one with round start --stdin/);
+  assert.match(missing.stderr, /round status/);
+});

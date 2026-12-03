@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Jobs feed: the liveness checker retries throttling and bot walls, and handles Workday, Reddit careers and JobStreet/SEEK.** 403/406/429/999 are retried twice with backoff (honouring `Retry-After`, max 10 s) and stay `unknown` if they persist, never `closed`. A listed Greenhouse/Ashby/Lever/Workable posting with the job's id is now `open` even when the employer retitled it or its URL points at an embed or company page (`ats_open_retitled`). Workday jobs use the CXS JSON API (with the job page's session cookies after a 403), so a 404 closes them. `reddit.com/careers/<id>` is checked against Reddit's Greenhouse board, and JobStreet/SEEK's explicit expired-job marker closes a job. Telemetry relay only; not part of the npm package.
+
+## 3.8.15 — 1 Dec 2026
+
+- **CLI: a missing résumé names the next command, and the first-job guide imports the résumé first (#338).** "Canonical resume is not imported" now leads with the exact `resume import` command (or `resume import --stdin` with pasted text) before the recovery text, still as recoverable `upload_failed`. `firstJob` adds an ordered `steps` list and a `nextCommand` (résumé import, then `profile check` / `profile set --stdin`, then `score --stdin`, then review-each fill), and its instruction and printed guide say to import before profile or score.
+- **Windows: chmod failures under `%APPDATA%` no longer fail commands, and the Credential Manager read error names one next step (#339).** Owner-only `chmod` is best effort on win32 only (ignores `EPERM`/`EACCES`/`ENOTSUP`/`EINVAL`/`ENOSYS`) through a shared `restrictMode` helper; macOS and Linux still fail closed. `credential-read` failures stay `authentication_required` but say not to retry in the same shell, to run from the normal signed-in session (or unlock Credential Manager), then run `profile check`.
+- **CLI/Telemetry: round-state errors are recoverable usage errors (#342).** "No application round has been started" now names `round start --stdin`, and it and "Application round was not found" report `skill_error` as `invalid_input` / `usage` instead of `internal_error`. Exit code and the not-found text are unchanged.
+
+## 3.8.14 — 1 Dec 2026
+
+- **CI: marking a PR ready right after a push no longer cancels its CI.** Draft events get their own concurrency group, so a draft run can't cancel the ready run. Superseded PR runs are still cancelled; main pushes, deploys and publishes never are. Not part of the npm package.
 - **CLI/Telemetry: reclassify deliberate policy guard refusals as `policy_blocked` and remove residual submit-path `invalid_input` schema friction (#318).**
   - **Policy guards separated from `invalid_input`:** Skipped-job refusals, hard duplicates, same-company duplicate `NEW REQUISITION CONFIRMED` / `APPROVE SUBMIT` gates, active reapplication cooldowns and follow-up blocks, routine-auto non-`autoEligible` refusals, `round source` coverage refusals, and `round complete` gate refusals now classify as `errorCode: "policy_blocked"` (`errorCategory: "policy"`, `recoverable: true`) while preserving exit code `1` and exact `stderr` messages. Telemetry sends `policy_blocked` and falls back once on `400 invalid_event` (`rate_limited` / `submission`) for older relays.
   - **Piped stdin without `--stdin`:** Required-stdin commands accept non-empty piped stdin automatically when `--stdin` is omitted; empty/TTY calls still fail with the command's exact corrected `Usage (... missing --stdin)` hint.
