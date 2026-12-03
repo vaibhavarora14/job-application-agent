@@ -1088,6 +1088,23 @@ export function suggestDiscoverySourceIds(id, limit = 3) {
 export function knownDiscoverySourceId(value, label) {
   const id = sourceId(value, label);
   if (COMMUNITY_FEED_ALIASES.has(id)) return COMMUNITY_FEED_SOURCE_ID;
+  const sourceAliases = {
+    linkedin: 'linkedin-jobs-feed',
+    'direct-company': 'direct-company-careers',
+    direct: 'direct-company-careers',
+    careers: 'direct-company-careers',
+    company: 'direct-company-careers',
+    'company-site': 'direct-company-careers',
+    'company-website': 'direct-company-careers',
+    'careers-page': 'direct-company-careers',
+    'hacker-news': 'hacker-news-who-is-hiring',
+    hackernews: 'hacker-news-who-is-hiring',
+    hn: 'hacker-news-who-is-hiring',
+    workatastartup: 'yc-work-at-a-startup',
+    x: 'x-hiring-feed',
+    twitter: 'x-hiring-feed',
+  };
+  if (Object.hasOwn(sourceAliases, id)) return sourceAliases[id];
   if (SOURCE_CATALOG_IDS.has(id) || COMMUNITY_SOURCE_ID.test(id) || id === COMMUNITY_FEED_SOURCE_ID) return id;
   const suggestions = suggestDiscoverySourceIds(id);
   const hint = suggestions.length

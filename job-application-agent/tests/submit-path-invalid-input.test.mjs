@@ -768,7 +768,8 @@ test('round lead blocker, round source leadsFound, and community sourceId aliase
   for (const alias of ['community', 'community-feed', 'community-jobs', 'community-job-feed', 'sources-jobs']) {
     assert.equal(knownDiscoverySourceId(alias, 'coverage.sourceId'), 'community-jobs-feed');
   }
-  assert.throws(() => knownDiscoverySourceId('linkedin', 'lead.sourceId'), /Did you mean linkedin-jobs-feed\?/);
+  assert.equal(knownDiscoverySourceId('linkedin', 'lead.sourceId'), 'linkedin-jobs-feed');
+  assert.throws(() => knownDiscoverySourceId('linkdin', 'lead.sourceId'), /Did you mean linkedin-jobs-feed/);
   assert.throws(() => knownDiscoverySourceId('totally-made-up-board', 'coverage.sourceId'), /Allowed packaged IDs: .*community-jobs-feed/);
 
   const { directory, run } = await cliFixture(t);

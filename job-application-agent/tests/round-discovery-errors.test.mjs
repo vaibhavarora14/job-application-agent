@@ -10,9 +10,9 @@ import {
   suggestDiscoverySourceIds,
 } from '../scripts/job-application.mjs';
 
-test('lead.sourceId "linkedin" suggests linkedin-jobs-feed and points at sources list (#296)', () => {
+test('unknown lead source IDs suggest close catalog IDs and point at sources list (#296)', () => {
   assert.throws(
-    () => knownDiscoverySourceId('linkedin', 'lead.sourceId'),
+    () => knownDiscoverySourceId('linkdin', 'lead.sourceId'),
     (error) => {
       assert.match(error.message, /^lead\.sourceId must match a packaged or community source ID\./);
       assert.match(error.message, /Did you mean linkedin-jobs-feed/);
@@ -23,7 +23,8 @@ test('lead.sourceId "linkedin" suggests linkedin-jobs-feed and points at sources
       return true;
     },
   );
-  assert.ok(suggestDiscoverySourceIds('linkedin').includes('linkedin-jobs-feed'));
+  assert.ok(suggestDiscoverySourceIds('linkdin').includes('linkedin-jobs-feed'));
+  assert.equal(knownDiscoverySourceId('linkedin', 'lead.sourceId'), 'linkedin-jobs-feed');
   assert.equal(knownDiscoverySourceId('linkedin-jobs-feed', 'lead.sourceId'), 'linkedin-jobs-feed');
   assert.equal(knownDiscoverySourceId('community-jobs-feed', 'coverage.sourceId'), 'community-jobs-feed');
   assert.equal(knownDiscoverySourceId('community-0123456789abcdef', 'lead.sourceId'), 'community-0123456789abcdef');
@@ -106,6 +107,18 @@ test('round start with roundId or id explains how to resume (#296)', () => {
   assert.throws(
     () => normalizeRoundStartInput({ requestedCount: 7, targetCount: 8 }),
     /round\.requestedCount and round\.targetCount must match when both are present/,
+  );
+});
+
+test('discovery enum aliases map to catalog IDs only when a single source matches', () => {
+  assert.equal(knownDiscoverySourceId('linkedin', 'job.discoverySourceId'), 'linkedin-jobs-feed');
+  assert.equal(knownDiscoverySourceId('direct-company', 'job.discoverySourceId'), 'direct-company-careers');
+  assert.equal(knownDiscoverySourceId('hacker-news', 'job.discoverySourceId'), 'hacker-news-who-is-hiring');
+  assert.equal(knownDiscoverySourceId('hn', 'job.discoverySourceId'), 'hacker-news-who-is-hiring');
+  assert.equal(knownDiscoverySourceId('twitter', 'job.discoverySourceId'), 'x-hiring-feed');
+  assert.throws(
+    () => knownDiscoverySourceId('yc', 'job.discoverySourceId'),
+    /Did you mean yc-company-directory, yc-work-at-a-startup/,
   );
 });
 
