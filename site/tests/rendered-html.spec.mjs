@@ -18,14 +18,9 @@ function withoutRscReferences(html) {
   return html.replace(/\\"\$[A-Z@]?[0-9a-f]+\\"/g, '\\"\\"');
 }
 
-function htmlText(html) {
-  return html
-    .replace(/<[^>]*>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#x27;|&#39;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
+/** Test-only: recover the text of a command <code> block (span + wbr wrappers). */
+function commandMarkupText(html) {
+  return html.replace(/<\/?span\b[^>]*>/g, "").replace(/<wbr\s*\/?>/g, "");
 }
 
 test("price checks ignore Flight row references but still see real prices", () => {
@@ -594,7 +589,7 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     const commandBlocks = [...openHtml.matchAll(/<code>([\s\S]*?)<\/code>/g)]
       .map((match) => match[1])
       .filter((markup) => /class="[^"]*tok/.test(markup))
-      .map(htmlText);
+      .map(commandMarkupText);
     const commandMarkup = [...openHtml.matchAll(/<code>([\s\S]*?)<\/code>/g)]
       .map((match) => match[1])
       .filter((markup) => /class="[^"]*tok/.test(markup));
