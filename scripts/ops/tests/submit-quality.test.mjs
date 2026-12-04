@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { classifyEvents, isExcludedInstall, main, submitBody } from '../submit-quality.mjs';
+import { fileURLToPath } from 'node:url';
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/submit-events.json', import.meta.url)));
 test('install exclusions cover distinct id, version, domain and source', () => {
   for (const e of [{ distinct_id: 'myDEVinstall' }, { 'properties.skillVersion': 'dev-build' }, { 'properties.domain': 'localhost' }, { 'properties.installSource': 'internal' }]) assert.equal(isExcludedInstall(e), true);
@@ -22,5 +23,5 @@ test('missing PostHog key skips cleanly', async () => {
   assert.match(output, /SKIPPED: POSTHOG_PERSONAL_API_KEY not configured/);
 });
 test('events-file dry run exercises fixture without a network request', async () => {
-  assert.equal(await main(['--dry-run', '--events-file', new URL('./fixtures/submit-events.json', import.meta.url).pathname], { fetcher: () => { throw new Error('network used'); } }), 0);
+  assert.equal(await main(['--dry-run', '--events-file', fileURLToPath(new URL('./fixtures/submit-events.json', import.meta.url))], { fetcher: () => { throw new Error('network used'); } }), 0);
 });
