@@ -75,7 +75,9 @@ test('emitted apply, platforms, and site copy commands include a valid --source=
     ...(await readSiteAppSources(path.join(siteRoot, 'app'))),
   ];
   let checked = 0;
-  for (const [label, text] of sources) {
+  for (const [label, rawText] of sources) {
+    // Windows checkouts may use CRLF; normalise so the command regex does not capture a trailing \r.
+    const text = rawText.replaceAll('\r\n', '\n');
     const expectedTag = expectedByPath.get(label.replaceAll(path.sep, '/')) ?? null;
     let fileMatches = 0;
     for (const match of text.matchAll(NPX_PUBLIC_COMMAND)) {
