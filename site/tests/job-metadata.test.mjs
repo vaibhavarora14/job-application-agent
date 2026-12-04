@@ -395,6 +395,15 @@ test('pay bands: CSS keeps the name muted and the range bold and unsplittable', 
   assert.doesNotMatch(rule('payBand'), /nowrap/);
 });
 
+test('job detail command text wraps long URLs without splitting short tokens', async () => {
+  const css = await readFile(new URL('../app/jobs/jobs.module.css', import.meta.url), 'utf8');
+  const commandCode = css.match(/\.cmd code\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(commandCode, /overflow-wrap:\s*anywhere/);
+  assert.match(commandCode, /word-break:\s*normal/);
+  assert.match(commandCode, /white-space:\s*pre-wrap/);
+  assert.doesNotMatch(commandCode, /word-break:\s*break-all/);
+});
+
 test('JSON-LD emits baseSalary and address subfields only when the source stated them', () => {
   const salary = { min: 130000, max: 195000, annualMin: 130000, annualMax: 195000, currency: 'USD', period: 'year', kind: 'base', label: '$130K–$195K USD', isEstimated: false, source: 'employer' };
   const job = {

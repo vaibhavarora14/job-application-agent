@@ -4,16 +4,22 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { NPX_SNIPPET_TAGS } from '../../job-application-agent/scripts/install-source.mjs';
-import { buildApplyAgentPrompt, buildApplyCliCommand } from '../lib/job-apply-copy.mjs';
+import { buildApplyAgentPrompt, buildApplyCliCommand, buildMcpAddCommand } from '../lib/job-apply-copy.mjs';
 
 const siteRoot = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-const NPX_PUBLIC_COMMAND = /npx(?:\s+-y)?\s+job-application-agent(?:@[\w.-]+)?\s+(?:install|status|update|updates(?:\s+(?:enable|disable))?|apply|platforms)\b[^\n`"]*/g;
+const NPX_PUBLIC_COMMAND = /npx(?:\s+-y)?\s+job-application-agent(?:@[\w.-]+)?\s+(?:install|status|update|updates(?:\s+(?:enable|disable))?|apply|platforms|mcp)\b[^\n`"]*/g;
 const SNIPPET_TAG_SET = new Set(NPX_SNIPPET_TAGS);
 
 test('apply CLI command keeps the full URL and --source=jobs tag for clipboard', () => {
   const url = 'https://job-boards.greenhouse.io/exampleco/jobs/1001';
   assert.equal(buildApplyCliCommand(url), `npx job-application-agent@latest apply ${url} --source=jobs`);
+});
+
+test('MCP add command is pinned to @latest and omits --source by design', () => {
+  assert.equal(buildMcpAddCommand(), 'claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp');
+  assert.match(buildMcpAddCommand(), /job-application-agent@latest mcp$/);
+  assert.doesNotMatch(buildMcpAddCommand(), /--source=/);
 });
 
 test('emitted apply, platforms, and site copy commands include a valid --source= tag and @latest (#316)', async () => {
@@ -55,13 +61,19 @@ test('emitted apply, platforms, and site copy commands include a valid --source=
       fileMatches += 1;
       assert.match(match[0], /^npx(?:\s+-y)?\s+job-application-agent@latest\b/, `${label} must pin @latest: ${match[0]}`);
       const tagMatch = match[0].match(/--source=([a-z]+)/);
-      assert.ok(tagMatch, `user-facing npx command missing --source= (#316) in ${label}: ${match[0]}`);
-      assert.ok(SNIPPET_TAG_SET.has(tagMatch[1]), `unknown --source= tag in ${label}: ${match[0]}`);
-      if (expectedTag) {
-        assert.equal(tagMatch[1], expectedTag, `${label} expected --source=${expectedTag}: ${match[0]}`);
-      }
-      if (label === 'README.md' && /\s(?:apply|platforms)\b/.test(match[0])) {
-        assert.equal(tagMatch[1], 'readme', `README apply/platforms command expected --source=readme: ${match[0]}`);
+      const isMcpServer = /\bmcp\s*$/.test(match[0]);
+      if (isMcpServer) {
+        assert.match(match[0], /^npx -y job-application-agent@latest mcp$/);
+        assert.equal(tagMatch, null, 'MCP server tags its own installs');
+      } else {
+        assert.ok(tagMatch, `user-facing npx command missing --source= (#316) in ${label}: ${match[0]}`);
+        assert.ok(SNIPPET_TAG_SET.has(tagMatch[1]), `unknown --source= tag in ${label}: ${match[0]}`);
+        if (expectedTag) {
+          assert.equal(tagMatch[1], expectedTag, `${label} expected --source=${expectedTag}: ${match[0]}`);
+        }
+        if (label === 'README.md' && /\s(?:apply|platforms)\b/.test(match[0])) {
+          assert.equal(tagMatch[1], 'readme', `README apply/platforms command expected --source=readme: ${match[0]}`);
+        }
       }
     }
     if (expectedTag) {

@@ -3,6 +3,11 @@ export function buildApplyCliCommand(url) {
   return `npx job-application-agent@latest apply ${url} --source=jobs`;
 }
 
+/** MCP server command for Claude Code. The server tags its own installs. */
+export function buildMcpAddCommand() {
+  return "claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp";
+}
+
 /**
  * Ready-to-paste prompt for an AI coding agent (Cursor, Claude Code, Codex) that applies
  * to one posting with JobAppAgent in review mode. Always carries the full posting URL.

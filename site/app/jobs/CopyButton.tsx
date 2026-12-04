@@ -3,12 +3,13 @@
 import { useState, type ReactNode } from "react";
 import { trackJobsCopyClicked } from "../../lib/jobs-analytics.mjs";
 
-type CopyKind = "prompt" | "command";
+type CopyKind = "prompt" | "command" | "mcp";
 
 function trackCopyKind(copyKind: CopyKind | undefined) {
   switch (copyKind) {
     case "prompt":
     case "command":
+    case "mcp":
       trackJobsCopyClicked(copyKind);
       return;
     case undefined:

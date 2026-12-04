@@ -360,6 +360,7 @@ test("copy clicks send copyKind only — never clipboard contents", async () => 
   const captured = [];
   const prompt = "Apply to this role with JobAppAgent\nURL: https://boards.greenhouse.io/exampleco/jobs/1001";
   assert.equal(isJobsCopyKind(JOBS_COPY_KINDS.PROMPT), true);
+  assert.equal(isJobsCopyKind(JOBS_COPY_KINDS.MCP), true);
   const result = await captureJobsCopyClicked({
     apiKey: "phc_public",
     copyKind: JOBS_COPY_KINDS.COMMAND,
@@ -377,6 +378,18 @@ test("copy clicks send copyKind only — never clipboard contents", async () => 
   assert.equal(JSON.stringify(captured).includes(prompt), false);
   assert.equal(JSON.stringify(captured).includes("writeText"), false);
 
+  const mcpResult = await captureJobsCopyClicked({
+    apiKey: "phc_public",
+    copyKind: JOBS_COPY_KINDS.MCP,
+    pathname: "/jobs/example-slug",
+    origin: "https://jobappagent.com",
+    distinctId: DISTINCT,
+    fetchFn: fetchRecorder(captured),
+  });
+  assert.equal(mcpResult.ok, true);
+  assert.equal(captured[1].body.event, JOBS_EVENTS.COPY_CLICKED);
+  assert.equal(captured[1].body.properties.copyKind, "mcp");
+
   const skipped = await captureJobsCopyClicked({
     apiKey: "phc_public",
     // @ts-expect-error runtime guard
@@ -387,7 +400,7 @@ test("copy clicks send copyKind only — never clipboard contents", async () => 
     fetchFn: fetchRecorder(captured),
   });
   assert.deepEqual(skipped, { ok: false, skipped: true });
-  assert.equal(captured.length, 1);
+  assert.equal(captured.length, 2);
 });
 
 test("classification reads allowlisted UTM locally and events get a derived label only", () => {
@@ -564,4 +577,5 @@ test("CopyButton tracks before clipboard write and JobDetail still passes copyKi
   assert.ok(trackAt < clipboardAt, "jobs_copy_clicked must fire before clipboard I/O");
   assert.match(detail, /copyKind="prompt"/);
   assert.match(detail, /copyKind="command"/);
+  assert.match(detail, /copyKind="mcp"/);
 });

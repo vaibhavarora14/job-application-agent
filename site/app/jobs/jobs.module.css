@@ -1170,6 +1170,18 @@
   margin-bottom: 4px;
 }
 
+.cmdBlock + .cmdBlock {
+  margin-top: 12px;
+}
+
+.cmdLabel {
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--j-body);
+}
+
 .pv summary {
   list-style: none;
   display: flex;
@@ -1218,8 +1230,28 @@
   padding: 8px 0;
   font: 400 12.5px/19px var(--font-mono), ui-monospace, monospace;
   color: var(--j-ink);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
   white-space: pre-wrap;
+}
+
+.tok {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.setupLink {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--j-body);
+}
+
+.setupLink a {
+  color: var(--j-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* Phone/tablet apply bar: Copy prompt (primary) + Open posting (secondary). */

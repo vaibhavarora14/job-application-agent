@@ -1,5 +1,5 @@
 import Link from "../components/SiteLink";
-import type { CSSProperties, ReactNode } from "react";
+import { Fragment, type CSSProperties, type ReactNode } from "react";
 import {
   channelLabel,
   employerPostedAt,
@@ -9,7 +9,7 @@ import {
   payRows,
 } from "../../lib/live-jobs.mjs";
 import { isAgentReadyChannel, workplaceLabel } from "../../lib/jobs-board-query.mjs";
-import { buildApplyAgentPrompt, buildApplyCliCommand } from "../../lib/job-apply-copy.mjs";
+import { buildApplyAgentPrompt, buildApplyCliCommand, buildMcpAddCommand } from "../../lib/job-apply-copy.mjs";
 import { serializeJsonLd } from "../../lib/json-ld.mjs";
 import { CopyButton } from "./CopyButton";
 import { AgentReadyChip, JobRow } from "./JobRow";
@@ -61,6 +61,15 @@ function AgentReadyMark({ channel }: { channel: string }) {
 function employmentLabel(value: string | null | undefined) {
   if (!value) return "";
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function CmdText({ text }: { text: string }) {
+  return text.split(" ").map((token, index) => (
+    <Fragment key={index}>
+      {index > 0 ? " " : null}
+      <span className={styles.tok}>{token}</span>
+    </Fragment>
+  ));
 }
 
 /** "Open posting on Ashby"; generic when the source is not a named ATS. */
@@ -133,10 +142,11 @@ function Facts({ job }: { job: BoardJob }) {
 function ApplyCard({ job }: { job: BoardJob }) {
   const prompt = buildApplyAgentPrompt(job);
   const cli = buildApplyCliCommand(job.url);
+  const mcp = buildMcpAddCommand();
   const agentReady = isAgentReadyChannel(job.applicationChannel);
   return (
     <div className={styles.railCard}>
-      <h2 className={styles.railTitle}>Apply with your agent</h2>
+      <h2 className={styles.railTitle}>Use with your agent</h2>
       <h2 className={styles.howTitle}>How applying works</h2>
       <p className={styles.railLead}>{agentReady ? READY_LEAD : OTHER_HOST_LEAD}</p>
       <div className={styles.railActions}>
@@ -165,15 +175,26 @@ function ApplyCard({ job }: { job: BoardJob }) {
         </details>
         <details className={styles.pv}>
           <summary>
-            Prefer the terminal?
+            Set up or use another way
             <ChevronIcon />
           </summary>
-          <div className={styles.cmd}>
-            <code>{cli}</code>
-            <CopyButton value={cli} ariaLabel="Copy command" copyKind="command" icon={<CopyIcon />} className={styles.iconBtn} />
+          <div className={styles.cmdBlock}>
+            <p className={styles.cmdLabel}>Terminal</p>
+            <div className={styles.cmd}>
+              <code><CmdText text={cli} /></code>
+              <CopyButton value={cli} ariaLabel="Copy command" copyKind="command" icon={<CopyIcon />} className={styles.iconBtn} />
+            </div>
+          </div>
+          <div className={styles.cmdBlock}>
+            <p className={styles.cmdLabel}>MCP server</p>
+            <div className={styles.cmd}>
+              <code><CmdText text={mcp} /></code>
+              <CopyButton value={mcp} ariaLabel="Copy MCP command" copyKind="mcp" icon={<CopyIcon />} className={styles.iconBtn} />
+            </div>
           </div>
         </details>
       </div>
+      <p className={styles.setupLink}><Link href="/platforms">No agent yet? Pick your agent and follow its setup guide.</Link></p>
     </div>
   );
 }
@@ -272,7 +293,7 @@ export function JobDetail({
                 <ExternalIcon />
               </a>
             </article>
-            <aside className={styles.rail} aria-label="Apply with your agent">
+            <aside className={styles.rail} aria-label="Use with your agent">
               <ApplyCard job={job} />
             </aside>
           </div>
