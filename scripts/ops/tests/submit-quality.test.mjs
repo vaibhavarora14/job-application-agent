@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { classifyEvents, isExcludedInstall, main, submitBody } from '../submit-quality.mjs';
+import { classifyEvents, fetchEvents, isExcludedInstall, main, prop, submitBody } from '../submit-quality.mjs';
 import { fileURLToPath } from 'node:url';
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/submit-events.json', import.meta.url)));
 test('install exclusions cover distinct id, version, domain and source', () => {
@@ -19,6 +19,25 @@ test('classifies event counts, buckets, telemetry and group aggregates without f
   assert.deepEqual(result.groups.map(x => x.reason).sort(), ['bucket-under-1s','bucket-unknown','telemetry-missing']);
   assert.ok(result.groups.every(x => x.installPrefix.length <= 8));
   assert.doesNotMatch(submitBody(result), /installA123456789|normal-install-1/);
+});
+test('reads bare PostHog fields and preserves real values in flagged groups', () => {
+  const healthy = classifyEvents([{ distinct_id: 'abcdef123456', telemetrySupplied: true, skillVersion: '3.8.16', ats: 'ashby', durationBucket: '5-30s' }]);
+  assert.equal(healthy.flagged, 0);
+  const flagged = classifyEvents([{ distinct_id: 'abcdef123456', telemetrySupplied: true, skillVersion: '3.8.16', ats: 'ashby', durationBucket: 'unknown' }]);
+  assert.deepEqual([flagged.groups[0].skillVersion, flagged.groups[0].ats], ['3.8.16', 'ashby']);
+  assert.equal(classifyEvents([{ distinct_id: 'abcdef123456', properties: { telemetrySupplied: true, skillVersion: '3.8.16', ats: 'ashby', durationBucket: '5-30s' } }]).flagged, 0);
+  assert.equal(classifyEvents([{ distinct_id: 'abcdef123456', 'properties.telemetrySupplied': true, 'properties.skillVersion': '3.8.16', 'properties.ats': 'ashby', 'properties.durationBucket': '5-30s' }]).flagged, 0);
+  assert.equal(prop({ telemetrySupplied: false, properties: { telemetrySupplied: true } }, 'telemetrySupplied'), false);
+});
+test('fetchEvents maps qualified and bare result columns to stable property keys', async () => {
+  const { events } = await fetchEvents({ apiKey: 'test', fetcher: async () => ({ ok: true, json: async () => ({ columns: ['distinct_id', 'properties.skillVersion', 'telemetrySupplied', 'durationBucket', 'ats'], results: [['abcdef12', '3.8.16', true, '5-30s', 'ashby']] }) }) });
+  assert.equal(prop(events[0], 'skillVersion'), '3.8.16');
+  assert.equal(prop(events[0], 'telemetrySupplied'), true);
+  assert.equal(classifyEvents(events).flagged, 0);
+});
+test('telemetry false encodings are flagged while true encodings are accepted', () => {
+  for (const telemetrySupplied of [false, 'false', 'FALSE', '0']) assert.equal(classifyEvents([{ telemetrySupplied, durationBucket: '5-30s' }]).flagged, 1);
+  for (const telemetrySupplied of [true, 'true', 'TRUE', '1']) assert.equal(classifyEvents([{ telemetrySupplied, durationBucket: '5-30s' }]).flagged, 0);
 });
 test('missing PostHog key skips cleanly', async () => {
   const old = process.env.POSTHOG_PERSONAL_API_KEY;

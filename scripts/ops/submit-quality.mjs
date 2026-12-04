@@ -6,17 +6,20 @@ import { commentAlert, dryRun, findOpenAlert, isDryRun, openAlert, withMarkers }
 
 export const PROJECT_ID = 556627;
 export const POSTHOG_HOST = 'https://us.posthog.com';
-export const QUERY = `SELECT distinct_id, timestamp, properties.skillVersion, properties.ats, properties.telemetrySupplied, properties.durationBucket, properties.entryOrigin, properties.domain, properties.installSource FROM events WHERE event = 'application_submitted' AND timestamp > now() - INTERVAL 24 HOUR LIMIT 5000`;
+export const QUERY = `SELECT distinct_id, timestamp, properties.skillVersion AS skillVersion, properties.ats AS ats, properties.telemetrySupplied AS telemetrySupplied, properties.durationBucket AS durationBucket, properties.entryOrigin AS entryOrigin, properties.domain AS domain, properties.installSource AS installSource FROM events WHERE event = 'application_submitted' AND timestamp > now() - INTERVAL 24 HOUR LIMIT 5000`;
 const matches = (value, pattern) => pattern.test(String(value ?? '').toLowerCase());
 // Delimited markers so production sources like `npx-latest` are not excluded by a bare /test/.
 const MARKER = /(?:^|[._/-])(?:dev|test|internal|fixture|simulator|staging)(?:[._/-]|$)/;
 export function isExcludedInstall(event) {
   return matches(event.distinct_id, /internal|test|simulator|staging|example|fixture|dev/) ||
-    matches(event['properties.skillVersion'] ?? event.properties?.skillVersion, MARKER) ||
-    matches(event['properties.domain'] ?? event.properties?.domain, /example|localhost|127\.0\.0\.1|fixture|test/) ||
-    matches(event['properties.installSource'] ?? event.properties?.installSource, MARKER);
+    matches(prop(event, 'skillVersion'), MARKER) ||
+    matches(prop(event, 'domain'), /example|localhost|127\.0\.0\.1|fixture|test/) ||
+    matches(prop(event, 'installSource'), MARKER);
 }
-const prop = (e, name) => e[`properties.${name}`] ?? e.properties?.[name];
+export function prop(event, name) {
+  for (const value of [event[name], event[`properties.${name}`], event.properties?.[name]]) if (value !== undefined) return value;
+  return undefined;
+}
 export function classifyEvents(events, { hasMore = false } = {}) {
   const excluded = events.filter(isExcludedInstall);
   const eligible = events.filter(e => !isExcludedInstall(e));
@@ -27,7 +30,8 @@ export function classifyEvents(events, { hasMore = false } = {}) {
     const reasons = [];
     const telemetry = prop(event, 'telemetrySupplied');
     const bucket = prop(event, 'durationBucket');
-    if (telemetry === false || telemetry == null) reasons.push('telemetry-missing');
+    const normalizedTelemetry = typeof telemetry === 'string' ? telemetry.toLowerCase() : telemetry;
+    if (![true, false, 'true', 'false', '1', '0'].includes(normalizedTelemetry) || normalizedTelemetry === false || normalizedTelemetry === 'false' || normalizedTelemetry === '0') reasons.push('telemetry-missing');
     if (bucket === 'unknown') reasons.push('bucket-unknown');
     if (bucket === 'under-1s') reasons.push('bucket-under-1s');
     if (reasons.length) flagged.push({ skillVersion: String(prop(event, 'skillVersion') ?? 'unknown'), ats: String(prop(event, 'ats') ?? 'unknown'), id: String(event.distinct_id ?? '').slice(0, 8) || 'unknown', reasons });
@@ -48,10 +52,13 @@ export async function fetchEvents({ apiKey, host = process.env.POSTHOG_HOST || P
   const response = await fetcher(`${host}/api/projects/${PROJECT_ID}/query/`, { method: 'POST', headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ query: { kind: 'HogQLQuery', query: QUERY } }) });
   if (!response.ok) throw new Error(`PostHog query failed with HTTP ${response.status}`);
   const json = await response.json();
-  let events = json.results ?? json.data ?? [];
+  let results = json.results ?? json.data ?? [];
+  const columns = Array.isArray(json.results?.columns) ? json.results.columns : json.columns;
+  if (results && !Array.isArray(results) && Array.isArray(results.results)) results = results.results;
+  let events = results;
   if (!Array.isArray(events)) throw new Error('PostHog response did not contain an event array');
-  if (events.length && Array.isArray(events[0]) && Array.isArray(json.columns)) {
-    events = events.map(row => Object.fromEntries(json.columns.map((column, index) => [column, row[index]])));
+  if (events.length && Array.isArray(events[0]) && Array.isArray(columns)) {
+    events = events.map(row => Object.fromEntries(columns.map((column, index) => [String(column).split('.').at(-1), row[index]])));
   }
   return { events, hasMore: Boolean(json.hasMore ?? json.has_more) };
 }
