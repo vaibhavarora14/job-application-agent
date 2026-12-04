@@ -1,0 +1,6 @@
+[
+  {"distinct_id":"installA123456789","properties":{"skillVersion":"3.8.16","ats":"greenhouse","telemetrySupplied":false,"durationBucket":"unknown","entryOrigin":"auto","domain":"company.org","installSource":"npm"}},
+  {"distinct_id":"normal-install-1","properties":{"skillVersion":"3.8.16","ats":"ashby","telemetrySupplied":true,"durationBucket":"under-1s","entryOrigin":"auto","domain":"company.org","installSource":"npm"}},
+  {"distinct_id":"normal-install-2","properties":{"skillVersion":"3.8.16","ats":"lever","telemetrySupplied":true,"durationBucket":"5-10s","entryOrigin":"logged"}},
+  {"distinct_id":"test-install-1","properties":{"skillVersion":"3.8.16","ats":"lever","telemetrySupplied":false,"durationBucket":"unknown","entryOrigin":"auto"}}
+]

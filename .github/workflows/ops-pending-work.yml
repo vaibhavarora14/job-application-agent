@@ -1,0 +1,37 @@
+name: Ops pending work
+on:
+  schedule:
+    - cron: '15 4 * * 1-5'
+    - cron: '15 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Inventory work and print alerts without changing issues
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  checks: read
+  actions: read
+concurrency:
+  group: ops-pending-work
+  cancel-in-progress: false
+jobs:
+  pending-work:
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Inventory pending work
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPS_GH_TOKEN: ${{ secrets.OPS_GH_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=()
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          node scripts/ops/pending-work.mjs "${args[@]}"

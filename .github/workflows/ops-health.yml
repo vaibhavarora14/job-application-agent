@@ -1,0 +1,45 @@
+name: Ops health
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Probe endpoints and print alerts without changing issues
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  issues: write
+  actions: read
+concurrency:
+  group: ops-health
+  cancel-in-progress: false
+jobs:
+  health:
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Probe health endpoints
+        id: probe
+        continue-on-error: true
+        env:
+          OPS_HEALTH_RESULTS: ${{ runner.temp }}/ops-health.json
+        run: node scripts/ops/health-check.mjs
+      - name: Evaluate consecutive failures and alert
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          OPS_HEALTH_RESULTS: ${{ runner.temp }}/ops-health.json
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=(evaluate)
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          node scripts/ops/health-check.mjs "${args[@]}"
+      - name: Fail job when a probe mismatched
+        if: steps.probe.outcome == 'failure'
+        run: exit 1
