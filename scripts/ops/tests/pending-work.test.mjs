@@ -40,7 +40,7 @@ test('ops-alert issues and github-actions bot issues are never external work', (
   assert.equal(detectPendingWork({ repo: PUBLIC_REPO, issues, now }).length, 0);
 });
 test('main-ci-failing body references the commit, not a run number', () => {
-  const found = detectPendingWork({ repo: PUBLIC_REPO, mainRun: { conclusion: 'failure', headSha: '987654321', runNumber: 42 }, now });
+  const found = detectPendingWork({ repo: PUBLIC_REPO, mainRun: { conclusion: 'failure', headSha: '987654321', number: 42 }, now });
   const visible = pendingBody(found).split('\n').filter(line => !line.startsWith('<!--')).join('\n');
   assert.match(visible, /main@9876543/); assert.doesNotMatch(visible, /#42/);
 });

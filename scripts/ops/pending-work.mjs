@@ -38,7 +38,7 @@ export function detectPendingWork({ repo, prs = [], issues = [], mainRun = null,
     if (labels.some(l => l.toLowerCase() === 'p0')) add(items, repo, issue.number, 'p0');
     if (labels.some(l => l.toLowerCase().includes('sentry')) || /sentry/i.test(`${issue.title ?? ''} ${issue.body ?? ''}`)) add(items, repo, issue.number, 'sentry');
   }
-  if (repo === PUBLIC_REPO && mainRun?.conclusion === 'failure') add(items, repo, mainRun.runNumber ?? mainRun.databaseId ?? 0, 'main-ci-failing', sha7(mainRun.headSha));
+  if (repo === PUBLIC_REPO && mainRun?.conclusion === 'failure') add(items, repo, mainRun.number ?? mainRun.databaseId ?? 0, 'main-ci-failing', sha7(mainRun.headSha));
   return items;
 }
 export function suppressAlreadyAlerted(items, keys) { return items.filter(item => !keys.has(item.key)); }
@@ -60,7 +60,7 @@ export async function inventoryRepo(repo, { runner = defaultGhRunner, token } = 
 }
 export async function latestMainRun({ runner = defaultGhRunner, token } = {}) {
   const env = { ...process.env, GH_TOKEN: token ?? process.env.GITHUB_TOKEN };
-  const runs = ghJson(runner, ['run', 'list', '--repo', PUBLIC_REPO, '--workflow', 'Validate', '--branch', 'main', '--status', 'completed', '--limit', '1', '--json', 'conclusion,headSha,runNumber,databaseId'], env);
+  const runs = ghJson(runner, ['run', 'list', '--repo', PUBLIC_REPO, '--workflow', 'Validate', '--branch', 'main', '--status', 'completed', '--limit', '1', '--json', 'conclusion,headSha,number,databaseId'], env);
   return runs[0] ?? null;
 }
 export async function main(args = process.argv.slice(2), deps = {}) {
