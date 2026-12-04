@@ -1128,6 +1128,7 @@
 
 .railCard {
   display: grid;
+  min-width: 0;
   gap: 12px;
   padding: 0 16px 4px;
   background: var(--panel);
@@ -1160,14 +1161,20 @@
 
 .disclosures {
   display: grid;
+  min-width: 0;
 }
 
 .pv {
+  min-width: 0;
   border-top: 1px solid var(--hair);
 }
 
 .pv .cmd {
   margin-bottom: 4px;
+}
+
+.cmdBlock {
+  min-width: 0;
 }
 
 .cmdBlock + .cmdBlock {
@@ -1216,6 +1223,7 @@
 
 .cmd {
   display: flex;
+  min-width: 0;
   align-items: flex-start;
   gap: 4px;
   padding: 4px 4px 4px 12px;
@@ -1230,19 +1238,19 @@
   padding: 8px 0;
   font: 400 12.5px/19px var(--font-mono), ui-monospace, monospace;
   color: var(--j-ink);
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
   word-break: normal;
   white-space: pre-wrap;
+  overflow-x: auto;
 }
 
 .tok {
-  display: inline-block;
-  max-width: 100%;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .setupLink {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
+  padding-top: 10px;
   font-size: 13px;
   line-height: 19px;
   color: var(--j-body);
@@ -1269,12 +1277,13 @@
 
 .abRow {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
 }
 
 .abRow .btn2 {
-  padding: 0 16px;
+  flex: none;
+  padding: 0 12px;
 }
 
 .hasBar {

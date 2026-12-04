@@ -1,5 +1,5 @@
 import Link from "../components/SiteLink";
-import { Fragment, type CSSProperties, type ReactNode } from "react";
+import { type CSSProperties, type ReactNode } from "react";
 import {
   channelLabel,
   employerPostedAt,
@@ -9,7 +9,7 @@ import {
   payRows,
 } from "../../lib/live-jobs.mjs";
 import { isAgentReadyChannel, workplaceLabel } from "../../lib/jobs-board-query.mjs";
-import { buildApplyAgentPrompt, buildApplyCliCommand, buildMcpAddCommand } from "../../lib/job-apply-copy.mjs";
+import { buildApplyAgentPrompt, buildApplyCliCommand, buildMcpAddCommand, commandWrapSegments } from "../../lib/job-apply-copy.mjs";
 import { serializeJsonLd } from "../../lib/json-ld.mjs";
 import { CopyButton } from "./CopyButton";
 import { AgentReadyChip, JobRow } from "./JobRow";
@@ -64,12 +64,11 @@ function employmentLabel(value: string | null | undefined) {
 }
 
 function CmdText({ text }: { text: string }) {
-  return text.split(" ").map((token, index) => (
-    <Fragment key={index}>
-      {index > 0 ? " " : null}
-      <span className={styles.tok}>{token}</span>
-    </Fragment>
-  ));
+  return commandWrapSegments(text).map((segment, index) => (
+    <span className={styles.tok} key={index}>{segment}</span>
+  )).flatMap((segment, index, segments) => index < segments.length - 1
+    ? [segment, <wbr key={`wbr-${index}`} />]
+    : [segment]);
 }
 
 /** "Open posting on Ashby"; generic when the source is not a named ATS. */
@@ -147,7 +146,7 @@ function ApplyCard({ job }: { job: BoardJob }) {
   return (
     <div className={styles.railCard}>
       <h2 className={styles.railTitle}>Use with your agent</h2>
-      <h2 className={styles.howTitle}>How applying works</h2>
+      <h2 className={styles.howTitle}>Use with your agent</h2>
       <p className={styles.railLead}>{agentReady ? READY_LEAD : OTHER_HOST_LEAD}</p>
       <div className={styles.railActions}>
         <CopyButton
@@ -178,6 +177,7 @@ function ApplyCard({ job }: { job: BoardJob }) {
             Set up or use another way
             <ChevronIcon />
           </summary>
+          <p className={styles.setupLink}><Link href="/platforms">No agent yet? Pick one and follow its guide.</Link></p>
           <div className={styles.cmdBlock}>
             <p className={styles.cmdLabel}>Terminal</p>
             <div className={styles.cmd}>
@@ -186,7 +186,7 @@ function ApplyCard({ job }: { job: BoardJob }) {
             </div>
           </div>
           <div className={styles.cmdBlock}>
-            <p className={styles.cmdLabel}>MCP server</p>
+            <p className={styles.cmdLabel}>MCP server (Claude Code)</p>
             <div className={styles.cmd}>
               <code><CmdText text={mcp} /></code>
               <CopyButton value={mcp} ariaLabel="Copy MCP command" copyKind="mcp" icon={<CopyIcon />} className={styles.iconBtn} />
@@ -194,7 +194,6 @@ function ApplyCard({ job }: { job: BoardJob }) {
           </div>
         </details>
       </div>
-      <p className={styles.setupLink}><Link href="/platforms">No agent yet? Pick your agent and follow its setup guide.</Link></p>
     </div>
   );
 }

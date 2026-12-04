@@ -595,13 +595,18 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
       .map((match) => match[1])
       .filter((markup) => /class="[^"]*tok/.test(markup))
       .map(htmlText);
+    const commandMarkup = [...openHtml.matchAll(/<code>([\s\S]*?)<\/code>/g)]
+      .map((match) => match[1])
+      .filter((markup) => /class="[^"]*tok/.test(markup));
+    assert.ok(commandMarkup.every((markup) => markup.includes('<wbr')));
     assert.deepEqual(commandBlocks, [
       "npx job-application-agent@latest apply https://boards.greenhouse.io/exampleco/jobs/1001 --source=jobs",
       "claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp",
     ]);
     assert.match(commandBlocks[0], /https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
     assert.match(commandBlocks[0], /--source=jobs/);
-    assert.match(openHtml, /href="\/platforms"[^>]*>No agent yet\? Pick your agent and follow its setup guide\./);
+    const setupDetails = openHtml.match(/<details[^>]*>[\s\S]*?<summary>Set up or use another way[\s\S]*?<\/details>/)?.[0] ?? '';
+    assert.match(setupDetails, /href="\/platforms"[^>]*>No agent yet\? Pick one and follow its guide\.<\/a>[\s\S]*?<p class="[^"]*cmdLabel[^"]*">Terminal<\/p>/);
     // Design P1: no helper line in the bar; one-line card lead; CLI folded into a quiet disclosure.
     assert.doesNotMatch(openHtml, /For Cursor, Claude Code or Codex/);
     assert.match(openHtml, /Your agent fills the application and waits for your OK\./);
@@ -609,7 +614,8 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     assert.doesNotMatch(openHtml, /You may need to finish on the employer site/);
     assert.match(openHtml, /<summary>Preview the prompt/);
     assert.match(openHtml, /<summary>Set up or use another way/);
-    assert.match(openHtml, /<p class="[^"]*cmdLabel[^"]*">Terminal<\/p>[\s\S]*?<p class="[^"]*cmdLabel[^"]*">MCP server<\/p>/);
+    assert.match(setupDetails, /<p class="[^"]*cmdLabel[^"]*">Terminal<\/p>[\s\S]*?<p class="[^"]*cmdLabel[^"]*">MCP server \(Claude Code\)<\/p>/);
+    assert.doesNotMatch(openHtml, /How applying works/);
     assert.doesNotMatch(openHtml, /Prefer the terminal/);
     assert.doesNotMatch(openHtml, /<details[^>]* open/);
     assert.match(openHtml, /Read the full posting on Greenhouse/);

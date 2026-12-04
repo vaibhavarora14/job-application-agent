@@ -395,13 +395,21 @@ test('pay bands: CSS keeps the name muted and the range bold and unsplittable', 
   assert.doesNotMatch(rule('payBand'), /nowrap/);
 });
 
-test('job detail command text wraps long URLs without splitting short tokens', async () => {
+test('job detail commands wrap at deliberate boundaries and keep long segments intact', async () => {
   const css = await readFile(new URL('../app/jobs/jobs.module.css', import.meta.url), 'utf8');
+  const rule = (name) => css.match(new RegExp(`\\.${name}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+  const commandRow = css.match(/(?:^|\n)\.cmd\s*\{([^}]*)\}/)?.[1] ?? '';
   const commandCode = css.match(/\.cmd code\s*\{([^}]*)\}/)?.[1] ?? '';
-  assert.match(commandCode, /overflow-wrap:\s*anywhere/);
+  assert.match(rule('railCard'), /min-width:\s*0/);
+  assert.match(commandRow, /min-width:\s*0/);
+  assert.match(commandCode, /overflow-wrap:\s*normal/);
   assert.match(commandCode, /word-break:\s*normal/);
   assert.match(commandCode, /white-space:\s*pre-wrap/);
+  assert.match(commandCode, /overflow-x:\s*auto/);
+  assert.doesNotMatch(commandCode, /overflow-wrap:\s*anywhere/);
   assert.doesNotMatch(commandCode, /word-break:\s*break-all/);
+  const token = css.match(/\.tok\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(token, /overflow-wrap:\s*anywhere/);
 });
 
 test('JSON-LD emits baseSalary and address subfields only when the source stated them', () => {

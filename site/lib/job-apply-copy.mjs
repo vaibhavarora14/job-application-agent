@@ -9,6 +9,40 @@ export function buildMcpAddCommand() {
 }
 
 /**
+ * Split a command only at deliberate browser wrapping points. Slashes stay attached to the
+ * preceding segment, ordinary spaces trail the preceding word, and the space before `--`
+ * starts the following segment so the separator stays visually together.
+ */
+export function commandWrapSegments(text) {
+  const boundaries = new Set();
+  for (let index = 0; index < text.length;) {
+    if (text[index] === "/") {
+      do index += 1;
+      while (text[index] === "/");
+      boundaries.add(index);
+      continue;
+    }
+    if (text[index] === " " && text.slice(index + 1, index + 3) === "--") {
+      boundaries.add(index);
+    } else if (text[index] === " ") {
+      boundaries.add(index + 1);
+    }
+    index += 1;
+  }
+
+  const segments = [];
+  let start = 0;
+  for (const boundary of boundaries) {
+    if (boundary > start) {
+      segments.push(text.slice(start, boundary));
+      start = boundary;
+    }
+  }
+  if (start < text.length) segments.push(text.slice(start));
+  return segments;
+}
+
+/**
  * Ready-to-paste prompt for an AI coding agent (Cursor, Claude Code, Codex) that applies
  * to one posting with JobAppAgent in review mode. Always carries the full posting URL.
  * @param {{ role: string, company: string, url: string }} job

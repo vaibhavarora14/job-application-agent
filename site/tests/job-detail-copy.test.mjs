@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { NPX_SNIPPET_TAGS } from '../../job-application-agent/scripts/install-source.mjs';
-import { buildApplyAgentPrompt, buildApplyCliCommand, buildMcpAddCommand } from '../lib/job-apply-copy.mjs';
+import { buildApplyAgentPrompt, buildApplyCliCommand, buildMcpAddCommand, commandWrapSegments } from '../lib/job-apply-copy.mjs';
 
 const siteRoot = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -20,6 +20,23 @@ test('MCP add command is pinned to @latest and omits --source by design', () => 
   assert.equal(buildMcpAddCommand(), 'claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp');
   assert.match(buildMcpAddCommand(), /job-application-agent@latest mcp$/);
   assert.doesNotMatch(buildMcpAddCommand(), /--source=/);
+});
+
+test('command wrapping breaks only at slash runs and whole-word boundaries', () => {
+  const apply = 'npx job-application-agent@latest apply https://jobs.ashbyhq.com/Railway/6ddcfe47-6cce-469b-ba6d-4f0e83440c9d --source=jobs';
+  const applySegments = commandWrapSegments(apply);
+  assert.ok(applySegments.includes('https://'));
+  assert.ok(applySegments.includes('jobs.ashbyhq.com/'));
+  assert.ok(applySegments.includes('Railway/'));
+  assert.ok(applySegments.includes('6ddcfe47-6cce-469b-ba6d-4f0e83440c9d'));
+  assert.ok(applySegments.includes(' --source=jobs'));
+  assert.equal(applySegments.join(''), apply);
+
+  const mcp = 'claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp';
+  const mcpSegments = commandWrapSegments(mcp);
+  assert.ok(mcpSegments.includes('job-application-agent'));
+  assert.ok(mcpSegments.some((segment) => segment.startsWith(' --')));
+  assert.equal(mcpSegments.join(''), mcp);
 });
 
 test('emitted apply, platforms, and site copy commands include a valid --source= tag and @latest (#316)', async () => {
