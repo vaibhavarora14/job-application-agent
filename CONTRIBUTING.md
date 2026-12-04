@@ -45,6 +45,18 @@ For ledger-lock, installer, or persistence changes (see [#14](https://github.com
 
 Security and privacy vulnerabilities still follow [`SECURITY.md`](SECURITY.md).
 
+## Ops monitors
+
+Three scheduled workflows open or update `ops-alert` issues when a threshold is crossed:
+
+- **Ops health** probes the public health, founding-intent, webhook, payment-webhook and homepage contracts every 30 minutes. It alerts after two consecutive scheduled failures and closes the alert after recovery.
+- **Ops submit quality** checks the previous 24 hours of `application_submitted` telemetry on weekdays at 04:00 UTC. It flags missing telemetry and unknown or under-one-second duration buckets.
+- **Ops pending work** checks public and hosted open work at 04:15 and 14:15 UTC on weekdays for external work, failing CI, stale green Dependabot PRs, P0 issues and Sentry-linked issues.
+
+Configure `POSTHOG_PERSONAL_API_KEY` with `query:read` on PostHog project 556627. Configure `OPS_GH_TOKEN` as a fine-grained, read-only token for the private `jobappagent-hosted` repository. `GITHUB_TOKEN` is used for public-repository reads and issue alerts. Missing optional secrets produce a skip message.
+
+The monitors create the `ops-alert` label when needed. To inspect behavior without issue changes, use **Actions → workflow → Run workflow** and leave `dry_run` enabled; scheduled runs always operate normally. Health dry runs still make the HTTP probes, submit-quality dry runs still query PostHog, and pending-work dry runs inventory repositories. Submit-quality logic can also run offline with `node scripts/ops/submit-quality.mjs --dry-run --events-file path/to/events.json`.
+
 ## Review and merge
 
 All required checks and review conversations must be complete. New commits dismiss stale approvals. Do not ask a maintainer to bypass quality gates for an external contribution.
