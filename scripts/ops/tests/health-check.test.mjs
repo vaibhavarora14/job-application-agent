@@ -37,3 +37,26 @@ test('breach requires current mismatch and previous failure; prior lookup exclud
   const conclusion = await previousConclusion({ runId: 10, dry: true, runner: () => JSON.stringify([{ databaseId: 10, conclusion: 'failure', event: 'schedule' }, { databaseId: 9, conclusion: 'failure', event: 'workflow_dispatch' }, { databaseId: 8, conclusion: 'success', event: 'schedule' }]) });
   assert.equal(conclusion, 'success');
 });
+
+test('scheduled evaluation ignores workflow_dispatch history, including dry runs', async () => {
+  const conclusion = await previousConclusion({ runId: 11, dry: false, runner: () => JSON.stringify([
+    { databaseId: 11, conclusion: 'failure', event: 'schedule' },
+    { databaseId: 10, conclusion: 'success', event: 'workflow_dispatch' },
+    { databaseId: 9, conclusion: 'failure', event: 'schedule' },
+  ]) });
+  assert.equal(conclusion, 'failure');
+});
+test('body read failures are recorded as probe mismatches, not thrown', async () => {
+  let calls = 0;
+  const result = await probeOrigin(ORIGINS[1], async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/health') {
+      calls += 1;
+      return { status: 200, text: async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); } };
+    }
+    const status = path === '/api/founding/intent' ? 410 : path === '/api/webhooks/dodo' ? 401 : path === '/api/payments/webhook' ? 404 : 200;
+    return { status, text: async () => path === '/' ? 'COMING SOON Founding reservation · $49 Reserve for $49' : '' };
+  });
+  assert.equal(calls, 2);
+  assert.ok(result.outcomes.some(x => x.check === 'GET /api/health' && /network/.test(x.got)));
+});

@@ -21,7 +21,8 @@ const dateDaysOld = (date, now) => (now - new Date(date).getTime()) / 86400000;
 const checksOf = pr => pr.statusCheckRollup ?? [];
 const failed = c => c.__typename === 'CheckRun' ? ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED'].includes(c.conclusion) : c.__typename === 'StatusContext' && ['FAILURE', 'ERROR'].includes(c.state);
 const pending = c => c.__typename === 'CheckRun' ? !c.conclusion || ['QUEUED', 'IN_PROGRESS', 'REQUESTED', 'WAITING', 'PENDING'].includes(c.status) : c.__typename === 'StatusContext' && c.state === 'PENDING';
-const checksGreen = pr => checksOf(pr).length > 0 && checksOf(pr).every(c => c.__typename === 'CheckRun' ? c.conclusion === 'SUCCESS' : c.__typename === 'StatusContext' && c.state === 'SUCCESS');
+const checkOk = c => c.__typename === 'CheckRun' ? ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(c.conclusion) : c.__typename === 'StatusContext' && c.state === 'SUCCESS';
+const checksGreen = pr => checksOf(pr).length > 0 && checksOf(pr).every(checkOk);
 const sha7 = sha => String(sha ?? '').slice(0, 7);
 function add(items, repo, number, reason, suffix = '') { items.push({ repo, number, reason, key: `${repo}#${number}:${reason}${suffix ? `:${suffix}` : ''}` }); }
 export function detectPendingWork({ repo, prs = [], issues = [], mainRun = null, now = Date.now() }) {

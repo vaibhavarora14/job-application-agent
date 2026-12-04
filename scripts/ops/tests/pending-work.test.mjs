@@ -44,3 +44,15 @@ test('main-ci-failing body references the commit, not a run number', () => {
   const visible = pendingBody(found).split('\n').filter(line => !line.startsWith('<!--')).join('\n');
   assert.match(visible, /main@9876543/); assert.doesNotMatch(visible, /#42/);
 });
+
+test('stale green Dependabot PRs accept intentionally skipped checks', () => {
+  const prs = [{
+    number: 71, author: { login: 'app/dependabot' }, isDraft: false, createdAt: '2026-11-20T00:00:00Z',
+    statusCheckRollup: [
+      { __typename: 'CheckRun', conclusion: 'SUCCESS', status: 'COMPLETED' },
+      { __typename: 'CheckRun', conclusion: 'SKIPPED', status: 'COMPLETED' },
+    ],
+  }];
+  const found = detectPendingWork({ repo: PUBLIC_REPO, prs, now });
+  assert.ok(found.some(x => x.reason === 'dependabot-stale-green' && x.number === 71));
+});

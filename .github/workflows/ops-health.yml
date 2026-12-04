@@ -11,6 +11,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: read
 concurrency:
   group: ops-health
   cancel-in-progress: false

@@ -14,17 +14,17 @@ const requiredHome = ['COMING SOON', 'Founding reservation · $49', 'Reserve for
 const userAgent = 'jobappagent-ops-monitor/1';
 
 async function request(fetcher, origin, method, path) {
-  let response;
+  let lastError;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      response = await fetcher(`${origin}${path}`, { method, headers: { 'user-agent': userAgent, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: '{}' } : {}), signal: AbortSignal.timeout(15000) });
-      break;
-    } catch (error) { if (attempt) return { error: error?.name ?? 'network-error' }; }
+      const response = await fetcher(`${origin}${path}`, { method, headers: { 'user-agent': userAgent, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: '{}' } : {}), signal: AbortSignal.timeout(15000) });
+      const text = await response.text();
+      let json = null;
+      if (path === '/api/health') { try { json = JSON.parse(text); } catch {} }
+      return { status: response.status, text, json };
+    } catch (error) { lastError = error; }
   }
-  const text = await response.text();
-  let json = null;
-  if (path === '/api/health') { try { json = JSON.parse(text); } catch {} }
-  return { status: response.status, text, json };
+  return { error: lastError?.name ?? 'network-error' };
 }
 export async function probeOrigin(origin, fetcher = fetch) {
   const outcomes = [], notes = [];
@@ -66,7 +66,8 @@ export async function previousConclusion({ runId, dry, runner } = {}) {
     if (dry && !process.env.GH_TOKEN) runner(['auth', 'status']);
     const raw = runner(['run', 'list', '--workflow', 'ops-health.yml', '--status', 'completed', '--limit', '5', '--json', 'databaseId,conclusion,event']);
     const runs = JSON.parse(raw);
-    const previous = runs.find(run => String(run.databaseId) !== String(runId) && (run.event === 'schedule' || (run.event === 'workflow_dispatch' && !dry)));
+    // Only scheduled runs count toward the two-consecutive-failure threshold; dry or manual dispatches do not.
+    const previous = runs.find(run => String(run.databaseId) !== String(runId) && run.event === 'schedule');
     return previous?.conclusion ?? null;
   } catch { return null; }
 }

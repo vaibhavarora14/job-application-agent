@@ -7,6 +7,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/submit-events.json',
 test('install exclusions cover distinct id, version, domain and source', () => {
   for (const e of [{ distinct_id: 'myDEVinstall' }, { 'properties.skillVersion': 'dev-build' }, { 'properties.domain': 'localhost' }, { 'properties.installSource': 'internal' }]) assert.equal(isExcludedInstall(e), true);
   assert.equal(isExcludedInstall({ distinct_id: 'normal' }), false);
+  assert.equal(isExcludedInstall({ 'properties.installSource': 'npx-latest' }), false);
+  assert.equal(isExcludedInstall({ 'properties.installSource': 'npx-test' }), true);
+  const flaggedLatest = classifyEvents([{ distinct_id: 'abcdef123456', 'properties.installSource': 'npx-latest', 'properties.telemetrySupplied': false, 'properties.durationBucket': 'unknown', 'properties.skillVersion': '3.8.16', 'properties.ats': 'greenhouse' }]);
+  assert.equal(flaggedLatest.excluded, 0);
+  assert.equal(flaggedLatest.flagged, 1);
 });
 test('classifies event counts, buckets, telemetry and group aggregates without full ids', () => {
   const result = classifyEvents(fixture);

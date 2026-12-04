@@ -8,11 +8,13 @@ export const PROJECT_ID = 556627;
 export const POSTHOG_HOST = 'https://us.posthog.com';
 export const QUERY = `SELECT distinct_id, timestamp, properties.skillVersion, properties.ats, properties.telemetrySupplied, properties.durationBucket, properties.entryOrigin, properties.domain, properties.installSource FROM events WHERE event = 'application_submitted' AND timestamp > now() - INTERVAL 24 HOUR LIMIT 5000`;
 const matches = (value, pattern) => pattern.test(String(value ?? '').toLowerCase());
+// Delimited markers so production sources like `npx-latest` are not excluded by a bare /test/.
+const MARKER = /(?:^|[._/-])(?:dev|test|internal|fixture|simulator|staging)(?:[._/-]|$)/;
 export function isExcludedInstall(event) {
   return matches(event.distinct_id, /internal|test|simulator|staging|example|fixture|dev/) ||
-    matches(event['properties.skillVersion'], /staging|test|dev|fixture|simulator/) ||
-    matches(event['properties.domain'], /example|localhost|127\.0\.0\.1|fixture|test/) ||
-    matches(event['properties.installSource'], /dev|test|internal|fixture|simulator|staging/);
+    matches(event['properties.skillVersion'] ?? event.properties?.skillVersion, MARKER) ||
+    matches(event['properties.domain'] ?? event.properties?.domain, /example|localhost|127\.0\.0\.1|fixture|test/) ||
+    matches(event['properties.installSource'] ?? event.properties?.installSource, MARKER);
 }
 const prop = (e, name) => e[`properties.${name}`] ?? e.properties?.[name];
 export function classifyEvents(events, { hasMore = false } = {}) {
