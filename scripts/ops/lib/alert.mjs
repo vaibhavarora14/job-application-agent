@@ -40,8 +40,21 @@ export function closeAlert(number, comment, repo = process.env.GITHUB_REPOSITORY
   commentAlert(number, comment, repo);
   return gh(['issue', 'close', String(number), '--repo', repo]);
 }
+export function parseIssuePages(raw) {
+  const data = JSON.parse(raw);
+  if (!Array.isArray(data)) throw new Error('ops-alert issue list was not an array');
+  return (data.length && Array.isArray(data[0]) ? data.flat() : data);
+}
 export function listAlertIssues(repo) {
-  return JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--label', 'ops-alert', '--limit', '200', '--json', 'number,title,body,state']));
+  // Paginate the full ops-alert history. `gh issue list --limit` is capped and would
+  // drop older keys once more than 200 alerts exist.
+  const raw = gh([
+    'api',
+    '--paginate',
+    '--slurp',
+    `repos/${repo}/issues?labels=ops-alert&state=all&per_page=100`,
+  ]);
+  return parseIssuePages(raw);
 }
 export function alertedKeys(issues) {
   const keys = new Set();
