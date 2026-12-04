@@ -400,15 +400,22 @@ test('job detail commands wrap at deliberate boundaries and keep long segments i
   const rule = (name) => css.match(new RegExp(`\\.${name}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
   const commandRow = css.match(/(?:^|\n)\.cmd\s*\{([^}]*)\}/)?.[1] ?? '';
   const commandCode = css.match(/\.cmd code\s*\{([^}]*)\}/)?.[1] ?? '';
+  const lastCommandBlock = css.match(/\.cmdBlock:last-child\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(rule('railCard'), /min-width:\s*0/);
   assert.match(commandRow, /min-width:\s*0/);
   assert.match(commandCode, /overflow-wrap:\s*normal/);
   assert.match(commandCode, /word-break:\s*normal/);
   assert.match(commandCode, /white-space:\s*pre-wrap/);
   assert.match(commandCode, /overflow-x:\s*auto/);
+  assert.match(commandCode, /font-weight:\s*400/);
+  assert.match(commandCode, /font-synthesis:\s*none/);
+  assert.match(commandCode, /background-attachment:\s*local,\s*scroll/);
+  assert.match(commandCode, /linear-gradient\(/);
+  assert.match(lastCommandBlock, /margin-bottom:\s*12px/);
   assert.doesNotMatch(commandCode, /overflow-wrap:\s*anywhere/);
   assert.doesNotMatch(commandCode, /word-break:\s*break-all/);
   const token = css.match(/\.tok\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(token, /font-weight:\s*400/);
   assert.doesNotMatch(token, /overflow-wrap:\s*anywhere/);
 });
 

@@ -15,17 +15,22 @@ export function buildMcpAddCommand() {
  */
 export function commandWrapSegments(text) {
   const boundaries = new Set();
+  const urlPrefixes = [...text.matchAll(/[A-Za-z][A-Za-z\d+.-]*:\/\/[^/\s]+\/?/g)]
+    .map((match) => [match.index, match.index + match[0].length]);
   for (let index = 0; index < text.length;) {
     if (text[index] === "/") {
       do index += 1;
       while (text[index] === "/");
-      boundaries.add(index);
+      const urlPrefixEnd = urlPrefixes.find(([start, end]) => start < index && index <= end)?.[1];
+      if (urlPrefixEnd === index || urlPrefixEnd === undefined) boundaries.add(index);
       continue;
     }
     if (text[index] === " " && text.slice(index + 1, index + 3) === "--") {
       boundaries.add(index);
     } else if (text[index] === " ") {
-      boundaries.add(index + 1);
+      const insideMcpFlag = (text.slice(index - 2, index) === "--" && text.slice(index + 1).startsWith("npx -y"))
+        || (text.slice(index - 3, index) === "npx" && text.slice(index + 1).startsWith("-y"));
+      if (!insideMcpFlag) boundaries.add(index + 1);
     }
     index += 1;
   }

@@ -1181,6 +1181,10 @@
   margin-top: 12px;
 }
 
+.cmdBlock:last-child {
+  margin-bottom: 12px;
+}
+
 .cmdLabel {
   margin: 0 0 6px;
   font-size: 13px;
@@ -1237,14 +1241,22 @@
   min-width: 0;
   padding: 8px 0;
   font: 400 12.5px/19px var(--font-mono), ui-monospace, monospace;
+  font-weight: 400;
+  font-synthesis: none;
   color: var(--j-ink);
   overflow-wrap: normal;
   word-break: normal;
   white-space: pre-wrap;
   overflow-x: auto;
+  background-image: linear-gradient(to left, var(--page), transparent), linear-gradient(to right, transparent, var(--page));
+  background-size: 24px 100%;
+  background-position: right center;
+  background-repeat: no-repeat;
+  background-attachment: local, scroll;
 }
 
 .tok {
+  font-weight: 400;
   white-space: nowrap;
 }
 
