@@ -18,6 +18,11 @@ function withoutRscReferences(html) {
   return html.replace(/\\"\$[A-Z@]?[0-9a-f]+\\"/g, '\\"\\"');
 }
 
+/** Test-only: recover the text of a command <code> block (span + wbr wrappers). */
+function commandMarkupText(html) {
+  return html.replace(/<\/?span\b[^>]*>/g, "").replace(/<wbr\s*\/?>/g, "");
+}
+
 test("price checks ignore Flight row references but still see real prices", () => {
   const price = /\$49/;
   assert.doesNotMatch(withoutRscReferences(String.raw`I[\"b971\",[\"$49\",\"\",\"$4a\"]]`), price);
@@ -572,21 +577,41 @@ test("publishes an indexable jobs board with shared site chrome", async () => {
     const open = await render("/jobs/example-labs-senior-backend-engineer-aaaaaaaaaaaaaaaa");
     assert.equal(open.status, 200);
     const openHtml = await open.text();
-    // Apply bar: Copy prompt (primary) + Open posting on <ATS> (secondary), prompt preview, full CLI.
+    // Apply bar: Copy prompt (primary) + Open posting on <ATS> (secondary), prompt preview, setup disclosure.
     assert.match(openHtml, /Copy prompt/);
     assert.match(openHtml, /Open posting on Greenhouse/);
     assert.match(openHtml, /Preview the prompt/);
     assert.match(openHtml, /Apply to this role with JobAppAgent in review mode/);
     assert.match(openHtml, /URL: https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
     assert.match(openHtml, /npx job-application-agent@latest install --source=jobs/);
-    assert.match(openHtml, /npx job-application-agent@latest apply https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001 --source=jobs/);
+    assert.match(openHtml, /Use with your agent/);
+    assert.match(openHtml, /aria-label="Use with your agent"/);
+    const commandBlocks = [...openHtml.matchAll(/<code>([\s\S]*?)<\/code>/g)]
+      .map((match) => match[1])
+      .filter((markup) => /class="[^"]*tok/.test(markup))
+      .map(commandMarkupText);
+    const commandMarkup = [...openHtml.matchAll(/<code>([\s\S]*?)<\/code>/g)]
+      .map((match) => match[1])
+      .filter((markup) => /class="[^"]*tok/.test(markup));
+    assert.ok(commandMarkup.every((markup) => markup.includes('<wbr')));
+    assert.deepEqual(commandBlocks, [
+      "npx job-application-agent@latest apply https://boards.greenhouse.io/exampleco/jobs/1001 --source=jobs",
+      "claude mcp add job-application-agent -- npx -y job-application-agent@latest mcp",
+    ]);
+    assert.match(commandBlocks[0], /https:\/\/boards\.greenhouse\.io\/exampleco\/jobs\/1001/);
+    assert.match(commandBlocks[0], /--source=jobs/);
+    const setupDetails = openHtml.match(/<details[^>]*>[\s\S]*?<summary>Set up or use another way[\s\S]*?<\/details>/)?.[0] ?? '';
+    assert.match(setupDetails, /href="\/platforms"[^>]*>No agent yet\? Pick one and follow its guide\.<\/a>[\s\S]*?<p class="[^"]*cmdLabel[^"]*">Terminal<\/p>/);
     // Design P1: no helper line in the bar; one-line card lead; CLI folded into a quiet disclosure.
     assert.doesNotMatch(openHtml, /For Cursor, Claude Code or Codex/);
     assert.match(openHtml, /Your agent fills the application and waits for your OK\./);
     assert.match(openHtml, />Agent-ready</);
     assert.doesNotMatch(openHtml, /You may need to finish on the employer site/);
     assert.match(openHtml, /<summary>Preview the prompt/);
-    assert.match(openHtml, /<summary>Prefer the terminal\?/);
+    assert.match(openHtml, /<summary>Set up or use another way/);
+    assert.match(setupDetails, /<p class="[^"]*cmdLabel[^"]*">Terminal<\/p>[\s\S]*?<p class="[^"]*cmdLabel[^"]*">MCP server \(Claude Code\)<\/p>/);
+    assert.doesNotMatch(openHtml, /How applying works/);
+    assert.doesNotMatch(openHtml, /Prefer the terminal/);
     assert.doesNotMatch(openHtml, /<details[^>]* open/);
     assert.match(openHtml, /Read the full posting on Greenhouse/);
     assert.doesNotMatch(openHtml, />Apply<\/(a|button)>/);

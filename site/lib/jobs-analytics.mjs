@@ -19,6 +19,7 @@ export const JOBS_EVENTS = Object.freeze({
 export const JOBS_COPY_KINDS = Object.freeze({
   PROMPT: "prompt",
   COMMAND: "command",
+  MCP: "mcp",
 });
 
 /** Derived label sent on jobs events. Raw UTM values never leave the client. */
@@ -67,7 +68,7 @@ let browserConfig = null;
 let googleLandingSent = false;
 /** @type {{ search: string, referrer: string } | null} */
 let documentTouch = null;
-/** @type {{ copyKind: "prompt" | "command", pathname: string, origin: string }[]} */
+/** @type {{ copyKind: "prompt" | "command" | "mcp", pathname: string, origin: string }[]} */
 let pendingCopyClicks = [];
 
 function jobsWindow() {
@@ -183,10 +184,10 @@ export function jobsCaptureHost(host) {
 
 /**
  * @param {unknown} value
- * @returns {value is "prompt" | "command"}
+ * @returns {value is "prompt" | "command" | "mcp"}
  */
 export function isJobsCopyKind(value) {
-  return value === JOBS_COPY_KINDS.PROMPT || value === JOBS_COPY_KINDS.COMMAND;
+  return value === JOBS_COPY_KINDS.PROMPT || value === JOBS_COPY_KINDS.COMMAND || value === JOBS_COPY_KINDS.MCP;
 }
 
 /**
@@ -449,7 +450,7 @@ export async function captureJobsPageview(input) {
  * @param {{
  *   apiKey: string,
  *   host?: string,
- *   copyKind: "prompt" | "command",
+ *   copyKind: "prompt" | "command" | "mcp",
  *   pathname?: string,
  *   origin?: string,
  *   href?: string,
@@ -461,6 +462,7 @@ export function captureJobsCopyClicked(input) {
   switch (input.copyKind) {
     case JOBS_COPY_KINDS.PROMPT:
     case JOBS_COPY_KINDS.COMMAND:
+    case JOBS_COPY_KINDS.MCP:
       break;
     default: {
       return Promise.resolve({ ok: false, skipped: true });
@@ -492,7 +494,7 @@ export function captureJobsCopyClicked(input) {
 }
 
 /**
- * @param {"prompt" | "command"} copyKind
+ * @param {"prompt" | "command" | "mcp"} copyKind
  */
 export function trackJobsCopyClicked(copyKind) {
   if (!isJobsCopyKind(copyKind)) return;
