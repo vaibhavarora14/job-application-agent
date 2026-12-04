@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectPendingWork, pendingBody, suppressAlreadyAlerted, skippedHostedMessage, PUBLIC_REPO, HOSTED_REPO, main } from '../pending-work.mjs';
+import { detectPendingWork, inventoryRepo, pendingBody, suppressAlreadyAlerted, skippedHostedMessage, PUBLIC_REPO, HOSTED_REPO, main } from '../pending-work.mjs';
 const now = Date.parse('2026-12-04T00:00:00Z');
 const reasons = (items, n) => items.filter(x => x.reason === n).length;
 test('detects external, failing CI, stale green dependabot, P0, Sentry and failed main Validate', () => {
@@ -55,4 +55,29 @@ test('stale green Dependabot PRs accept intentionally skipped checks', () => {
   }];
   const found = detectPendingWork({ repo: PUBLIC_REPO, prs, now });
   assert.ok(found.some(x => x.reason === 'dependabot-stale-green' && x.number === 71));
+});
+
+test('hosted inventory retries without statusCheckRollup and reports the first error', async () => {
+  const calls = []; let output = '';
+  const original = console.log; console.log = value => { output += `${value}\n`; };
+  const runner = args => {
+    calls.push(args);
+    if (args[0] === 'pr' && args.at(-1).includes('statusCheckRollup')) throw new Error('gh pr list failed: Resource not accessible by integration');
+    if (args[0] === 'pr') return JSON.stringify([{ number: 12, author: { login: 'someone' }, isDraft: false }]);
+    return JSON.stringify([{ number: 13, author: { login: 'someone' }, labels: [], title: 'issue', body: '' }]);
+  };
+  try {
+    const inventory = await inventoryRepo(HOSTED_REPO, { runner, token: 'test-token' });
+    assert.equal(inventory.prs.length, 1);
+    assert.equal(inventory.issues.length, 1);
+  } finally { console.log = original; }
+  assert.ok(calls[0].at(-1).includes('statusCheckRollup'));
+  assert.ok(!calls[1].at(-1).includes('statusCheckRollup'));
+  assert.match(output, /WARN vaibhavarora14\/jobappagent-hosted: statusCheckRollup unavailable/);
+  assert.match(output, /Resource not accessible by integration/);
+});
+
+test('hosted inventory throws the retry error when the reduced query also fails', async () => {
+  const runner = args => { throw new Error(`gh ${args.join(' ')} exited 1: denied`); };
+  await assert.rejects(inventoryRepo(HOSTED_REPO, { runner, token: 'test-token' }), /gh pr list .* exited 1: denied/);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseIssuePages, alertedKeys, listAlertIssues, setGhRunner, defaultRunner } from '../lib/alert.mjs';
+import { parseIssuePages, alertedKeys, listAlertIssues, setGhRunner, defaultRunner, openAlert, commentAlert } from '../lib/alert.mjs';
 
 test('parseIssuePages flattens gh api --paginate --slurp pages and leaves a flat list alone', () => {
   const page1 = [{ number: 1, body: '<!-- ops-key:repo#1:external -->' }];
@@ -32,4 +32,23 @@ test('listAlertIssues paginates every ops-alert issue rather than capping at 200
   } finally {
     setGhRunner(defaultRunner);
   }
+});
+
+test('defaultRunner includes gh arguments, exit status and stderr on failure', () => {
+  assert.throws(() => defaultRunner(['pr', 'list', '--repo', 'owner/repo'], {
+    env: {}, spawn: () => ({ status: 7, stderr: 'permission denied', stdout: 'fallback', error: null }),
+  }), /gh pr list --repo owner\/repo exited 7: permission denied/);
+});
+
+test('openAlert and commentAlert assign ops alerts to the owner', () => {
+  const calls = [];
+  setGhRunner(args => { calls.push(args); return args[0] === 'label' ? '' : 'ok\n'; });
+  try {
+    openAlert({ repo: 'owner/repo', title: 'ops-alert: test', body: 'body\n\n<!-- ops-check:test -->' });
+    commentAlert(42, 'follow-up', 'owner/repo');
+  } finally { setGhRunner(defaultRunner); }
+  const create = calls.find(args => args[0] === 'issue' && args[1] === 'create');
+  assert.ok(create.includes('--assignee'));
+  assert.ok(create.includes('vaibhavarora14'));
+  assert.deepEqual(calls.find(args => args[0] === 'issue' && args[1] === 'edit'), ['issue', 'edit', '42', '--repo', 'owner/repo', '--add-assignee', 'vaibhavarora14']);
 });

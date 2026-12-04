@@ -1,17 +1,11 @@
 // Finds actionable open GitHub work and emits deduplicated, identifier-only alerts.
 // GITHUB_TOKEN reads the public repository; OPS_GH_TOKEN is read-only access to hosted.
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { alertedKeys, dryRun, listAlertKeys, openAlert, setGhRunner, withMarkers } from './lib/alert.mjs';
+import { alertedKeys, defaultRunner, dryRun, listAlertKeys, openAlert, setGhRunner, withMarkers } from './lib/alert.mjs';
 
 export const PUBLIC_REPO = 'vaibhavarora14/job-application-agent';
 export const HOSTED_REPO = 'vaibhavarora14/jobappagent-hosted';
-const defaultGhRunner = (args, { env = process.env } = {}) => {
-  const result = spawnSync('gh', args, { encoding: 'utf8', env });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`gh exited ${result.status}`);
-  return result.stdout;
-};
+const defaultGhRunner = defaultRunner;
 const authorName = item => item.author?.login ?? item.user?.login ?? '';
 const isBot = item => ['app/dependabot', 'dependabot[bot]'].includes(authorName(item));
 // Alert issues are opened by GITHUB_TOKEN (app/github-actions); never treat them as external work.
@@ -53,10 +47,18 @@ export function skippedHostedMessage(token) { return token ? null : 'SKIPPED hos
 function ghJson(runner, args, env) { return JSON.parse(runner(args, { env })); }
 export async function inventoryRepo(repo, { runner = defaultGhRunner, token } = {}) {
   const env = { ...process.env, GH_TOKEN: token ?? process.env.GITHUB_TOKEN };
-  const [prs, issues] = await Promise.all([
-    ghJson(runner, ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'number,author,isDraft,createdAt,headRefOid,statusCheckRollup'], env),
-    ghJson(runner, ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'number,author,labels,title,body'], env),
-  ]);
+  const prArgs = ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json'];
+  let prs;
+  try { prs = ghJson(runner, [...prArgs, 'number,author,isDraft,createdAt,headRefOid,statusCheckRollup'], env); }
+  catch (firstError) {
+    if (repo !== HOSTED_REPO) throw firstError;
+    try { prs = ghJson(runner, [...prArgs, 'number,author,isDraft,createdAt,headRefOid'], env); }
+    catch (retryError) { throw retryError; }
+    const warning = `WARN ${repo}: statusCheckRollup unavailable; skipping ci-failing and dependabot-stale-green for this repo. ${firstError.message}`;
+    console.log(warning);
+    if (process.env.GITHUB_STEP_SUMMARY) (await import('node:fs')).appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${warning}\n`);
+  }
+  const issues = ghJson(runner, ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'number,author,labels,title,body'], env);
   return { prs, issues };
 }
 export async function latestMainRun({ runner = defaultGhRunner, token } = {}) {

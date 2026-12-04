@@ -2,10 +2,14 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 
-export const defaultRunner = (args, { env = process.env } = {}) => {
-  const result = spawnSync('gh', args, { encoding: 'utf8', env });
+export const ALERT_ASSIGNEE = 'vaibhavarora14';
+export const defaultRunner = (args, { env = process.env, spawn = spawnSync } = {}) => {
+  const result = spawn('gh', args, { encoding: 'utf8', env });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`gh exited ${result.status}`);
+  if (result.status !== 0) {
+    const detail = String(result.stderr || result.stdout || '').trim();
+    throw new Error(`gh ${args.join(' ')} exited ${result.status}:${detail ? ` ${detail}` : ''}`);
+  }
   return result.stdout;
 };
 
@@ -32,10 +36,18 @@ export function openAlert({ repo = process.env.GITHUB_REPOSITORY, title, body })
   if (!title?.startsWith('ops-alert: ')) throw new Error('Alert title must start with ops-alert:');
   if (!/<!-- ops-check:[^\s>]+ -->\s*$/.test(body ?? '')) throw new Error('Alert body must end with an ops-check marker');
   ensureLabel(repo);
-  const out = gh(['issue', 'create', '--repo', repo, '--title', title, '--body', body, '--label', 'ops-alert']);
+  const out = gh(['issue', 'create', '--repo', repo, '--title', title, '--body', body, '--label', 'ops-alert', '--assignee', ALERT_ASSIGNEE]);
   return out.trim();
 }
-export function commentAlert(number, body, repo = process.env.GITHUB_REPOSITORY) { return gh(['issue', 'comment', String(number), '--repo', repo, '--body', body]); }
+export function ensureAssignee(number, repo = process.env.GITHUB_REPOSITORY) {
+  try { return gh(['issue', 'edit', String(number), '--repo', repo, '--add-assignee', ALERT_ASSIGNEE]); }
+  catch (error) { if (/already assigned/i.test(error.message)) return ''; throw error; }
+}
+export function commentAlert(number, body, repo = process.env.GITHUB_REPOSITORY) {
+  const result = gh(['issue', 'comment', String(number), '--repo', repo, '--body', body]);
+  ensureAssignee(number, repo);
+  return result;
+}
 export function closeAlert(number, comment, repo = process.env.GITHUB_REPOSITORY) {
   commentAlert(number, comment, repo);
   return gh(['issue', 'close', String(number), '--repo', repo]);
