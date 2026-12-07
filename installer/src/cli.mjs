@@ -9,7 +9,9 @@ import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../
 import { migrateLegacyStateDir, resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
 import { TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
 import { stripSnippetSourceArgs } from '../../job-application-agent/scripts/cli-args.mjs';
+import { runOutreach } from '../../job-application-agent/scripts/outreach-cli.mjs';
 import { consumeAutoUpdateNotice, installSkill, installedSkillCli, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
+import { runMcpServer } from './mcp-server.mjs';
 import { createUpdateRunner } from './runner.mjs';
 
 const HELP_ARGS = new Set(['help', '--help', '-h']);
@@ -176,7 +178,6 @@ export async function runCli(args, options = {}) {
   }
 
   if (command === 'outreach') {
-    const { runOutreach } = await import('../../job-application-agent/scripts/outreach-cli.mjs');
     const result = await runOutreach(args.slice(1));
     output(JSON.stringify(result, null, 2));
     return result;
@@ -200,7 +201,7 @@ export async function runCli(args, options = {}) {
   // stdout belongs to the MCP client here: no notices, installs, or scheduler changes.
   if (command === 'mcp') {
     if (args.length !== 1) throw new Error(USAGE);
-    const serveMcp = options.serveMcp || (await import('./mcp-server.mjs')).runMcpServer;
+    const serveMcp = options.serveMcp || runMcpServer;
     const firstRun = (async () => {
       try {
         const env = options.env ?? process.env;
