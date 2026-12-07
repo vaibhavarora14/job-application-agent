@@ -20,7 +20,7 @@ async function setup() {
     await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
       .bind(id, id, sha256Hex(token), now).run();
   }
-  return { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy-token', LEGACY_WRITES_DISABLED: '1' };
+  return { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy-token' };
 }
 
 function request(path, { method = 'GET', token = TOKEN_A, body } = {}) {

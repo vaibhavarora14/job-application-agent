@@ -18,7 +18,7 @@ async function setup() {
     .bind('client-mac', 'Mac Codex', sha256Hex(TOKEN_A), now).run();
   await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
     .bind('client-vps', 'VPS Codex', sha256Hex(TOKEN_B), now).run();
-  return { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy-token', STATE_ADMIN_TOKEN: 'admin-token-with-sufficient-length-aaaa', LEGACY_WRITES_DISABLED: '1' };
+  return { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy-token', STATE_ADMIN_TOKEN: 'admin-token-with-sufficient-length-aaaa' };
 }
 
 function request(path, { method = 'GET', token = TOKEN_A, body, headers = {} } = {}) {
