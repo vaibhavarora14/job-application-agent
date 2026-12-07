@@ -3,7 +3,6 @@
 import { useState } from "react";
 import styles from "./ContentPage.module.css";
 
-/** Code block with a copy-to-clipboard button. */
 export function CopyCode({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   return <div className={styles.codeBlock}>
