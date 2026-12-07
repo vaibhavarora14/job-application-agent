@@ -14,17 +14,7 @@ export const metadata: Metadata = {
 const REPO = "https://github.com/vaibhavarora14/job-application-agent";
 const INSTALL = "npx job-application-agent@latest install --source=site";
 
-/*
- * Information architecture: one path, free first, paid next.
- *   Hero      — the three-step path: 1 run the free open-source agent → 2 browse /jobs → 3 reserve Cloud.
- *   #free     — Available now: #agent (npm/GitHub install) and #jobs (job board).
- *   Proof     — lifetime community counters (real telemetry only), below the first screen.
- *   #process  — How it works: the loop plus agent-handles / you-handle (#boundaries).
- *   #cloud    — the paid $49 founding reservation IS the Cloud interest capture (no free waitlist):
- *               the dark offer card + a dateless progress checklist (founder note behind a flag, off).
- *   FAQ.
- * Each block is data-driven below so copy and order can change without touching layout.
- */
+/* One free-first path: run the agent, browse /jobs, then reserve Cloud. */
 const path = [
   { id: "agent", step: "1", name: "Run the open-source agent", tag: "Free · MIT", body: "Install it into Cursor, Claude Code, Codex or another coding agent on your computer.", href: "/#agent", cta: "Install the agent" },
   { id: "jobs", step: "2", name: "Browse the job board", tag: "Free", body: "Reviewed open roles, checked daily. Copy a role’s prompt and your agent applies.", href: "/jobs", cta: "Browse open roles" },
@@ -50,12 +40,6 @@ const progress = [
 ] as const;
 const progressLabel = { done: "Done", progress: "In progress", next: "Next" } as const;
 
-/*
- * Founder note: DRAFT copy in Vaibhav's voice, not yet approved. Off by default;
- * flip to true only after Vaibhav approves or rewrites the text below.
- */
-const SHOW_FOUNDER_NOTE = false;
-
 export default function Home() {
   return <>
     <SiteHeader />
@@ -78,8 +62,6 @@ export default function Home() {
           </li>)}
         </ol>
       </header>
-
-      {/* Renders nothing until every lifetime counter is available (no placeholder counts). */}
 
       <section className="section page-width" id="free" aria-labelledby="free-title">
         <div className="section-heading"><p className="eyebrow">Available now · free</p><h2 id="free-title">Start with the free tools.</h2></div>
@@ -119,20 +101,11 @@ export default function Home() {
           <div><p className="eyebrow">Cloud · Coming soon</p><h2>Reserve founding access</h2><p>Pay $49 to lock the founding price. We email a confirmation. Cloud access opens later; no launch date is set.</p><p className="founding-limits">You stay in the loop. Some applications pause for a CAPTCHA or an employer question, and the agent waits for a quick step from you before it carries on.</p></div>
           <div className="offer-panel"><div><span>FOUNDING RESERVATION</span><strong>$49</strong></div><ul><li>Scheduled job discovery</li><li>Persistent, resumable runs</li><li>Decision notifications</li><li>Secure checkout by Dodo Payments</li></ul><FoundingCheckout /><p className="offer-terms">Reserves founding pricing for when Cloud launches. Not instant access. Not sure yet? <Link href="/#agent">Try the free agent first</Link>.</p></div>
         </div>
-        <div className={`cloud-grid${SHOW_FOUNDER_NOTE ? "" : " cloud-grid-single"}`}>
+        <div className="cloud-grid cloud-grid-single">
           <div className="cloud-card">
             <div className="cloud-card-head"><h3>Cloud progress</h3><span className="launch-state"><i aria-hidden="true" />COMING SOON</span></div>
             <ul className="progress-list">{progress.map(([state, label]) => <li key={label} className={`progress-${state}`}><span className="progress-state">{progressLabel[state]}</span><span>{label}</span></li>)}</ul>
           </div>
-          {/* DRAFT copy for Vaibhav to approve or rewrite before this ships. */}
-          {SHOW_FOUNDER_NOTE ? <figure className="cloud-card founder-note">
-            <h3>Why I’m taking money before Cloud exists</h3>
-            <blockquote>
-              <p>The open-source agent and the job board are free to use today. Cloud is different: a hosted agent costs money to run for every person on it.</p>
-              <p>A $49 reservation is the clearest sign that you want it, and it helps pay for building it. If you’re not sure, run the free agent first and reserve when it earns it.</p>
-            </blockquote>
-            <figcaption>Vaibhav Arora, maker of JobAppAgent</figcaption>
-          </figure> : null}
         </div>
       </section>
 

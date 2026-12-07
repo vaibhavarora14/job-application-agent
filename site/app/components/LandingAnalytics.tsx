@@ -40,7 +40,7 @@ export function LandingAnalyticsProvider({ children }: { children: ReactNode }) 
     let active = true;
     void (async () => {
       try {
-        // Skip analytics config fetch on /jobs* (flag + pathname; no checkout funnel there).
+        // Skip landing capture on /jobs* (flag + pathname); JobsAnalytics owns board events.
         if (typeof window !== "undefined") {
           const jobsFlag = (window as Window & { __JAA_JOBS_NO_ANALYTICS__?: number }).__JAA_JOBS_NO_ANALYTICS__;
           if (jobsFlag || window.location.pathname.startsWith("/jobs")) return;
@@ -66,8 +66,6 @@ export function LandingAnalyticsProvider({ children }: { children: ReactNode }) 
 
   useEffect(() => {
     if (!remote) return;
-    // Jobs board surfaces — landing skip so board filters never ride founding
-    // `$current_url`. Personless jobs capture lives in JobsAnalytics.
     if (typeof window !== "undefined") {
       const jobsFlag = (window as Window & { __JAA_JOBS_NO_ANALYTICS__?: number }).__JAA_JOBS_NO_ANALYTICS__;
       if (jobsFlag || window.location.pathname.startsWith("/jobs")) return;

@@ -13,10 +13,7 @@
     "isolatedModules": true,
     "jsx": "react-jsx",
     "incremental": true,
-    "types": ["@cloudflare/workers-types"],
-    "paths": {
-      "@/*": ["./*"]
-    }
+    "types": ["@cloudflare/workers-types"]
   },
   "include": [
     "next-env.d.ts",

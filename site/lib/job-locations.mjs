@@ -21,11 +21,6 @@ export function countryLabel(value) {
   return name ?? value;
 }
 
-export function locationText(location) {
-  if (!location) return '';
-  return [location.label, ...location.cities, ...location.countries, ...location.countries.map(countryLabel)].join(' ');
-}
-
 export const canonical = value => {
   try {
     const url = new URL(value);

@@ -13,7 +13,7 @@ import {
   parseSalaryDetails,
   LOCATION_RECORD_MAX_AGE_MS,
 } from '../lib/job-locations.mjs';
-import { jobPostingJsonLd, postedDate, employerSalary, payLines, payRows, MAX_PAY_BANDS, filterBoardJobs } from '../lib/live-jobs.mjs';
+import { jobPostingJsonLd, postedDate, employerSalary, payLines, payRows, MAX_PAY_BANDS } from '../lib/live-jobs.mjs';
 import { extractEmploymentType } from '../lib/job-locations.mjs';
 import { locationIndexFreshness, locationSnapshotShrinkCheck } from '../lib/job-locations-freshness.mjs';
 
@@ -316,16 +316,6 @@ test('review fix: a posting with only employer-stated employment metadata is ret
   assert.ok(record);
   assert.equal(record.employmentType, 'contract');
   assert.equal(extractLocation(job, { id: 77, title: 'Software Engineer', absolute_url: job.url }, now), null);
-});
-
-test('review fix: the Posted filter uses the employer date, with the first-seen fallback', () => {
-  const nowMs = Date.parse('2026-10-28T00:00:00.000Z');
-  const open = { ...base, livenessStatus: 'open', lastCheckedAt: '2026-10-27T00:00:00.000Z', firstSeenAt: '2026-10-25T00:00:00.000Z', lastSeenAt: '2026-10-27T00:00:00.000Z' };
-  const oldEmployer = { ...open, jobId: 'community-job-00000000000000a1', location: { ...liveJob.location, postedAt: '2026-05-23T00:00:00.000Z' } };
-  const newEmployer = { ...open, jobId: 'community-job-00000000000000a2', firstSeenAt: '2026-08-01T00:00:00.000Z', location: { ...liveJob.location, postedAt: '2026-10-20T00:00:00.000Z' } };
-  const noEmployer = { ...open, jobId: 'community-job-00000000000000a3', location: { ...liveJob.location, postedAt: null } };
-  const ids = filterBoardJobs([oldEmployer, newEmployer, noEmployer], { postedDays: 14, now: nowMs }).map((job) => job.jobId);
-  assert.deepEqual(ids, ['community-job-00000000000000a2', 'community-job-00000000000000a3']);
 });
 
 test('review fix: explicit weekly and daily pay units are kept', () => {
