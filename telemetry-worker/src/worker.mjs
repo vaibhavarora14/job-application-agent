@@ -712,16 +712,14 @@ async function listLiveJobs(request, env, ctx) {
 async function adminLivenessSweep(request, env) {
   if (!checkAdminAuth(request, env)) return response({ error: 'unauthorized' }, 401);
   let limit = DEFAULT_LIVENESS_BATCH_SIZE;
-  if (request.method === 'POST') {
-    let body = {};
-    try { body = await readJson(request, ADMIN_MAX_BYTES); } catch (error) {
-      return response({ error: error?.status === 413 ? 'payload_too_large' : 'invalid_json' }, error?.status ?? 400);
-    }
-    if (body && typeof body === 'object' && !Array.isArray(body) && body.limit != null) {
-      const parsed = Number(body.limit);
-      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) return response({ error: 'invalid_limit' }, 400);
-      limit = parsed;
-    }
+  let body = {};
+  try { body = await readJson(request, ADMIN_MAX_BYTES); } catch (error) {
+    return response({ error: error?.status === 413 ? 'payload_too_large' : 'invalid_json' }, error?.status ?? 400);
+  }
+  if (body && typeof body === 'object' && !Array.isArray(body) && body.limit != null) {
+    const parsed = Number(body.limit);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) return response({ error: 'invalid_limit' }, 400);
+    limit = parsed;
   }
   const summary = await runJobLivenessSweep(env, {
     store: env.JOB_STORE ?? jobStore(env),
@@ -738,14 +736,6 @@ export function shouldRefreshActiveInstallations(scheduledTime) {
   return !Number.isFinite(minutes) || minutes % 15 === 0;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Request logging (Workers Logs). Exactly one structured line per fetch, with ONLY:
-//   status, skillVersion (sanitized), path (known route or "other", never a query string),
-//   durationMs, gate ("min_version" when the minimum-client-version gate answered, else null).
-// Never logged: request/response bodies, tokens, headers, emails, names, install IDs, IPs, cf data.
-// Invocation logs are disabled in wrangler.jsonc because they carry request metadata (URL, headers,
-// cf/IP); this line is the only per-request log. Liveness sweep summaries are not logged either.
-// ---------------------------------------------------------------------------------------------
 const LOGGED_PATHS = new Set([
   '/', '/healthz', '/api/public-stats', '/v1/install', '/v1/events', '/v1/contact', '/v1/sources',
   '/v1/jobs', '/v1/jobs/live', '/v1/admin/jobs/liveness-sweep',
@@ -794,7 +784,7 @@ export function logPath(url) {
   return LOGGED_PATHS.has(pathname) ? pathname : 'other';
 }
 
-export function requestLogRecord(request, result, startedAt, now = Date.now()) {
+function requestLogRecord(request, result, startedAt, now = Date.now()) {
   return {
     status: Number(result?.status) || 0,
     skillVersion: logSkillVersion(requestSkillVersions.get(request)),
@@ -822,7 +812,7 @@ export async function handleRequest(request, env, ctx) {
   if (request.method === 'POST' && pathname === '/v1/jobs') return contributeJob(request, env);
   if (request.method === 'GET' && pathname === '/v1/jobs/live') return listLiveJobs(request, env, ctx);
   if (request.method === 'GET' && pathname === '/v1/jobs') return listJobs(request, env);
-  if ((request.method === 'POST' || request.method === 'GET') && pathname === '/v1/admin/jobs/liveness-sweep') {
+  if (request.method === 'POST' && pathname === '/v1/admin/jobs/liveness-sweep') {
     return adminLivenessSweep(request, env);
   }
   return response({ error: 'not_found' }, 404);

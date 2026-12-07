@@ -60,7 +60,7 @@ test('tracks dependency and ordinary JavaScript changes independently', () => {
     highRisk: true,
     siteChanged: false,
   });
-  assert.deepEqual(classifyChangedPaths(['telemetry-worker/public/dashboard.js']), {
+  assert.deepEqual(classifyChangedPaths(['telemetry-worker/tests/worker.test.mjs']), {
     codeChanged: true,
     dependencyChanged: false,
     highRisk: false,
