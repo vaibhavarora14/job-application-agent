@@ -19,6 +19,7 @@ async function setup() {
   await mkdir(stateDir, { recursive: true });
   const schema = await readFile(new URL('../../state-worker/migrations/0001_private_state.sql', import.meta.url), 'utf8');
   const DB = createMemoryD1(schema);
+  await DB.exec(await readFile(new URL('../../state-worker/migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
     .bind('client-test', 'Test Client', sha256Hex(TOKEN), new Date().toISOString()).run();
   const bindings = { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy', LEGACY_WRITES_DISABLED: '1' };
@@ -114,4 +115,41 @@ sqliteTest('outage queues an already observed append but blocks application inte
   const queued = await offline.appendRecord('outcomes', { id: 'app-1', status: 'interview' }, { recordKey: 'app-1', idempotencyKey: 'outcome:1', queueOnFailure: true });
   assert.equal(queued.queued, true);
   await assert.rejects(() => offline.createIntent({ applicationId: 'app-2', canonicalUrl: 'https://jobs.example/app-2', leaseId: 'lease' }), /cloud state unavailable/i);
+});
+
+sqliteTest('reconcile persists per-stream cursors and requests only records after the saved cursor', async () => {
+  const ctx = await setup();
+  await ctx.client.appendRecord('applications', { id: 'app-1' }, { recordKey: 'app-1', idempotencyKey: 'app-1' });
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  const cursorPath = join(ctx.stateDir, 'cloud-sync-cursors.json');
+  const saved = JSON.parse(await readFile(cursorPath, 'utf8'));
+  assert.ok(saved.streams.applications > 0);
+
+  let after;
+  const fetchImpl = async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname === '/v2/streams/applications' && !init?.method) after = url.searchParams.get('after');
+    return ctx.client.fetchImpl(input, init);
+  };
+  const restarted = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl });
+  await restarted.reconcile({ dryRun: false, streams: ['applications'] });
+  assert.equal(Number(after), saved.streams.applications);
+  if (process.platform !== 'win32') assert.equal((await stat(cursorPath)).mode & 0o777, 0o600);
+});
+
+sqliteTest('status reuses the remote status response within its TTL', async () => {
+  const ctx = await setup();
+  let requests = 0;
+  const fetchImpl = async (input, init) => {
+    if (new URL(input).pathname === '/v2/status') requests++;
+    return ctx.client.fetchImpl(input, init);
+  };
+  const cached = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl, statusCacheTtlMs: 60_000 });
+  await cached.status();
+  const restarted = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl, statusCacheTtlMs: 60_000 });
+  await restarted.status();
+  assert.equal(requests, 1);
+  await restarted.status({ maxAgeMs: 0 });
+  assert.equal(requests, 2);
+  if (process.platform !== 'win32') assert.equal((await stat(join(ctx.stateDir, 'cloud-status-cache.json'))).mode & 0o777, 0o600);
 });

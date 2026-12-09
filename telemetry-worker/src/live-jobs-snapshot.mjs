@@ -38,10 +38,11 @@ let memo = null;
 
 export function resetSnapshotMemo() { memo = null; }
 
-export function serializeSnapshot(rows, builtAt) {
+export function serializeSnapshot(rows, builtAt, newestLastCheckedAt = null) {
   return JSON.stringify({
     v: 1,
     builtAt,
+    newestLastCheckedAt,
     columns: SNAPSHOT_COLUMNS,
     rows: rows.map((row) => SNAPSHOT_COLUMNS.map((column) => row[column] ?? null)),
   });
@@ -58,7 +59,14 @@ function indexSnapshot(parsed) {
   }
   const byStatus = { open: [], closed: [], unknown: [] };
   for (const row of parsed.rows) byStatus[row[C.liveness_status]]?.push(row);
-  return { builtAtMs, all: parsed.rows, byStatus };
+  const computedNewestLastCheckedAt = parsed.rows.reduce((newest, row) => {
+    const checkedAt = row[C.last_checked_at];
+    return checkedAt && (!newest || checkedAt > newest) ? checkedAt : newest;
+  }, null);
+  const newestLastCheckedAt = typeof parsed.newestLastCheckedAt === 'string'
+    ? (computedNewestLastCheckedAt && computedNewestLastCheckedAt > parsed.newestLastCheckedAt ? computedNewestLastCheckedAt : parsed.newestLastCheckedAt)
+    : computedNewestLastCheckedAt;
+  return { builtAtMs, all: parsed.rows, byStatus, newestLastCheckedAt };
 }
 
 /** Same object shape (and key order) as worker.mjs mapLiveJob(). */
@@ -142,6 +150,8 @@ export async function maybeWriteSnapshot(env, store, { scheduledTime, now = Date
   if (!due) return false;
   const builtAt = new Date(now).toISOString();
   const rows = await store.listLiveSnapshotRows();
-  await kv.put(SNAPSHOT_KEY, serializeSnapshot(rows, builtAt), { metadata: { builtAt } });
+  let newestLastCheckedAt = null;
+  try { newestLastCheckedAt = await store.newestLastCheckedAt?.() ?? null; } catch { /* The rows still provide a sound snapshot fallback. */ }
+  await kv.put(SNAPSHOT_KEY, serializeSnapshot(rows, builtAt, newestLastCheckedAt), { metadata: { builtAt } });
   return true;
 }

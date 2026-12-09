@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import worker, { sha256Hex } from '../src/worker.mjs';
+import worker, { resetStreamPageCache, sha256Hex } from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 import { createMemoryR2 } from './r2-mock.mjs';
 
@@ -13,6 +13,7 @@ const sqliteTest = hasNodeSqlite ? test : test.skip;
 async function setup() {
   const schema = await readFile(new URL('../migrations/0001_private_state.sql', import.meta.url), 'utf8');
   const DB = createMemoryD1(schema);
+  await DB.exec(await readFile(new URL('../migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   const now = new Date().toISOString();
   await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
     .bind('client-mac', 'Mac Codex', sha256Hex(TOKEN_A), now).run();
@@ -82,6 +83,7 @@ sqliteTest('discovery review records are private and visible across trusted clie
 });
 
 sqliteTest('owner corrections preserve bad rows while removing them from reads and counts', async () => {
+  resetStreamPageCache();
   const env = await setup();
   const payload = { recordKey: 'fixture-1', idempotencyKey: 'fixture-1', occurredAt: '2026-01-01T00:00:00.000Z', value: { id: 'fixture-1', company: 'Synthetic Fixture' } };
   const appended = await worker.fetch(request('/v2/streams/applications', { method: 'POST', body: payload }), env);
@@ -97,6 +99,57 @@ sqliteTest('owner corrections preserve bad rows while removing them from reads a
   assert.equal((await status.json()).streams.some((row) => row.stream === 'applications'), false);
   assert.equal((await env.DB.prepare('SELECT COUNT(*) AS count FROM records WHERE sequence = ?').bind(sequence).first()).count, 1);
   assert.equal((await env.DB.prepare('SELECT reason FROM record_corrections WHERE record_sequence = ?').bind(sequence).first()).reason, 'test-fixture');
+  const stats = await env.DB.prepare("SELECT row_count FROM stream_stats WHERE stream = 'applications'").first();
+  assert.equal(stats.row_count, 0);
+});
+
+sqliteTest('stream page cache is versioned by counters and corrections invalidate cached pages', async () => {
+  resetStreamPageCache();
+  const env = await setup();
+  const payload = { recordKey: 'cached-1', idempotencyKey: 'cached-1', occurredAt: '2026-01-01T00:00:00.000Z', value: { id: 'cached-1' } };
+  const appended = await worker.fetch(request('/v2/streams/applications', { method: 'POST', body: payload }), env);
+  const sequence = (await appended.json()).sequence;
+  const queries = [];
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => { queries.push(sql); return prepare(sql); };
+  const first = await worker.fetch(request('/v2/streams/applications?after=0&limit=20'), env);
+  assert.equal((await first.json()).records.length, 1);
+  queries.length = 0;
+  const second = await worker.fetch(request('/v2/streams/applications?after=0&limit=20', { token: TOKEN_B }), env);
+  assert.equal((await second.json()).records.length, 1);
+  assert.equal(queries.some(sql => /FROM records\s+r/i.test(sql)), false);
+  assert.ok(queries.some(sql => /FROM stream_stats/.test(sql)));
+  const corrected = await worker.fetch(request('/v2/admin/record-corrections', { method: 'POST', token: 'admin-token-with-sufficient-length-aaaa', body: { records: [{ sequence, reason: 'test-fixture' }] } }), env);
+  assert.equal(corrected.status, 201);
+  const afterCorrection = await worker.fetch(request('/v2/streams/applications?after=0&limit=20'), env);
+  assert.equal((await afterCorrection.json()).records.length, 0);
+});
+
+sqliteTest('stream listing seeks records_stream_sequence and status reads only persisted stream counters', async () => {
+  const env = await setup();
+  const priorPlan = JSON.stringify(env.DB.database.prepare(`EXPLAIN QUERY PLAN
+    SELECT sequence FROM records WHERE stream = ? AND record_key = ? AND sequence < ?`).all('applications', 'same-key', 100));
+  assert.match(priorPlan, /records_stream_key/);
+  const plan = JSON.stringify(env.DB.database.prepare(`EXPLAIN QUERY PLAN
+    SELECT r.sequence, r.record_key
+    FROM records r
+    WHERE r.stream = ? AND r.sequence > ?
+      AND NOT EXISTS (SELECT 1 FROM record_corrections c WHERE c.record_sequence = r.sequence)
+    ORDER BY r.sequence ASC LIMIT ?`).all('applications', 100, 1000));
+  assert.match(plan, /records_stream_sequence/);
+
+  const statements = [];
+  const originalPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => { statements.push(sql); return originalPrepare(sql); };
+  const listed = await worker.fetch(request('/v2/streams/applications?after=100&limit=3'), env);
+  assert.equal(listed.status, 200);
+  assert.ok(statements.some(sql => /NOT EXISTS\s*\(SELECT 1 FROM record_corrections/i.test(sql)));
+  statements.length = 0;
+  const response = await worker.fetch(request('/v2/status'), env);
+  assert.equal(response.status, 200);
+  assert.ok(statements.some(sql => /FROM stream_stats/.test(sql)));
+  assert.ok(statements.every(sql => !/FROM records\b/i.test(sql)));
+  assert.ok((await response.json()).streams.length <= 8);
 });
 
 sqliteTest('batch record import is bounded and idempotent', async () => {

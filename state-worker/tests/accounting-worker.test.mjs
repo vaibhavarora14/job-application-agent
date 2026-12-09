@@ -15,6 +15,7 @@ const canonicalUrl = 'https://jobs.example.com/app';
 async function setup() {
   const schema = await readFile(new URL('../migrations/0001_private_state.sql', import.meta.url), 'utf8');
   const DB = createMemoryD1(schema);
+  await DB.exec(await readFile(new URL('../migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   const now = new Date().toISOString();
   for (const [id, token] of [['client-mac', TOKEN_A], ['client-vps', TOKEN_B]]) {
     await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')

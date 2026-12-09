@@ -113,6 +113,7 @@ sqliteTest('snapshot pages are byte-identical to D1 pages for every status, limi
              first_seen_at, last_seen_at, liveness_status, last_checked_at, closed_at, contribution_count
       FROM community_jobs WHERE publication_status = 'published' AND review_status = 'maintainer-reviewed'
       ORDER BY last_seen_at DESC, job_id DESC`).all(),
+    newestLastCheckedAt: async () => db.database.prepare('SELECT newest_last_checked_at AS newest FROM public_liveness_meta WHERE id = 1').get()?.newest ?? null,
   }, { scheduledTime: Date.parse('2026-10-29T00:00:00Z'), now: Date.now() }), true);
   for (const status of [null, ...STATUSES]) {
     for (const limit of [1, 7, 50, 100]) {
@@ -160,6 +161,61 @@ sqliteTest('cron writes the snapshot via the real store; missing or stale snapsh
   resetSnapshotMemo();
   kv.map.set(SNAPSHOT_KEY, '{"v":2}');
   assert.equal((await getJson(env, '/v1/jobs/live?limit=5')).response.headers.get('x-live-jobs-source'), 'd1');
+});
+
+test('live jobs degrade to the page-derived timestamp when liveness metadata D1 read fails', async () => {
+  const job = {
+    jobId: 'last-good-meta-job', url: 'https://example.com/jobs/last-good-meta-job', company: 'Example', role: 'Engineer',
+    applicationChannel: 'url', providerUrl: 'https://example.com/jobs/last-good-meta-job', firstSeenAt: '2026-12-01T00:00:00.000Z',
+    lastSeenAt: '2026-12-01T00:00:00.000Z', contributionCount: 1, livenessStatus: 'open', lastCheckedAt: null, closedAt: null,
+  };
+  const env = bindings(null);
+  env.JOB_STORE = {
+    async listLive() { return { jobs: [job], hasMore: false }; },
+    async newestLastCheckedAt() { return '2026-12-01T00:00:00.000Z'; },
+  };
+  const path = '/v1/jobs/live?limit=99&status=open';
+  const first = await getJson(env, path);
+  assert.equal(first.response.status, 200);
+  assert.equal(first.body.jobs[0].jobId, job.jobId);
+  env.JOB_STORE.newestLastCheckedAt = async () => { throw new Error('D1_ERROR: Daily row read limit exceeded'); };
+  const fallback = await getJson(env, path);
+  assert.equal(fallback.response.status, 200);
+  assert.equal(fallback.response.headers.get('x-last-good'), null);
+  assert.deepEqual(fallback.body, first.body);
+});
+
+test('KV-backed live page obtains newest timestamp from the snapshot without any D1 read', async () => {
+  resetSnapshotMemo();
+  const kv = memoryKv();
+  kv.map.set(SNAPSHOT_KEY, serializeSnapshot([{
+    job_id: 'snapshot-meta-job', canonical_url: 'https://example.com/snapshot-meta-job', company: 'Example', role: 'Engineer',
+    application_channel: 'url', discovery_source: null, provider_url: 'https://example.com/snapshot-meta-job',
+    first_seen_at: '2026-12-01T00:00:00.000Z', last_seen_at: '2026-12-01T00:00:00.000Z', liveness_status: 'open',
+    last_checked_at: '2026-12-03T00:00:00.000Z', closed_at: null, contribution_count: 1,
+  }], new Date().toISOString()));
+  const env = bindings(null, kv);
+  env.JOB_STORE = {
+    async listLive() { throw new Error('D1 must not be read when snapshot is present'); },
+    async newestLastCheckedAt() { throw new Error('D1 must not be read when snapshot is present'); },
+  };
+  const result = await getJson(env, '/v1/jobs/live?limit=5');
+  assert.equal(result.response.status, 200);
+  assert.equal(result.response.headers.get('x-live-jobs-source'), 'snapshot');
+  assert.equal(result.body.meta.newestLastCheckedAt, '2026-12-03T00:00:00.000Z');
+});
+
+test('community jobs serve the last-good page when D1 reads fail', async () => {
+  const env = bindings(null);
+  env.JOB_STORE = { async list() { return { jobs: [{ jobId: 'community-last-good' }], hasMore: false }; } };
+  const path = '/v1/jobs?limit=99';
+  const first = await getJson(env, path);
+  assert.equal(first.response.status, 200);
+  env.JOB_STORE.list = async () => { throw new Error('D1_ERROR: Daily row read limit exceeded'); };
+  const fallback = await getJson(env, path);
+  assert.equal(fallback.response.status, 200);
+  assert.equal(fallback.response.headers.get('x-last-good'), '1');
+  assert.deepEqual(fallback.body, first.body);
 });
 
 test('snapshot cadence is every 30 min on the UTC clock; other ticks only rebuild a missing/old snapshot', async () => {

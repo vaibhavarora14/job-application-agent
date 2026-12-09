@@ -4387,6 +4387,8 @@ async function ledgerReviewAcknowledge(input) {
 
 async function prepareCloudState(area, action) {
   if (!await cloudState.configured() || area === 'cloud') return;
+  const readOnlyActions = new Set(['list', 'show', 'status', 'review', 'search', 'match', 'inspect', 'explain', 'help', 'preview', 'validate', 'doctor', 'check', 'pending', 'score', 'report', 'stats']);
+  if (readOnlyActions.has(action) && await cloudState.reconcileFresh(60_000)) return;
   try {
     await cloudState.reconcile({ dryRun: false, provenance: 'automatic-recovery' });
     await cloudState.refreshDocumentCaches();

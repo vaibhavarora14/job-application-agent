@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { buildPublicStats, recordPublicAggregate, refreshActiveInstallations30d } from '../src/public-stats.mjs';
+import { buildPublicStats, maybeWritePublicStatsSnapshot, publicStatsResponse, PUBLIC_STATS_SNAPSHOT_KEY, recordPublicAggregate, refreshActiveInstallations30d } from '../src/public-stats.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -191,4 +191,52 @@ sqliteTest('migration backfill keeps lifetime totals equal to table aggregates',
   assert.equal(row.interviews, 2);
   assert.equal(row.offers, 1);
   assert.equal(row.active_installations_30d, 1);
+});
+
+sqliteTest('public stats return the last-good response when D1 reaches its daily row-read limit', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const request = new Request('https://relay.example.com/api/public-stats?last-good-test=1');
+  const good = await publicStatsResponse(request, { PUBLIC_STATS_DB: db });
+  assert.equal(good.status, 200);
+  const expected = await good.json();
+  const failingDb = { prepare() { return {
+    async all() { throw new Error('D1_ERROR: Daily row read limit exceeded'); },
+    async first() { throw new Error('D1_ERROR: Daily row read limit exceeded'); },
+  }; } };
+  const failed = await publicStatsResponse(request, { PUBLIC_STATS_DB: failingDb });
+  assert.equal(failed.status, 200);
+  assert.equal(failed.headers.get('x-last-good'), '1');
+  assert.deepEqual(await failed.json(), expected);
+});
+
+sqliteTest('missing aggregate binding fails closed despite prior isolate last-good data', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const request = new Request('https://relay.example.com/api/public-stats?missing-binding-test=1');
+  assert.equal((await publicStatsResponse(request, { PUBLIC_STATS_DB: db })).status, 200);
+  const missing = await publicStatsResponse(request, {});
+  assert.equal(missing.status, 503);
+});
+
+sqliteTest('public stats fallback is written to KV only at the 30-minute cron cadence', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const values = new Map();
+  const kv = { async put(key, value) { values.set(key, value); } };
+  assert.equal(await maybeWritePublicStatsSnapshot({ PUBLIC_STATS_DB: db, LIVE_JOBS_SNAPSHOT: kv }, Date.parse('2026-12-01T10:05:00Z')), false);
+  assert.equal(await maybeWritePublicStatsSnapshot({ PUBLIC_STATS_DB: db, LIVE_JOBS_SNAPSHOT: kv }, Date.parse('2026-12-01T10:30:00Z')), true);
+  assert.equal(values.has(PUBLIC_STATS_SNAPSHOT_KEY), true);
+});
+
+sqliteTest('public stats read the durable KV snapshot after D1 fails in a fresh isolate', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const expected = await buildPublicStats(db);
+  const kv = { async get(key) { return key === PUBLIC_STATS_SNAPSHOT_KEY ? JSON.stringify(expected) : null; } };
+  const failing = { prepare() { return { async all() { throw new Error('D1_ERROR: Daily row read limit exceeded'); }, async first() { throw new Error('D1_ERROR: Daily row read limit exceeded'); } }; } };
+  const result = await publicStatsResponse(new Request('https://relay.example.com/api/public-stats?kv-fallback-test=1'), { PUBLIC_STATS_DB: failing, LIVE_JOBS_SNAPSHOT: kv });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('x-last-good'), '1');
+  assert.deepEqual(await result.json(), expected);
 });
