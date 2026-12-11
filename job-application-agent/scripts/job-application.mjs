@@ -4392,6 +4392,7 @@ async function prepareCloudState(area, action) {
   try {
     await cloudState.reconcile({ dryRun: false, provenance: 'automatic-recovery' });
     await cloudState.refreshDocumentCaches();
+    await cloudState.markPrepared();
   } catch (error) {
     // New submissions still fail closed because lease and intent operations
     // call the cloud directly. Local checks, research, and observed-result

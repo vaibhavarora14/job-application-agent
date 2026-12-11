@@ -392,8 +392,14 @@ export class CloudStateClient {
       const previousCount = Number(cursors.rowCounts?.[stream]);
       const currentCount = currentCounts.has(stream) ? currentCounts.get(stream) : (Array.isArray(currentStatus?.streams) ? 0 : undefined);
       const correctionDetected = Number.isFinite(previousCount) && Number.isFinite(currentCount) && currentCount < previousCount;
-      const startingCursor = dryRun || correctionDetected ? 0 : Number(cursors.streams?.[stream] ?? 0);
+      const previouslySyncedLocal = new Map(Object.entries(cursors.localHashes?.[stream] ?? {}));
+      const localCounts = multiset(local);
+      const missingLocalRows = [...previouslySyncedLocal].some(([recordHash, count]) => (localCounts.get(recordHash) ?? 0) < Number(count));
+      const savedCursor = Number(cursors.streams?.[stream] ?? 0);
+      const fullReconcile = dryRun || correctionDetected || missingLocalRows || !savedCursor;
+      const startingCursor = fullReconcile ? 0 : savedCursor;
       if (correctionDetected) delete cursors.localHashes[stream];
+      if (fullReconcile) delete cursors.cloudHashes[stream];
       const cloudRecords = await this.listStream(stream, { after: startingCursor });
       let cloud = cloudRecords.map((record) => normalize(record.value));
       if (['delivery','discovery'].includes(stream)) {
@@ -405,8 +411,6 @@ export class CloudStateClient {
         const unique = values => values.filter((value,index) => value.version !== 1 || (stream === 'discovery' && value.type !== 'lead-reviewed') || values.findIndex(other => other.id === value.id && other.version === 1) === index);
         local = unique(local); cloud = unique(cloud);
       }
-      const previouslySyncedLocal = new Map(Object.entries(cursors.localHashes?.[stream] ?? {}));
-      const localCounts = multiset(local);
       const cloudCounts = multiset(cloud);
       // The page may be incremental, while a first reconcile is a full listing.
       // Treat either observed cloud values or values recorded as previously synced
@@ -414,7 +418,26 @@ export class CloudStateClient {
       const knownCloud = new Map(previouslySyncedLocal);
       for (const [recordHash, count] of cloudCounts) knownCloud.set(recordHash, Math.max(Number(knownCloud.get(recordHash) ?? 0), count));
       const localOnly = multisetDifference(local, dryRun ? cloudCounts : knownCloud);
-      const cloudOnly = multisetDifference(cloud, localCounts);
+      const priorCloudCounts = fullReconcile
+        ? new Map()
+        : new Map(Object.entries(cursors.cloudHashes?.[stream] ?? cursors.localHashes?.[stream] ?? {}));
+      const totalCloudCounts = new Map(priorCloudCounts);
+      for (const [recordHash, count] of cloudCounts) {
+        totalCloudCounts.set(recordHash, (totalCloudCounts.get(recordHash) ?? 0) + count);
+      }
+      const missingCloudCounts = new Map([...totalCloudCounts].map(([recordHash, count]) => [
+        recordHash,
+        Math.max(0, count - (localCounts.get(recordHash) ?? 0)),
+      ]));
+      const cloudOnly = [];
+      for (const [index, value] of cloud.entries()) {
+        const recordHash = key(value);
+        const missing = missingCloudCounts.get(recordHash) ?? 0;
+        if (missing > 0) {
+          cloudOnly.push({ value, index });
+          missingCloudCounts.set(recordHash, missing - 1);
+        }
+      }
       let insertedRows = 0;
       report.streams[stream] = { localRows: local.length, cloudRows: cloud.length, localOnly: localOnly.length, cloudOnly: cloudOnly.length, unionRows: local.length + cloudOnly.length };
       if (!dryRun) {
@@ -444,14 +467,17 @@ export class CloudStateClient {
           syncedCounts.set(recordHash, Math.max(Number(syncedCounts.get(recordHash) ?? 0), count));
         }
         cursors.localHashes[stream] = Object.fromEntries(syncedCounts);
+        cursors.cloudHashes[stream] = Object.fromEntries(totalCloudCounts);
         await this.writeSyncCursors(cursors);
       }
     }
-    if (!dryRun) {
-      cursors.reconciledAt = Date.now();
-      await this.writeSyncCursors(cursors);
-    }
     return report;
+  }
+
+  async markPrepared() {
+    const cursors = await this.readSyncCursors();
+    cursors.reconciledAt = Date.now();
+    await this.writeSyncCursors(cursors);
   }
 
   async readSyncCursors() {
@@ -460,9 +486,9 @@ export class CloudStateClient {
     const path = join(this.stateDir, 'cloud-sync-cursors.json');
     try {
       const value = JSON.parse(await readFile(path, 'utf8'));
-      if (value.backend === backend && value.streams && typeof value.streams === 'object') return { ...value, rowCounts: value.rowCounts ?? {}, localHashes: value.localHashes ?? {} };
+      if (value.backend === backend && value.streams && typeof value.streams === 'object') return { ...value, rowCounts: value.rowCounts ?? {}, localHashes: value.localHashes ?? {}, cloudHashes: value.cloudHashes ?? {} };
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    return { version: 1, backend, streams: {}, rowCounts: {}, localHashes: {} };
+    return { version: 1, backend, streams: {}, rowCounts: {}, localHashes: {}, cloudHashes: {} };
   }
 
   async writeSyncCursors(value) {
@@ -470,7 +496,7 @@ export class CloudStateClient {
   }
 
   async exportTo(path) {
-    const status = await this.status();
+    const status = await this.status({ maxAgeMs: 0 });
     const documents = {};
     for (const item of status.documents ?? []) documents[item.name] = await this.getDocument(item.name);
     const streams = {};

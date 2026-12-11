@@ -153,3 +153,57 @@ sqliteTest('status reuses the remote status response within its TTL', async () =
   assert.equal(requests, 2);
   if (process.platform !== 'win32') assert.equal((await stat(join(ctx.stateDir, 'cloud-status-cache.json'))).mode & 0o777, 0o600);
 });
+
+sqliteTest('reconcile downloads cloud history again when the local stream is missing', async () => {
+  const ctx = await setup();
+  const first = { id: 'app-1', company: 'A' };
+  const truncated = { id: 'app-2', company: 'B' };
+  await ctx.client.appendRecord('applications', first, { recordKey: 'app-1', idempotencyKey: 'app-1' });
+  await ctx.client.appendRecord('applications', truncated, { recordKey: 'app-2', idempotencyKey: 'app-2' });
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  await writeFile(join(ctx.stateDir, 'applications.ndjson'), `${JSON.stringify(first)}\n`);
+
+  const report = await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+
+  assert.equal(report.streams.applications.cloudOnly, 1);
+  const restored = (await readFile(join(ctx.stateDir, 'applications.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(restored, [first, truncated]);
+});
+
+sqliteTest('reconcile preserves repeated identical cloud records with distinct idempotency keys', async () => {
+  const ctx = await setup();
+  const record = { id: 'app-1', company: 'A' };
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1', idempotencyKey: 'app-1-first' });
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1-copy', idempotencyKey: 'app-1-second' });
+
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+
+  const localRows = (await readFile(join(ctx.stateDir, 'applications.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(localRows.length, 2);
+  assert.deepEqual(localRows, [record, record]);
+});
+
+sqliteTest('cloud export refreshes document inventory instead of using cached status', async () => {
+  const ctx = await setup();
+  await ctx.client.status();
+  await ctx.client.putDocument('profile', { name: 'Ada' }, 0);
+
+  const exportedPath = join(ctx.root, 'cloud-export.json');
+  await ctx.client.exportTo(exportedPath);
+
+  const exported = JSON.parse(await readFile(exportedPath, 'utf8'));
+  assert.deepEqual(exported.documents.profile.value, { name: 'Ada' });
+});
+
+sqliteTest('bare reconciliation does not mark document caches fresh', async () => {
+  const ctx = await setup();
+  await ctx.client.putDocument('profile', { name: 'Ada' }, 0);
+
+  await ctx.client.reconcile({ dryRun: false });
+
+  assert.equal(await ctx.client.reconcileFresh(), false);
+  await ctx.client.refreshDocumentCaches();
+  await ctx.client.markPrepared();
+  assert.equal(await ctx.client.reconcileFresh(), true);
+});
