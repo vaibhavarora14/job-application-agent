@@ -122,11 +122,13 @@ async function responseError(response) {
 }
 
 export class CloudStateClient {
-  constructor({ stateDir, configPath = defaultCloudConfigPath(), fetchImpl = fetch } = {}) {
+  constructor({ stateDir, configPath = defaultCloudConfigPath(), fetchImpl = fetch, statusCacheTtlMs = 60_000 } = {}) {
     if (!stateDir) throw new Error('stateDir is required.');
     this.stateDir = stateDir;
     this.configPath = configPath;
     this.fetchImpl = fetchImpl;
+    this.statusCacheTtlMs = statusCacheTtlMs;
+    this.statusCache = null;
   }
 
   async config(optional = false) {
@@ -153,12 +155,42 @@ export class CloudStateClient {
     return response;
   }
 
-  async status() {
+  async status({ maxAgeMs = this.statusCacheTtlMs } = {}) {
     const config = await this.config(true);
     if (!config) return { configured: false, backend: 'local', pendingLocalWrites: 0 };
+    const backend = hash(`${config.url}:${config.token}`);
+    const now = Date.now();
+    if (maxAgeMs > 0 && this.statusCache?.backend === backend && now - this.statusCache.at < maxAgeMs) {
+      const pending = await this.pendingWrites();
+      return { ...this.statusCache.value, pendingLocalWrites: pending.length };
+    }
+    const statusPath = join(this.stateDir, 'cloud-status-cache.json');
+    if (maxAgeMs > 0) {
+      try {
+        const cached = JSON.parse(await readFile(statusPath, 'utf8'));
+        if (cached.version === 1 && cached.backend === backend && Number.isFinite(cached.at) && now - cached.at >= 0 && now - cached.at < maxAgeMs && cached.value && typeof cached.value === 'object') {
+          this.statusCache = { backend, at: cached.at, value: cached.value };
+          const pending = await this.pendingWrites();
+          return { ...cached.value, pendingLocalWrites: pending.length };
+        }
+      } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+    }
     const pending = await this.pendingWrites();
     const remote = await (await this.request('/v2/status')).json();
-    return { configured: true, url: config.url, configuredClient: { id: config.clientId ?? null, name: config.clientName ?? null, token: tokenSuffix(config.token) }, pendingLocalWrites: pending.length, ...remote };
+    const value = { configured: true, url: config.url, configuredClient: { id: config.clientId ?? null, name: config.clientName ?? null, token: tokenSuffix(config.token) }, ...remote };
+    this.statusCache = { backend, at: now, value };
+    await privateWrite(statusPath, `${JSON.stringify({ version: 1, backend, at: now, value })}\n`);
+    return { ...value, pendingLocalWrites: pending.length };
+  }
+
+  async reconcileFresh(maxAgeMs = 60_000) {
+    const config = await this.config(true);
+    if (!config) return false;
+    const backend = hash(`${config.url}:${config.token}`);
+    try {
+      const cached = JSON.parse(await readFile(join(this.stateDir, 'cloud-sync-cursors.json'), 'utf8'));
+      return cached.backend === backend && Number.isFinite(cached.reconciledAt) && Date.now() - cached.reconciledAt >= 0 && Date.now() - cached.reconciledAt < maxAgeMs;
+    } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return false; throw error; }
   }
 
   async requireAccounting() {
@@ -201,9 +233,9 @@ export class CloudStateClient {
     return this.putDocument(name, value, revision);
   }
 
-  async listStream(stream) {
+  async listStream(stream, { after = 0 } = {}) {
     const records = [];
-    let cursor = 0;
+    let cursor = Math.max(0, Number(after) || 0);
     do {
       const page = await (await this.request(`/v2/streams/${encodeURIComponent(stream)}?after=${cursor}&limit=1000`)).json();
       records.push(...page.records);
@@ -271,7 +303,7 @@ export class CloudStateClient {
   async putFileCurrent(name, bytes) {
     let revision = 0;
     try {
-      const status = await this.status();
+      const status = await this.status({ maxAgeMs: 0 });
       revision = status.files?.find((file) => file.name === name)?.revision ?? 0;
     } catch (error) { if (!/\(404\)/.test(error.message)) throw error; }
     return this.putFile(name, bytes, revision);
@@ -347,11 +379,28 @@ export class CloudStateClient {
           if (!filename) throw new Error(`Unknown cloud stream: ${stream}.`);
           return [stream, filename];
         });
+    const cursors = await this.readSyncCursors();
+    // A correction removes a row from the visible stream and decrements this
+    // server-maintained count. Compare it with the prior count before trusting a
+    // cursor, otherwise late corrections can hide recovered/transmitted records.
+    const currentStatus = dryRun ? null : await this.status({ maxAgeMs: 0 });
+    const currentCounts = new Map((currentStatus?.streams ?? []).map((row) => [row.stream, Number(row.rows)]));
     for (const [stream, filename] of selected) {
       if (!dryRun) await this.flushAccountingWrites(stream);
       const normalize = value => stream === 'delivery' ? validateDelivery(value) : stream === 'discovery' && value.version === 1 && value.type === 'lead-reviewed' ? validateLead(value) : value;
       let local = (await readNdjson(join(this.stateDir, filename))).map(normalize);
-      const cloudRecords = await this.listStream(stream);
+      const previousCount = Number(cursors.rowCounts?.[stream]);
+      const currentCount = currentCounts.has(stream) ? currentCounts.get(stream) : (Array.isArray(currentStatus?.streams) ? 0 : undefined);
+      const correctionDetected = Number.isFinite(previousCount) && Number.isFinite(currentCount) && currentCount < previousCount;
+      const previouslySyncedLocal = new Map(Object.entries(cursors.localHashes?.[stream] ?? {}));
+      const localCounts = multiset(local);
+      const missingLocalRows = [...previouslySyncedLocal].some(([recordHash, count]) => (localCounts.get(recordHash) ?? 0) < Number(count));
+      const savedCursor = Number(cursors.streams?.[stream] ?? 0);
+      const fullReconcile = dryRun || correctionDetected || missingLocalRows || !savedCursor;
+      const startingCursor = fullReconcile ? 0 : savedCursor;
+      if (correctionDetected) delete cursors.localHashes[stream];
+      if (fullReconcile) delete cursors.cloudHashes[stream];
+      const cloudRecords = await this.listStream(stream, { after: startingCursor });
       let cloud = cloudRecords.map((record) => normalize(record.value));
       if (['delivery','discovery'].includes(stream)) {
         const ids = new Map();
@@ -362,10 +411,31 @@ export class CloudStateClient {
         const unique = values => values.filter((value,index) => value.version !== 1 || (stream === 'discovery' && value.type !== 'lead-reviewed') || values.findIndex(other => other.id === value.id && other.version === 1) === index);
         local = unique(local); cloud = unique(cloud);
       }
-      const localCounts = multiset(local);
       const cloudCounts = multiset(cloud);
-      const localOnly = multisetDifference(local, cloudCounts);
-      const cloudOnly = multisetDifference(cloud, localCounts);
+      const priorCloudCounts = fullReconcile
+        ? new Map()
+        : new Map(Object.entries(cursors.cloudHashes?.[stream] ?? cursors.localHashes?.[stream] ?? {}));
+      const totalCloudCounts = new Map(priorCloudCounts);
+      for (const [recordHash, count] of cloudCounts) {
+        totalCloudCounts.set(recordHash, (totalCloudCounts.get(recordHash) ?? 0) + count);
+      }
+      // Incremental pages contain only new occurrences, so compare local rows
+      // with the cumulative cloud multiset rather than the current page alone.
+      const localOnly = multisetDifference(local, dryRun ? cloudCounts : totalCloudCounts);
+      const missingCloudCounts = new Map([...totalCloudCounts].map(([recordHash, count]) => [
+        recordHash,
+        Math.max(0, count - (localCounts.get(recordHash) ?? 0)),
+      ]));
+      const cloudOnly = [];
+      for (const [index, value] of cloud.entries()) {
+        const recordHash = key(value);
+        const missing = missingCloudCounts.get(recordHash) ?? 0;
+        if (missing > 0) {
+          cloudOnly.push({ value, index });
+          missingCloudCounts.set(recordHash, missing - 1);
+        }
+      }
+      let insertedRows = 0;
       report.streams[stream] = { localRows: local.length, cloudRows: cloud.length, localOnly: localOnly.length, cloudOnly: cloudOnly.length, unionRows: local.length + cloudOnly.length };
       if (!dryRun) {
         const prepared = localOnly.map(({ value, index }) => ({
@@ -378,6 +448,7 @@ export class CloudStateClient {
         for (let offset = 0; offset < prepared.length; offset += 100) {
           const result = await this.appendRecordBatch(stream, prepared.slice(offset, offset + 100));
           report.imported += result.inserted;
+          insertedRows += result.inserted;
         }
         if (cloudOnly.length) {
           await ensurePrivateDirectory(this.stateDir);
@@ -386,13 +457,43 @@ export class CloudStateClient {
           await restrictMode(path, 0o600);
           report.downloaded += cloudOnly.length;
         }
+        if (cloudRecords.length) cursors.streams[stream] = Math.max(startingCursor, ...cloudRecords.map(record => Number(record.sequence) || 0));
+        if (Number.isFinite(currentCount)) cursors.rowCounts[stream] = currentCount + insertedRows;
+        const syncedCounts = new Map(Object.entries(cursors.localHashes[stream] ?? {}));
+        for (const [recordHash, count] of multiset([...local, ...cloudOnly.map(({ value }) => value)])) {
+          syncedCounts.set(recordHash, Math.max(Number(syncedCounts.get(recordHash) ?? 0), count));
+        }
+        cursors.localHashes[stream] = Object.fromEntries(syncedCounts);
+        cursors.cloudHashes[stream] = Object.fromEntries(totalCloudCounts);
+        await this.writeSyncCursors(cursors);
       }
     }
     return report;
   }
 
+  async markPrepared() {
+    const cursors = await this.readSyncCursors();
+    cursors.reconciledAt = Date.now();
+    await this.writeSyncCursors(cursors);
+  }
+
+  async readSyncCursors() {
+    const config = await this.config(true);
+    const backend = config ? hash(`${config.url}:${config.token}`) : null;
+    const path = join(this.stateDir, 'cloud-sync-cursors.json');
+    try {
+      const value = JSON.parse(await readFile(path, 'utf8'));
+      if (value.backend === backend && value.streams && typeof value.streams === 'object') return { ...value, rowCounts: value.rowCounts ?? {}, localHashes: value.localHashes ?? {}, cloudHashes: value.cloudHashes ?? {} };
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return { version: 1, backend, streams: {}, rowCounts: {}, localHashes: {}, cloudHashes: {} };
+  }
+
+  async writeSyncCursors(value) {
+    await privateWrite(join(this.stateDir, 'cloud-sync-cursors.json'), `${JSON.stringify(value)}\n`);
+  }
+
   async exportTo(path) {
-    const status = await this.status();
+    const status = await this.status({ maxAgeMs: 0 });
     const documents = {};
     for (const item of status.documents ?? []) documents[item.name] = await this.getDocument(item.name);
     const streams = {};

@@ -1,6 +1,15 @@
 const CACHE_SECONDS = 15 * 60;
 const ACTIVE_REFRESH_SECONDS = 15 * 60;
 const MIN_SEGMENT_COUNT = 3;
+const lastGoodStats = new Map();
+export const PUBLIC_STATS_SNAPSHOT_KEY = 'public-stats:v1';
+const LAST_GOOD_LIMIT = 50;
+
+function rememberLastGood(key, response) {
+  lastGoodStats.delete(key);
+  lastGoodStats.set(key, response.clone());
+  if (lastGoodStats.size > LAST_GOOD_LIMIT) lastGoodStats.delete(lastGoodStats.keys().next().value);
+}
 
 const LIFETIME_COLUMNS = new Set([
   'installations',
@@ -231,16 +240,45 @@ export async function buildPublicStats(db, now = new Date()) {
 
 export async function publicStatsResponse(request, env) {
   if (request.method !== 'GET') return new Response(JSON.stringify({ error: 'method_not_allowed' }), { status: 405, headers: responseHeaders() });
+  if (!env.PUBLIC_STATS_DB?.prepare) {
+    return new Response(JSON.stringify({ error: 'stats_unavailable' }), { status: 503, headers: { ...responseHeaders(), 'cache-control': 'no-store', 'retry-after': '60' } });
+  }
   const cache = globalThis.caches?.default;
   const cacheKey = new Request(request.url, { method: 'GET' });
   const cached = cache ? await cache.match(cacheKey) : null;
   if (cached) return cached;
   try {
+    if (!env.PUBLIC_STATS_DB?.prepare) throw new Error('Public aggregate store is not configured.');
     const stats = await buildPublicStats(env.PUBLIC_STATS_DB);
     const result = new Response(JSON.stringify(stats), { status: 200, headers: responseHeaders() });
+    rememberLastGood(cacheKey.url, result);
     if (cache) await cache.put(cacheKey, result.clone());
     return result;
   } catch {
+    let lastGood = lastGoodStats.get(cacheKey.url) ?? null;
+    if (!lastGood && env.LIVE_JOBS_SNAPSHOT?.get) {
+      try {
+        const snapshot = await env.LIVE_JOBS_SNAPSHOT.get(PUBLIC_STATS_SNAPSHOT_KEY);
+        if (snapshot) lastGood = new Response(snapshot, { status: 200, headers: responseHeaders() });
+      } catch { /* KV is a best-effort stale fallback. */ }
+    }
+    if (lastGood) {
+      const fallback = lastGood.clone();
+      fallback.headers.set('x-last-good', '1');
+      return fallback;
+    }
     return new Response(JSON.stringify({ error: 'stats_unavailable' }), { status: 503, headers: { ...responseHeaders(), 'cache-control': 'no-store', 'retry-after': '60' } });
   }
+}
+
+/** Cron-only durable fallback: one write at most every 30 minutes (48/day). */
+export async function maybeWritePublicStatsSnapshot(env, scheduledTime) {
+  const kv = env.LIVE_JOBS_SNAPSHOT;
+  const date = scheduledTime == null ? new Date() : new Date(scheduledTime);
+  if (!kv?.put || !env.PUBLIC_STATS_DB?.prepare || !Number.isFinite(date.getTime())) return false;
+  const minute = date.getUTCHours() * 60 + date.getUTCMinutes();
+  if (minute % 30 !== 0) return false;
+  const stats = await buildPublicStats(env.PUBLIC_STATS_DB, date);
+  await kv.put(PUBLIC_STATS_SNAPSHOT_KEY, JSON.stringify(stats), { metadata: { builtAt: date.toISOString() } });
+  return true;
 }

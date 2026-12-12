@@ -27,6 +27,7 @@ async function setup(t) {
   await mkdir(stateDir, { recursive: true });
   const schema = await readFile(new URL('../../state-worker/migrations/0001_private_state.sql', import.meta.url), 'utf8');
   const DB = createMemoryD1(schema);
+  await DB.exec(await readFile(new URL('../../state-worker/migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
     .bind('client-test', 'Synthetic Accounting Client', sha256Hex(TOKEN), now).run();
   const bindings = { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy', LEGACY_WRITES_DISABLED: '1' };

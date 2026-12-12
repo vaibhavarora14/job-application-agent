@@ -10,6 +10,7 @@ import {
 import {
   publicStatsResponse,
   recordPublicAggregate,
+  maybeWritePublicStatsSnapshot,
   refreshActiveInstallations30d,
 } from './public-stats.mjs';
 import {
@@ -21,6 +22,27 @@ import { clientVersionDecision, upgradeRequiredBody } from './client-version.mjs
 import { maybeWriteSnapshot, pageSnapshot, readSnapshot } from './live-jobs-snapshot.mjs';
 
 const LIVE_JOBS_CACHE_SECONDS = 5 * 60;
+const lastGoodJobResponses = new Map();
+const LAST_GOOD_JOB_LIMIT = 50;
+
+function lastGoodJobCacheKey(request) {
+  const url = new URL(request.url);
+  url.searchParams.set('__last_good', '1');
+  return new Request(url, { method: 'GET' });
+}
+async function rememberJobResponse(request, result, cache = globalThis.caches?.default) {
+  const key = new URL(request.url).href;
+  lastGoodJobResponses.delete(key);
+  lastGoodJobResponses.set(key, result.clone());
+  if (lastGoodJobResponses.size > LAST_GOOD_JOB_LIMIT) lastGoodJobResponses.delete(lastGoodJobResponses.keys().next().value);
+}
+async function lastGoodJobResponse(request, cache = globalThis.caches?.default) {
+  const cached = lastGoodJobResponses.get(new URL(request.url).href) ?? (cache ? await cache.match(lastGoodJobCacheKey(request)) : null);
+  if (!cached) return null;
+  const result = cached.clone();
+  result.headers.set('x-last-good', '1');
+  return result;
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -664,8 +686,26 @@ async function listJobs(request, env) {
   if (!await allowed(env.SOURCE_READ_RATE_LIMITER, await publicReadKey(request, env.SIGNING_SECRET, 'jobs'))) return response({ error: 'rate_limited' }, 429);
   let query;
   try { query = await parseJobListQuery(request); } catch { return response({ error: 'invalid_job_query' }, 400); }
-  const result = await jobStore(env).list(query);
-  return response({ version: 1, jobs: result.jobs, nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null }, 200, 'no-store');
+  try {
+    const result = await jobStore(env).list(query);
+    const output = response({ version: 1, jobs: result.jobs, nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null }, 200, 'no-store');
+    await rememberJobResponse(request, output);
+    return output;
+  } catch {
+    const lastGood = await lastGoodJobResponse(request);
+    if (lastGood) return lastGood;
+    // LIVE_JOBS_SNAPSHOT is refreshed by cron and contains the same published,
+    // reviewed rows; it can serve this older page API without touching D1.
+    const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT);
+    if (snapshot) {
+      const page = pageSnapshot(snapshot, query);
+      const jobs = page.jobs.map(({ livenessStatus, lastCheckedAt, closedAt, ...job }) => job);
+      const fallback = response({ version: 1, jobs, nextCursor: page.hasMore ? encodeJobCursor(page.jobs.at(-1)) : null }, 200, 'no-store');
+      fallback.headers.set('x-last-good', '1');
+      return fallback;
+    }
+    return response({ error: 'jobs_unavailable' }, 503);
+  }
 }
 
 async function listLiveJobs(request, env, ctx) {
@@ -681,32 +721,40 @@ async function listLiveJobs(request, env, ctx) {
   }
   if (!await allowed(env.SOURCE_READ_RATE_LIMITER, await publicReadKey(request, env.SIGNING_SECRET, 'jobs-live'))) return response({ error: 'rate_limited' }, 429);
 
-  const store = jobStore(env);
-  const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT);
-  const result = snapshot ? pageSnapshot(snapshot, query) : await store.listLive(query);
-  const newestLastCheckedAt = store.newestLastCheckedAt
-    ? await store.newestLastCheckedAt()
-    : result.jobs.reduce((newest, job) => {
-      if (!job.lastCheckedAt) return newest;
-      return !newest || job.lastCheckedAt > newest ? job.lastCheckedAt : newest;
-    }, null);
-  const body = {
-    version: 1,
-    jobs: result.jobs,
-    nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null,
-    meta: { newestLastCheckedAt },
-  };
-  const resultResponse = response(
-    body,
-    200,
-    `public, max-age=60, s-maxage=${LIVE_JOBS_CACHE_SECONDS}, stale-while-revalidate=900`,
-  );
-  resultResponse.headers.set('x-live-jobs-source', snapshot ? 'snapshot' : 'd1');
-  if (cache) {
-    const put = cache.put(cacheKey, resultResponse.clone());
-    if (ctx?.waitUntil) ctx.waitUntil(put.catch(() => {})); else await put;
+  try {
+    const store = jobStore(env);
+    const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT);
+    const result = snapshot ? pageSnapshot(snapshot, query) : await store.listLive(query);
+    let newestLastCheckedAt = snapshot?.newestLastCheckedAt ?? null;
+    if (!snapshot && store.newestLastCheckedAt) {
+      try { newestLastCheckedAt = await store.newestLastCheckedAt(); } catch { /* The page already has a usable computed fallback. */ }
+    }
+    if (newestLastCheckedAt == null) newestLastCheckedAt = result.jobs.reduce((newest, job) => {
+        const checkedAt = job.lastCheckedAt ?? job.lastSeenAt ?? null;
+        if (!checkedAt) return newest;
+        return !newest || checkedAt > newest ? checkedAt : newest;
+      }, null);
+    const body = {
+      version: 1,
+      jobs: result.jobs,
+      nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null,
+      meta: { newestLastCheckedAt },
+    };
+    const resultResponse = response(
+      body,
+      200,
+      `public, max-age=60, s-maxage=${LIVE_JOBS_CACHE_SECONDS}, stale-while-revalidate=900`,
+    );
+    resultResponse.headers.set('x-live-jobs-source', snapshot ? 'snapshot' : 'd1');
+    await rememberJobResponse(request, resultResponse, cache);
+    if (cache) {
+      const put = cache.put(cacheKey, resultResponse.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(put.catch(() => {})); else await put;
+    }
+    return resultResponse;
+  } catch {
+    return (await lastGoodJobResponse(request, cache)) ?? response({ error: 'jobs_unavailable' }, 503);
   }
-  return resultResponse;
 }
 
 async function adminLivenessSweep(request, env) {
@@ -841,6 +889,9 @@ export default {
     // One-off public install count corrections; a single indexed lookup once applied.
     if (env.PUBLIC_STATS_DB?.prepare && env.PUBLIC_STATS_DB?.batch) {
       await applyPendingInstallCorrections(env.PUBLIC_STATS_DB, { log: env.CORRECTION_LOG ?? console.log });
+    }
+    if (env.LIVE_JOBS_SNAPSHOT && env.PUBLIC_STATS_DB?.prepare) {
+      try { await maybeWritePublicStatsSnapshot(env, controller?.scheduledTime); } catch { /* Keep cron alive for liveness work. */ }
     }
     // Live-jobs KV snapshot (every 30 min, or when missing). On a tick that writes the
     // snapshot, skip the 5-job liveness batch so the tick stays inside the Free-plan

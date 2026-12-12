@@ -19,6 +19,7 @@ async function setup() {
   await mkdir(stateDir, { recursive: true });
   const schema = await readFile(new URL('../../state-worker/migrations/0001_private_state.sql', import.meta.url), 'utf8');
   const DB = createMemoryD1(schema);
+  await DB.exec(await readFile(new URL('../../state-worker/migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
     .bind('client-test', 'Test Client', sha256Hex(TOKEN), new Date().toISOString()).run();
   const bindings = { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy', LEGACY_WRITES_DISABLED: '1' };
@@ -114,4 +115,112 @@ sqliteTest('outage queues an already observed append but blocks application inte
   const queued = await offline.appendRecord('outcomes', { id: 'app-1', status: 'interview' }, { recordKey: 'app-1', idempotencyKey: 'outcome:1', queueOnFailure: true });
   assert.equal(queued.queued, true);
   await assert.rejects(() => offline.createIntent({ applicationId: 'app-2', canonicalUrl: 'https://jobs.example/app-2', leaseId: 'lease' }), /cloud state unavailable/i);
+});
+
+sqliteTest('reconcile persists per-stream cursors and requests only records after the saved cursor', async () => {
+  const ctx = await setup();
+  await ctx.client.appendRecord('applications', { id: 'app-1' }, { recordKey: 'app-1', idempotencyKey: 'app-1' });
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  const cursorPath = join(ctx.stateDir, 'cloud-sync-cursors.json');
+  const saved = JSON.parse(await readFile(cursorPath, 'utf8'));
+  assert.ok(saved.streams.applications > 0);
+
+  let after;
+  const fetchImpl = async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname === '/v2/streams/applications' && !init?.method) after = url.searchParams.get('after');
+    return ctx.client.fetchImpl(input, init);
+  };
+  const restarted = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl });
+  await restarted.reconcile({ dryRun: false, streams: ['applications'] });
+  assert.equal(Number(after), saved.streams.applications);
+  if (process.platform !== 'win32') assert.equal((await stat(cursorPath)).mode & 0o777, 0o600);
+});
+
+sqliteTest('status reuses the remote status response within its TTL', async () => {
+  const ctx = await setup();
+  let requests = 0;
+  const fetchImpl = async (input, init) => {
+    if (new URL(input).pathname === '/v2/status') requests++;
+    return ctx.client.fetchImpl(input, init);
+  };
+  const cached = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl, statusCacheTtlMs: 60_000 });
+  await cached.status();
+  const restarted = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl, statusCacheTtlMs: 60_000 });
+  await restarted.status();
+  assert.equal(requests, 1);
+  await restarted.status({ maxAgeMs: 0 });
+  assert.equal(requests, 2);
+  if (process.platform !== 'win32') assert.equal((await stat(join(ctx.stateDir, 'cloud-status-cache.json'))).mode & 0o777, 0o600);
+});
+
+sqliteTest('reconcile downloads cloud history again when the local stream is missing', async () => {
+  const ctx = await setup();
+  const first = { id: 'app-1', company: 'A' };
+  const truncated = { id: 'app-2', company: 'B' };
+  await ctx.client.appendRecord('applications', first, { recordKey: 'app-1', idempotencyKey: 'app-1' });
+  await ctx.client.appendRecord('applications', truncated, { recordKey: 'app-2', idempotencyKey: 'app-2' });
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  await writeFile(join(ctx.stateDir, 'applications.ndjson'), `${JSON.stringify(first)}\n`);
+
+  const report = await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+
+  assert.equal(report.streams.applications.cloudOnly, 1);
+  const restored = (await readFile(join(ctx.stateDir, 'applications.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(restored, [first, truncated]);
+});
+
+sqliteTest('reconcile preserves repeated identical cloud records with distinct idempotency keys', async () => {
+  const ctx = await setup();
+  const record = { id: 'app-1', company: 'A' };
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1', idempotencyKey: 'app-1-first' });
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1-copy', idempotencyKey: 'app-1-second' });
+
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+
+  const localRows = (await readFile(join(ctx.stateDir, 'applications.ndjson'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(localRows.length, 2);
+  assert.deepEqual(localRows, [record, record]);
+});
+
+sqliteTest('reconcile does not upload a duplicate already present in an incremental cloud page', async () => {
+  const ctx = await setup();
+  const record = { id: 'app-1', company: 'A' };
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1-first', idempotencyKey: 'app-1-first' });
+  await writeFile(join(ctx.stateDir, 'applications.ndjson'), `${JSON.stringify(record)}\n`);
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1-copy', idempotencyKey: 'app-1-second' });
+  await writeFile(join(ctx.stateDir, 'applications.ndjson'), `${JSON.stringify(record)}\n${JSON.stringify(record)}\n`);
+
+  const report = await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+
+  assert.equal(report.streams.applications.localOnly, 0);
+  assert.equal(report.imported, 0);
+  assert.equal((await ctx.bindings.DB.prepare("SELECT COUNT(*) AS count FROM records WHERE stream = 'applications'").first()).count, 2);
+});
+
+sqliteTest('cloud export refreshes document inventory instead of using cached status', async () => {
+  const ctx = await setup();
+  await ctx.client.status();
+  await ctx.client.putDocument('profile', { name: 'Ada' }, 0);
+
+  const restarted = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl: ctx.client.fetchImpl });
+  const exportedPath = join(ctx.root, 'cloud-export.json');
+  await restarted.exportTo(exportedPath);
+
+  const exported = JSON.parse(await readFile(exportedPath, 'utf8'));
+  assert.deepEqual(exported.documents.profile.value, { name: 'Ada' });
+});
+
+sqliteTest('bare reconciliation does not mark document caches fresh', async () => {
+  const ctx = await setup();
+  await ctx.client.putDocument('profile', { name: 'Ada' }, 0);
+
+  await ctx.client.reconcile({ dryRun: false });
+
+  assert.equal(await ctx.client.reconcileFresh(), false);
+  await ctx.client.refreshDocumentCaches();
+  await ctx.client.markPrepared();
+  assert.equal(await ctx.client.reconcileFresh(), true);
 });

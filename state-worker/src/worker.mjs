@@ -30,6 +30,17 @@ const PRIVATE_DOCUMENTS = new Set(["profile", "preferences", "autonomy", "review
 const PRIVATE_FILES = new Set(["resume.pdf", "resume.json"]);
 const MAX_JSON_BYTES = 256 * 1024;
 const LEASE_TTL_MS = 15 * 60 * 1000;
+const STREAM_PAGE_CACHE_LIMIT = 50;
+const streamPageCache = new Map();
+let streamPageCacheDb = null;
+
+function rememberStreamPage(key, value) {
+  streamPageCache.delete(key);
+  streamPageCache.set(key, value);
+  if (streamPageCache.size > STREAM_PAGE_CACHE_LIMIT) streamPageCache.delete(streamPageCache.keys().next().value);
+}
+
+export function resetStreamPageCache() { streamPageCache.clear(); }
 
 export function fileKey(name) {
   return `files/${name}`;
@@ -220,17 +231,42 @@ async function documentPut(request, env, client, name) {
 
 async function streamList(url, env, stream) {
   if (!PRIVATE_STREAMS.has(stream)) return notFound("stream not allowlisted");
+  // Test harnesses and local multi-backend runners can bind another D1 object to
+  // the same module instance; cached pages must never cross database boundaries.
+  if (streamPageCacheDb !== env.DB) {
+    streamPageCache.clear();
+    streamPageCacheDb = env.DB;
+  }
   const after = Math.max(0, Number(url.searchParams.get("after") ?? 0) || 0);
   const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit") ?? 500) || 500));
+  // Auth happens before dispatch to this handler. All authenticated clients see
+  // the same global stream, so versioned pages can safely be shared per isolate.
+  let version = null;
+  try {
+    version = await env.DB.prepare("SELECT row_count, latest_revision FROM stream_stats WHERE stream = ?").bind(stream).first();
+  } catch (error) {
+    if (!/no such table:\s*stream_stats/i.test(error.message ?? "")) throw error;
+  }
+  // Older databases can serve correct pages before migration 0004 is applied.
+  // Do not cache their pages because no correction-aware version is available.
+  const key = JSON.stringify([stream, after, limit, version?.row_count ?? 0, version?.latest_revision ?? 0]);
+  const cached = version && streamPageCache.get(key);
+  if (cached) {
+    // Refresh LRU position and return a fresh Response wrapper.
+    rememberStreamPage(key, cached);
+    return jsonResponse(cached);
+  }
   const rows = await env.DB.prepare(
-    "SELECT r.sequence, r.record_key, r.idempotency_key, r.payload_json, r.occurred_at, r.received_at, r.client_id, r.provenance FROM records r LEFT JOIN record_corrections c ON c.record_sequence = r.sequence WHERE r.stream = ? AND r.sequence > ? AND c.record_sequence IS NULL ORDER BY r.sequence ASC LIMIT ?",
+    "SELECT r.sequence, r.record_key, r.idempotency_key, r.payload_json, r.occurred_at, r.received_at, r.client_id, r.provenance FROM records r WHERE r.stream = ? AND r.sequence > ? AND NOT EXISTS (SELECT 1 FROM record_corrections c WHERE c.record_sequence = r.sequence) ORDER BY r.sequence ASC LIMIT ?",
   ).bind(stream, after, limit).all();
   const records = rows.results.map((row) => ({ sequence: row.sequence, recordKey: row.record_key, idempotencyKey: row.idempotency_key, value: JSON.parse(row.payload_json), occurredAt: row.occurred_at, receivedAt: row.received_at, clientId: row.client_id, provenance: row.provenance }));
-  return jsonResponse({ stream, records, nextCursor: records.at(-1)?.sequence ?? after });
+  const result = { stream, records, nextCursor: records.at(-1)?.sequence ?? after };
+  if (version) rememberStreamPage(key, result);
+  return jsonResponse(result);
 }
 
 async function streamValues(env, stream) {
-  const result = await env.DB.prepare("SELECT r.payload_json FROM records r LEFT JOIN record_corrections c ON c.record_sequence = r.sequence WHERE r.stream = ? AND c.record_sequence IS NULL ORDER BY r.sequence").bind(stream).all();
+  const result = await env.DB.prepare("SELECT r.payload_json FROM records r WHERE r.stream = ? AND NOT EXISTS (SELECT 1 FROM record_corrections c WHERE c.record_sequence = r.sequence) ORDER BY r.sequence").bind(stream).all();
   return result.results.map(row => JSON.parse(row.payload_json));
 }
 async function validateAccountingRecord(env, stream, body, pending = [], context = null) {
@@ -465,7 +501,13 @@ async function v2Status(env, client) {
   const revisions = await env.DB.prepare("SELECT name, revision, updated_at FROM documents ORDER BY name").all();
   const files = await env.DB.prepare("SELECT name, revision, sha256, updated_at FROM files ORDER BY name").all();
   const lease = await env.DB.prepare("SELECT holder_client_id, lease_id, renewed_at, expires_at FROM leases WHERE name = 'application-run'").first();
-  const counts = await env.DB.prepare("SELECT r.stream, COUNT(*) AS rows, COUNT(DISTINCT r.record_key) AS unique_records, MAX(r.sequence) AS latest_revision FROM records r LEFT JOIN record_corrections c ON c.record_sequence = r.sequence WHERE c.record_sequence IS NULL GROUP BY r.stream ORDER BY r.stream").all();
+  let counts;
+  try {
+    counts = await env.DB.prepare("SELECT stream, row_count AS rows, unique_records, latest_revision FROM stream_stats WHERE row_count > 0 ORDER BY stream").all();
+  } catch (error) {
+    if (!/no such table:\s*stream_stats/i.test(error.message ?? "")) throw error;
+    counts = await env.DB.prepare("SELECT r.stream, COUNT(*) AS rows, COUNT(DISTINCT r.record_key) AS unique_records, MAX(r.sequence) AS latest_revision FROM records r WHERE NOT EXISTS (SELECT 1 FROM record_corrections c WHERE c.record_sequence = r.sequence) GROUP BY r.stream ORDER BY r.stream").all();
+  }
   const blobBackend = env.STATE ? "r2" : env.STATE_KV ? "kv" : "unavailable";
   return jsonResponse({ backend: `cloudflare-d1-${blobBackend}`, apiVersion: 2, capabilities: [ACCOUNTING_CAPABILITY, ...(await outreachAvailable(env.DB) ? [OUTREACH_CAPABILITY] : [])], client, documents: revisions.results, files: files.results, streams: counts.results, lease: lease && Date.parse(lease.expires_at) > Date.now() ? { holderClientId: lease.holder_client_id, renewedAt: lease.renewed_at, expiresAt: lease.expires_at, heldByThisClient: lease.holder_client_id === client.id } : null });
 }

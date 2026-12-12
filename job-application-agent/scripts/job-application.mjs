@@ -4387,9 +4387,12 @@ async function ledgerReviewAcknowledge(input) {
 
 async function prepareCloudState(area, action) {
   if (!await cloudState.configured() || area === 'cloud') return;
+  const readOnlyActions = new Set(['list', 'show', 'status', 'review', 'search', 'match', 'inspect', 'explain', 'help', 'preview', 'validate', 'doctor', 'check', 'pending', 'score', 'report', 'stats']);
+  if (readOnlyActions.has(action) && await cloudState.reconcileFresh(60_000)) return;
   try {
     await cloudState.reconcile({ dryRun: false, provenance: 'automatic-recovery' });
     await cloudState.refreshDocumentCaches();
+    await cloudState.markPrepared();
   } catch (error) {
     // New submissions still fail closed because lease and intent operations
     // call the cloud directly. Local checks, research, and observed-result
