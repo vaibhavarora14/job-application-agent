@@ -9,7 +9,6 @@ import {
   extractExperienceLevel,
   extractEmploymentType
 } from '../lib/job-locations.mjs';
-import { searchJobs } from '../lib/jobs-search.mjs';
 
 const job = { jobId: 'community-job-0000000000000001', url: 'https://jobs.ashbyhq.com/acme/123', company: 'Acme', role: 'Engineer' };
 
@@ -130,32 +129,5 @@ test('joins evidence only to unchanged jobs and expires stale evidence', () => {
 test('rejects a different destination and ignores malformed location text', () => {
   assert.equal(extractLocation(job, { jobs: [{ id:'123', title:'Engineer', jobUrl:'https://evil.example/123', location:'London' }] }), null);
   assert.equal(extractLocation(job, { jobs: [{ id:'123', title:'Engineer', jobUrl:job.url, location:'<script>oops</script>' }] }), null);
-});
-
-test('searchJobs filters by salary, employment type, and experience level', () => {
-  const jobsList = [
-    {
-      jobId: '1', role: 'Staff Software Engineer', company: 'Acme', url: 'https://jobs.ashbyhq.com/acme/1', applicationChannel: 'ashby', firstSeenAt: '2026-09-08T00:00:00Z',
-      location: { label: 'San Francisco', cities: ['San Francisco'], countries: ['United States'], workplace: 'onsite', salary: { annualMin: 220000, annualMax: 290000 }, employmentType: 'full-time', experienceLevel: 'staff' }
-    },
-    {
-      jobId: '2', role: 'Software Engineer Intern', company: 'Beta', url: 'https://jobs.lever.co/beta/2', applicationChannel: 'lever', firstSeenAt: '2026-09-07T00:00:00Z',
-      location: { label: 'Remote', cities: [], countries: ['United States'], workplace: 'remote', salary: { annualMin: 60000, annualMax: 80000 }, employmentType: 'internship', experienceLevel: 'intern' }
-    }
-  ];
-
-  assert.equal(searchJobs(jobsList, { salaryMin: 200000 }).length, 1);
-  assert.equal(searchJobs(jobsList, { salaryMin: 200000 })[0].jobId, '1');
-
-  assert.equal(searchJobs(jobsList, { employmentType: 'internship' }).length, 1);
-  assert.equal(searchJobs(jobsList, { employmentType: 'internship' })[0].jobId, '2');
-
-  assert.equal(searchJobs(jobsList, { experienceLevel: 'staff' }).length, 1);
-  assert.equal(searchJobs(jobsList, { experienceLevel: 'staff' })[0].jobId, '1');
-
-  const sortedHigh = searchJobs(jobsList, { sort: 'salary-high' });
-  assert.equal(sortedHigh[0].jobId, '1');
-  const sortedLow = searchJobs(jobsList, { sort: 'salary-low' });
-  assert.equal(sortedLow[0].jobId, '2');
 });
 

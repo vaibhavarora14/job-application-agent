@@ -1,11 +1,3 @@
-declare module "*/attention-action-labels.mjs" {
-  export const ACTION_LABELS: Record<string, string>;
-  export const BLOCKER_LABELS: Record<string, string>;
-
-  export function actionLabel(action: string): string;
-  export function blockerLabel(blocker: string): string;
-}
-
 declare module "*/attention-buyer-flow.mjs" {
   type Question = { id: string; prompt?: string; required: boolean };
   type View = { questions?: Question[]; blocker?: string; requiredActions?: string[] };

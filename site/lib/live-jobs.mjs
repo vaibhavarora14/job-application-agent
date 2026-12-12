@@ -294,24 +294,6 @@ export function similarOpenRoles(job, openJobs, limit = 3) {
   return scored.slice(0, limit).map((row) => row.candidate);
 }
 
-export function filterBoardJobs(jobs, { role = '', location = '', postedDays = 0, now = Date.now() } = {}) {
-  const days = Number(postedDays) || 0;
-  return jobs.filter((job) => {
-    if (!isListedOpenJob(job, now)) return false;
-    if (role && classifyRoleFamily(job.role) !== role) return false;
-    if (location) {
-      const hay = `${locationLabel(job)} ${job.location?.cities?.join(' ') ?? ''} ${job.location?.countries?.join(' ') ?? ''}`.toLowerCase();
-      if (!location.toLowerCase().split(/\s+/).filter(Boolean).every((term) => hay.includes(term))) return false;
-    }
-    if (days > 0) {
-      // Same date the detail page shows: the employer's publish date, else when the registry first saw it.
-      const posted = Date.parse(postedDate(job, now));
-      if (!Number.isFinite(posted) || now - posted > days * 86400000) return false;
-    }
-    return true;
-  });
-}
-
 export function attachBoardLocations(jobs, locationIndex, now = Date.now()) {
   return attachLocations(jobs, locationIndex, now);
 }
