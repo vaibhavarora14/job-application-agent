@@ -184,13 +184,30 @@ sqliteTest('reconcile preserves repeated identical cloud records with distinct i
   assert.deepEqual(localRows, [record, record]);
 });
 
+sqliteTest('reconcile does not upload a duplicate already present in an incremental cloud page', async () => {
+  const ctx = await setup();
+  const record = { id: 'app-1', company: 'A' };
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1-first', idempotencyKey: 'app-1-first' });
+  await writeFile(join(ctx.stateDir, 'applications.ndjson'), `${JSON.stringify(record)}\n`);
+  await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+  await ctx.client.appendRecord('applications', record, { recordKey: 'app-1-copy', idempotencyKey: 'app-1-second' });
+  await writeFile(join(ctx.stateDir, 'applications.ndjson'), `${JSON.stringify(record)}\n${JSON.stringify(record)}\n`);
+
+  const report = await ctx.client.reconcile({ dryRun: false, streams: ['applications'] });
+
+  assert.equal(report.streams.applications.localOnly, 0);
+  assert.equal(report.imported, 0);
+  assert.equal((await ctx.bindings.DB.prepare("SELECT COUNT(*) AS count FROM records WHERE stream = 'applications'").first()).count, 2);
+});
+
 sqliteTest('cloud export refreshes document inventory instead of using cached status', async () => {
   const ctx = await setup();
   await ctx.client.status();
   await ctx.client.putDocument('profile', { name: 'Ada' }, 0);
 
+  const restarted = new CloudStateClient({ stateDir: ctx.stateDir, configPath: ctx.configPath, fetchImpl: ctx.client.fetchImpl });
   const exportedPath = join(ctx.root, 'cloud-export.json');
-  await ctx.client.exportTo(exportedPath);
+  await restarted.exportTo(exportedPath);
 
   const exported = JSON.parse(await readFile(exportedPath, 'utf8'));
   assert.deepEqual(exported.documents.profile.value, { name: 'Ada' });

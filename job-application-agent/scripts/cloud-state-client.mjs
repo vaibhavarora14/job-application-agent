@@ -412,12 +412,6 @@ export class CloudStateClient {
         local = unique(local); cloud = unique(cloud);
       }
       const cloudCounts = multiset(cloud);
-      // The page may be incremental, while a first reconcile is a full listing.
-      // Treat either observed cloud values or values recorded as previously synced
-      // as known; otherwise a fresh cursor file re-uploads legacy local rows.
-      const knownCloud = new Map(previouslySyncedLocal);
-      for (const [recordHash, count] of cloudCounts) knownCloud.set(recordHash, Math.max(Number(knownCloud.get(recordHash) ?? 0), count));
-      const localOnly = multisetDifference(local, dryRun ? cloudCounts : knownCloud);
       const priorCloudCounts = fullReconcile
         ? new Map()
         : new Map(Object.entries(cursors.cloudHashes?.[stream] ?? cursors.localHashes?.[stream] ?? {}));
@@ -425,6 +419,9 @@ export class CloudStateClient {
       for (const [recordHash, count] of cloudCounts) {
         totalCloudCounts.set(recordHash, (totalCloudCounts.get(recordHash) ?? 0) + count);
       }
+      // Incremental pages contain only new occurrences, so compare local rows
+      // with the cumulative cloud multiset rather than the current page alone.
+      const localOnly = multisetDifference(local, dryRun ? cloudCounts : totalCloudCounts);
       const missingCloudCounts = new Map([...totalCloudCounts].map(([recordHash, count]) => [
         recordHash,
         Math.max(0, count - (localCounts.get(recordHash) ?? 0)),
