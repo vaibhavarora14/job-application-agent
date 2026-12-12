@@ -7,8 +7,6 @@ import { OUTREACH_CAPABILITY } from '../../job-application-agent/scripts/outreac
 
 export const ALLOWLIST = new Set(ALLOWED_FILES);
 
-export const LEDGER_SUFFIX = ".ndjson";
-
 const REJECTED_BODY_PATTERNS = [
   /password/i,
   /cookie/i,
@@ -23,10 +21,8 @@ const REJECTED_OBJECT_KEY = /^(passwords?|passwd|cookies?|mfa(code)?|totp|ssn|pa
 const NO_STORE = { "cache-control": "no-store" };
 const PRIVATE_STREAMS = new Set([
   "applications", "outcomes", "rounds", "discovery", "delivery", "attention", "reviews", "friction",
-  "approved-answers", "profile-corrections", "preferences-corrections",
-  "connectivity-tests",
 ]);
-const PRIVATE_DOCUMENTS = new Set(["profile", "preferences", "autonomy", "review-policy", "postal-address"]);
+const PRIVATE_DOCUMENTS = new Set(["profile", "preferences", "autonomy"]);
 const PRIVATE_FILES = new Set(["resume.pdf", "resume.json"]);
 const MAX_JSON_BYTES = 256 * 1024;
 const LEASE_TTL_MS = 15 * 60 * 1000;
@@ -61,10 +57,6 @@ export function normalizeEtag(value) {
 
 export function isAllowlistedFile(name) {
   return ALLOWLIST.has(name);
-}
-
-export function isLedgerFile(name) {
-  return name.endsWith(LEDGER_SUFFIX) && ALLOWLIST.has(name);
 }
 
 export function checkAuth(request, env) {
@@ -113,16 +105,6 @@ export function bodyContainsRejectedContent(text) {
   return false;
 }
 
-export async function readBodyText(request) {
-  const contentType = request.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json")) {
-    const json = await request.json();
-    return JSON.stringify(json);
-  }
-  const buf = await request.arrayBuffer();
-  return new TextDecoder().decode(buf);
-}
-
 export function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -148,10 +130,6 @@ export function notFound(message = "not found") {
 
 export function badRequest(message) {
   return errorResponse(message, 400);
-}
-
-export function preconditionFailed(message = "precondition failed") {
-  return errorResponse(message, 412);
 }
 
 function conflict(message = "conflict") {
@@ -553,18 +531,6 @@ async function adminCorrectRecords(request, env) {
   return jsonResponse({ attempted: statements.length, inserted, duplicates: statements.length - inserted }, inserted ? 201 : 200);
 }
 
-export async function headObject(bucket, key) {
-  return bucket.head(key);
-}
-
-export async function getObject(bucket, key) {
-  return bucket.get(key);
-}
-
-export async function putObject(bucket, key, body, customMetadata = {}) {
-  return bucket.put(key, body, { customMetadata });
-}
-
 function kvBucket(namespace) {
   return {
     async head(key) {
@@ -621,7 +587,7 @@ export async function buildManifest(bucket) {
   const entries = [];
   for (const name of ALLOWLIST) {
     const key = fileKey(name);
-    const head = await headObject(bucket, key);
+    const head = await bucket.head(key);
     if (!head) continue;
     const meta = metadataFromHead(head);
     entries.push({
@@ -638,7 +604,7 @@ export async function buildManifest(bucket) {
 
 export async function handleGetFile(bucket, name) {
   if (!isAllowlistedFile(name)) return notFound("file not allowlisted");
-  const obj = await getObject(bucket, fileKey(name));
+  const obj = await bucket.get(fileKey(name));
   if (!obj) return notFound("file not found");
   const headers = {
     ...NO_STORE,
@@ -651,97 +617,8 @@ export async function handleGetFile(bucket, name) {
   return new Response(bytes, { status: 200, headers });
 }
 
-export async function handlePutFile(bucket, name, request) {
-  if (!isAllowlistedFile(name)) return notFound("file not allowlisted");
-
-  const rawBuf = Buffer.from(await request.arrayBuffer());
-  const bodyText = rawBuf.toString("utf8");
-  if (bodyContainsRejectedContent(bodyText)) {
-    return badRequest("body contains rejected content");
-  }
-
-  const key = fileKey(name);
-  const existing = await headObject(bucket, key);
-  const ifMatch = request.headers.get("If-Match");
-
-  if (existing) {
-    if (!ifMatch) {
-      return preconditionFailed("If-Match required when object exists");
-    }
-    if (normalizeEtag(ifMatch) !== normalizeEtag(existing.etag)) {
-      return preconditionFailed("etag mismatch");
-    }
-  }
-
-  const hash = sha256Hex(rawBuf);
-  const stored = await putObject(bucket, key, rawBuf, { sha256: hash });
-  return jsonResponse(
-    {
-      name,
-      sha256: hash,
-      etag: stored?.etag ?? existing?.etag,
-      size: rawBuf.length,
-    },
-    existing ? 200 : 201,
-  );
-}
-
-export async function handlePostLedger(bucket, name, request) {
-  if (!isLedgerFile(name)) {
-    return badRequest("not a ledger file");
-  }
-
-  const contentType = request.headers.get("content-type") ?? "";
-  let lines = [];
-
-  if (contentType.includes("application/json")) {
-    const bodyText = await readBodyText(request);
-    if (bodyContainsRejectedContent(bodyText)) {
-      return badRequest("body contains rejected content");
-    }
-    const parsed = JSON.parse(bodyText);
-    if (!Array.isArray(parsed.lines)) {
-      return badRequest("expected { lines: string[] }");
-    }
-    lines = parsed.lines.map((line) =>
-      typeof line === "string" ? line : JSON.stringify(line),
-    );
-  } else {
-    const raw = await readBodyText(request);
-    if (bodyContainsRejectedContent(raw)) {
-      return badRequest("body contains rejected content");
-    }
-    lines = raw.split("\n").filter((line) => line.length > 0);
-  }
-
-  const key = fileKey(name);
-  const existing = await getObject(bucket, key);
-  let prefix = "";
-  if (existing) {
-    const prev = await existing.text();
-    if (prev.length > 0 && !prev.endsWith("\n")) {
-      prefix = prev + "\n";
-    } else {
-      prefix = prev;
-    }
-  }
-
-  const appendText = lines.length > 0 ? lines.join("\n") + "\n" : "";
-  const combined = prefix + appendText;
-  const hash = sha256Hex(Buffer.from(combined));
-  const stored = await putObject(bucket, key, combined, { sha256: hash });
-
-  return jsonResponse({
-    name,
-    sha256: hash,
-    etag: stored?.etag,
-    size: combined.length,
-    appended: lines.length,
-  });
-}
-
 export async function handleGetProfile(bucket) {
-  const obj = await getObject(bucket, profileKey());
+  const obj = await bucket.get(profileKey());
   if (!obj) return notFound("profile not found");
   const text = await obj.text();
   return new Response(text, {
@@ -752,45 +629,6 @@ export async function handleGetProfile(bucket) {
       ...NO_STORE,
     },
   });
-}
-
-export async function handlePutProfile(bucket, request) {
-  const bodyText = await readBodyText(request);
-  if (bodyContainsRejectedContent(bodyText)) {
-    return badRequest("body contains rejected content");
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch {
-    return badRequest("invalid json");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return badRequest("profile must be a json object");
-  }
-
-  const key = profileKey();
-  const existing = await headObject(bucket, key);
-  const ifMatch = request.headers.get("If-Match");
-
-  if (existing) {
-    if (!ifMatch) {
-      return preconditionFailed("If-Match required when object exists");
-    }
-    if (normalizeEtag(ifMatch) !== normalizeEtag(existing.etag)) {
-      return preconditionFailed("etag mismatch");
-    }
-  }
-
-  const normalized = JSON.stringify(parsed);
-  const hash = sha256Hex(Buffer.from(normalized));
-  const stored = await putObject(bucket, key, normalized, { sha256: hash });
-
-  return jsonResponse(
-    { sha256: hash, etag: stored?.etag, size: normalized.length },
-    existing ? 200 : 201,
-  );
 }
 
 export async function handleRequest(request, env) {
@@ -860,18 +698,17 @@ export async function handleRequest(request, env) {
   if (fileMatch) {
     const name = decodeURIComponent(fileMatch[1]);
     if (method === "GET") return handleGetFile(stateBucket(env), name);
-    if (method === "PUT") return env.LEGACY_WRITES_DISABLED === "1" ? gone("legacy replacement writes are disabled") : handlePutFile(stateBucket(env), name, request);
+    if (method === "PUT") return gone("legacy replacement writes are disabled");
   }
 
   const ledgerMatch = pathname.match(/^\/v1\/ledgers\/([^/]+)$/);
   if (ledgerMatch && method === "POST") {
-    const name = decodeURIComponent(ledgerMatch[1]);
-    return env.LEGACY_WRITES_DISABLED === "1" ? gone("legacy ledger writes are disabled") : handlePostLedger(stateBucket(env), name, request);
+    return gone("legacy ledger writes are disabled");
   }
 
   if (pathname === "/v1/profile") {
     if (method === "GET") return handleGetProfile(stateBucket(env));
-    if (method === "PUT") return env.LEGACY_WRITES_DISABLED === "1" ? gone("legacy profile writes are disabled") : handlePutProfile(stateBucket(env), request);
+    if (method === "PUT") return gone("legacy profile writes are disabled");
   }
 
   return notFound();

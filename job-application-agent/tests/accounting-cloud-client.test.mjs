@@ -30,7 +30,7 @@ async function setup(t) {
   await DB.exec(await readFile(new URL('../../state-worker/migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
     .bind('client-test', 'Synthetic Accounting Client', sha256Hex(TOKEN), now).run();
-  const bindings = { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy', LEGACY_WRITES_DISABLED: '1' };
+  const bindings = { DB, STATE: createMemoryR2(), STATE_TOKEN: 'legacy' };
   const fetchImpl = (input, init) => worker.fetch(new Request(input, init), bindings);
   await saveCloudConfig({ version: 2, url: 'https://state.example.com', token: TOKEN, clientId: 'client-test' }, { configPath });
   const client = new CloudStateClient({ stateDir, configPath, fetchImpl });

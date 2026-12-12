@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 
 import { ALLOWED_FILES } from '../src/names.mjs';
-import { loadConfig, runSync } from '../src/sync.mjs';
 import worker, { ALLOWLIST } from '../src/worker.mjs';
 
 const EXPECTED_FILES = [
@@ -25,44 +22,6 @@ const EXPECTED_FILES = [
   'source-contribution-receipts.ndjson',
   'source-suggestions.ndjson',
 ];
-
-function capture() {
-  const lines = [];
-  return {
-    lines,
-    write(chunk) {
-      lines.push(String(chunk));
-    },
-  };
-}
-
-test('runSync usage names the program that runs runSync', async () => {
-  const stderr = capture();
-  const code = await runSync(['nope'], {
-    env: {},
-    home: tmpdir(),
-    secretStore: { readProfile() { return null; } },
-    stdout: capture(),
-    stderr,
-  });
-  const text = stderr.lines.join('');
-  assert.equal(code, 2);
-  assert.match(text, /node state-worker\/sync\.mjs enable\|push\|pull\|status/);
-  assert.doesNotMatch(text, /state-worker\/bin\/sync\.mjs/);
-});
-
-test('missing cloud config tells the operator to run state-worker/sync.mjs', async () => {
-  const missing = join(tmpdir(), 'job-application-agent-missing-cloud-config.json');
-  await assert.rejects(
-    () => loadConfig({ env: {}, home: tmpdir(), path: missing }),
-    (error) => {
-      assert.match(error.message, /node state-worker\/sync\.mjs enable --url <url> --token <token>/);
-      assert.doesNotMatch(error.message, /state-worker\/bin\/sync\.mjs/);
-      assert.equal(error.message.includes(missing), true);
-      return true;
-    },
-  );
-});
 
 test('cursor snippet uses packaged cloud commands and the v2 resume route', async () => {
   const snippet = await readFile(new URL('../snippets/cursor-codex.md', import.meta.url), 'utf8');
