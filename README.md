@@ -9,7 +9,7 @@
 [![MIT License](https://img.shields.io/badge/license-MIT-2563EB.svg)](LICENSE)
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-compatible-0F172A)](job-application-agent/SKILL.md)
 
-[Try it on one job](#try-it-on-one-job) · [Get started](#-get-started) · [Privacy in 30 seconds](#-privacy-in-30-seconds) · [Safety](#-safety) · [Privacy](#-privacy) · [Where to find it](#-where-to-find-it) · [Dashboard](https://job-application-agent-telemetry.varora1406.workers.dev/) · [Security](SECURITY.md)
+[Try it on one job](#try-it-on-one-job) · [Get started](#-get-started) · [Privacy in 30 seconds](#-privacy-in-30-seconds) · [Safety](#-safety) · [Privacy](#-privacy) · [Where to find it](#-where-to-find-it) · [Dashboard](https://stats.jobappagent.com/) · [Security](SECURITY.md)
 
 </div>
 
@@ -308,7 +308,7 @@ node ~/.agents/skills/job-application-agent/scripts/job-application.mjs sources 
 node ~/.agents/skills/job-application-agent/scripts/job-application.mjs sources jobs
 ```
 
-See [`ANALYTICS.md`](job-application-agent/references/ANALYTICS.md) for the event contract and retention policy, or view the [public aggregate dashboard](https://job-application-agent-telemetry.varora1406.workers.dev/).
+See [`ANALYTICS.md`](job-application-agent/references/ANALYTICS.md) for the event contract and retention policy, or view the [public aggregate dashboard](https://stats.jobappagent.com/).
 
 ## 🧰 Develop
 
