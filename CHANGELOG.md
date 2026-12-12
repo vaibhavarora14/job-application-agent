@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 3.8.17 — 12 Dec 2026
+
+- **CLI: prevent duplicate cloud-state rows on incremental reconciliation (#371).** Reconciliation compares local records with cumulative cloud counts so already-synced duplicates are not uploaded again; exports use fresh status.
+
 ## 3.8.16 — 3 Dec 2026
 
 - **CLI: first-run schema friction accepts common near-miss shapes or names the exact next command (#341).** Scores and coverage percentages accept a 0–1 fraction (`0.84` → 84; integer `0` and `1` stay unchanged). A missing or URL-shaped `entry.id` is derived from the job URL, with a short digest so distinct URLs do not collide, and empty vs too-long errors are distinct. Eligibility accepts a short unambiguous sentence and treats immediate negation of authorized/eligible aliases as ineligible. `targetCount` aliases to `requestedCount`, `attention.roundId` is filled only when one round is open, discovery short names map when unambiguous, telemetry counts accept integer-valued strings, accounting errors name the object shape, and `profile field` accepts common read shapes without echoing caller values.
