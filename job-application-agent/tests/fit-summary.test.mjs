@@ -77,12 +77,14 @@ test('missing pay is never a gap; it is a can\'t-check line only when the candid
   const floor = { ...target, compensationFloor: { amount: 150000, currency: 'USD', period: 'year' } };
   const unposted = summaryFor({}, floor);
   assert.ok(!unposted.gaps.some((line) => /pay|compensation/i.test(line)));
-  assert.deepEqual(unposted.cantCheck, ['Your pay minimum: this posting shows no top pay']);
-  assert.match(unposted.text, /\n\nCan't check\n- Your pay minimum: this posting shows no top pay$/);
+  assert.deepEqual(unposted.cantCheck, ['Your pay minimum: no maximum pay is posted']);
+  assert.match(unposted.text, /\n\nCan't check\n- Your pay minimum: no maximum pay is posted$/);
 
   // Pay is posted but cannot be compared: do not say it is missing.
   const otherCurrency = summaryFor({ salaryMaximum: 300000, salaryCurrency: 'EUR' }, floor);
   assert.deepEqual(otherCurrency.cantCheck, ['Your pay minimum: posted pay is in another currency']);
+  const noCurrency = summaryFor({ salaryMaximum: 300000 }, floor);
+  assert.deepEqual(noCurrency.cantCheck, ['Your pay minimum: posted pay has no currency']);
 
   const posted = summaryFor({ salaryMaximum: 200000, salaryCurrency: 'USD' }, floor);
   assert.ok(posted.matched.includes('Posted pay meets your minimum'));
@@ -103,20 +105,20 @@ test('gaps name what score flagged: missing must-haves, role family, location an
   assert.deepEqual(summary.matched, ['Senior level matches your target', '1 of 2 must-haves met: TypeScript']);
   // `gaps` is the full list, job-level gaps first. Missing pay is not one of them.
   assert.deepEqual(summary.gaps, [
-    'Role type is outside your target role families',
+    'Role type is outside the roles you target',
     'Location is not one of your target locations',
     'Asks for 2–5 years, you have 10',
     'Kafka: not shown on your résumé',
   ]);
   // The message never folds away a job-level gap; must-have gaps fold into one line.
-  assert.match(summary.text, /\n\nGaps\n- Role type is outside your target role families\n- Location is not one of your target locations\n- Asks for 2–5 years, you have 10\n- \+1 more gap, ask me to list them$/);
+  assert.match(summary.text, /\n\nGaps\n- Role type is outside the roles you target\n- Location is not one of your target locations\n- Asks for 2–5 years, you have 10\n- Kafka: not shown on your résumé$/);
 
   // Two must-have gaps never hide the experience mismatch that blocked auto-submit.
   const partials = buildFitSummary({
     ...input,
     mustHaves: [{ requirement: 'K8s', status: 'partial' }, { requirement: 'Rust', status: 'partial' }, { requirement: 'Go', status: 'missing' }],
   }, target, { ...flagged, gaps: [flagged.gaps[0], flagged.gaps[3]] });
-  assert.match(partials.text, /\n- Role type is outside your target role families\n- Asks for 2–5 years, you have 10\n- \+3 more gaps, ask me to list them$/);
+  assert.match(partials.text, /\n- Role type is outside the roles you target\n- Asks for 2–5 years, you have 10\n- \+3 more gaps, ask me to list them$/);
   assert.equal(partials.gaps.length, 5);
 });
 
@@ -131,6 +133,7 @@ test('location and industry lines name only whole-word matches and say remote on
     { decision: 'review', score: 80, reasons: ['Remote-compatible.', 'Industry: ai.'], gaps: [] },
   );
   assert.ok(!loose.matched.some((line) => /^(Location|Remote|Industry)/.test(line)), loose.matched.join(' | '));
+  assert.deepEqual(loose.cantCheck, ['Location: check it is one of your targets']);
 
   const hybrid = buildFitSummary(
     { ...job, workMode: 'hybrid', remote: false, locations: ['Toronto, ON'] },

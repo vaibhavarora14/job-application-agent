@@ -131,6 +131,8 @@ export function buildFitSummary(job, profile, result) {
       .join(', ');
     if (workMode === 'remote') matched.push(places ? `Remote work: ${places}` : 'Remote work');
     else if (places) matched.push(`Location: ${places}`);
+    // `score` credited the location, but not as a whole word we can name: do not claim it either way.
+    else cantCheck.push('Location: check it is one of your targets');
   }
 
   if (reason(/^Industry:/i)) {
@@ -142,7 +144,7 @@ export function buildFitSummary(job, profile, result) {
   // Job-level gaps first and never folded away; must-have gaps fill the remaining lines.
   const jobGaps = [];
   for (const gap of resultGaps) {
-    if (/^Role family/i.test(gap)) jobGaps.push('Role type is outside your target role families');
+    if (/^Role family/i.test(gap)) jobGaps.push('Role type is outside the roles you target');
     else if (/^Location or work mode/i.test(gap)) jobGaps.push('Location is not one of your target locations');
     else if (/experience range/i.test(gap)) {
       const ask = experienceAsk(job_);
@@ -151,9 +153,9 @@ export function buildFitSummary(job, profile, result) {
     } else if (/^Published compensation is unavailable/i.test(gap)) {
       // Missing pay is never a gap. Only say it when the candidate set a minimum we could not check.
       if (profile?.compensationFloor) {
-        cantCheck.push(job_.salaryMaximum == null
-          ? 'Your pay minimum: this posting shows no top pay'
-          : 'Your pay minimum: posted pay is in another currency');
+        if (job_.salaryMaximum == null) cantCheck.push('Your pay minimum: no maximum pay is posted');
+        else if (!String(job_.salaryCurrency ?? '').trim()) cantCheck.push('Your pay minimum: posted pay has no currency');
+        else cantCheck.push('Your pay minimum: posted pay is in another currency');
       }
     }
   }
@@ -172,6 +174,7 @@ function shown(lines, max, keep = 0) {
   if (lines.length <= room) return lines;
   const visible = Math.max(room - 1, keep);
   const rest = lines.length - visible;
+  if (rest === 1) return lines; // One hidden gap: show it instead of a line about it.
   return [...lines.slice(0, visible), `+${rest} more ${rest === 1 ? 'gap' : 'gaps'}, ask me to list them`];
 }
 
