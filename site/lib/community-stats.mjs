@@ -41,6 +41,29 @@ function entries(input, maximum) {
   return result;
 }
 
+const PERIOD_LIMIT = 13;
+
+function isCalendarDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** Optional weekly/monthly totals. Missing (older relay) means an empty list; malformed rejects. */
+function periodEntries(input) {
+  if (input == null) return [];
+  if (!Array.isArray(input) || input.length > PERIOD_LIMIT) return null;
+  const result = [];
+  for (const entry of input) {
+    if (!isRecord(entry) || !isCalendarDate(entry.start)) return null;
+    const assessed = integer(entry.assessed);
+    const submitted = integer(entry.submitted);
+    if (assessed == null || submitted == null) return null;
+    result.push({ start: entry.start, assessed, submitted });
+  }
+  return result;
+}
+
 export function validateCommunityStats(input) {
   if (!isRecord(input) || containsIdentity(input)) return { ok: false, error: "invalid_stats" };
   if (typeof input.generatedAt !== "string" || !Number.isFinite(Date.parse(input.generatedAt))) return { ok: false, error: "invalid_stats" };
@@ -55,6 +78,10 @@ export function validateCommunityStats(input) {
     if (assessed == null || submitted == null) return { ok: false, error: "invalid_stats" };
     timeline.push({ day: entry.day, assessed, submitted });
   }
+  if (input.periods != null && !isRecord(input.periods)) return { ok: false, error: "invalid_stats" };
+  const weekly = periodEntries(input.periods?.weekly);
+  const monthly = periodEntries(input.periods?.monthly);
+  if (!weekly || !monthly) return { ok: false, error: "invalid_stats" };
   const ats = entries(input.breakdowns?.ats, 12);
   const seniority = entries(input.breakdowns?.seniority, 12);
   const outcomes = entries(input.breakdowns?.outcomes, 12);
@@ -67,6 +94,7 @@ export function validateCommunityStats(input) {
     window: { retentionMonths: 24, activityDays: 30 },
     metrics,
     timeline,
+    periods: { weekly, monthly },
     breakdowns: { ats, seniority, outcomes: publicOutcomeEntries(outcomes) },
     privacy: {
       aggregateOnly: true,
