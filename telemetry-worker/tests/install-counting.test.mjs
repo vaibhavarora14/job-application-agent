@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPublicStats, isCountableInstallActivity, recordPublicAggregate } from '../src/public-stats.mjs';
 import { FIXTURE_INSTALL_CORRECTION } from '../src/corrections/fixture-installs-2026-10-22.mjs';
 import { applyInstallCorrection, planInstallCorrection } from '../src/install-corrections.mjs';
-import worker from '../src/worker.mjs';
+import worker, { createToken } from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -201,4 +201,28 @@ sqliteTest('migration 0007 raises lifetime counters to their day-row sums and re
   assert.deepEqual(corrections.map((row) => ({ ...row })), [
     { correction_id: 'lifetime-reconcile-2026-12-17:applications_submitted', metric: 'applications_submitted', applied_count: 9 },
   ]);
+});
+
+sqliteTest('the relay accepts demo events, forwards them, and counts no installation', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const forwarded = [];
+  const env = {
+    SIGNING_SECRET: secret,
+    POSTHOG_PROJECT_TOKEN: 'phc_test',
+    POSTHOG_FETCH: async (url, options) => { forwarded.push(JSON.parse(options.body)); return new Response('{}', { status: 200 }); },
+    PUBLIC_STATS_DB: db,
+  };
+  const installationId = '44444444-4444-4444-8444-444444444444';
+  const token = await createToken(installationId, secret);
+  const post = (event, properties) => worker.fetch(new Request('https://relay.example.com/v1/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.19', installationId, token, event, properties }),
+  }), env);
+  assert.equal((await post('demo_started', {})).status, 202);
+  assert.equal((await post('demo_completed', { durationBucket: '1-2m', reply: 'skip' })).status, 202);
+  assert.equal((await post('demo_completed', { durationBucket: '1-2m', reply: 'skip', company: 'Example' })).status, 400);
+  assert.deepEqual(forwarded.map((event) => event.event), ['demo_started', 'demo_completed']);
+  assert.equal(lifetime(db)?.installations ?? 0, 0);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM public_installations').get().n, 0);
 });

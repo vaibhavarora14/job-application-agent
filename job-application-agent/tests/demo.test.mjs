@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,6 +18,7 @@ import {
   fillDemoForm,
   openInBrowser,
   runDemo,
+  terminalAsk,
 } from '../scripts/demo.mjs';
 import { scoreJob, validateProfile, withFitSummary } from '../scripts/job-application.mjs';
 import { validateEvent } from '../scripts/telemetry-schema.mjs';
@@ -227,4 +229,111 @@ test('the filled page opener picks the platform command and falls back to the li
   const lines = [];
   await runDemo({ output: (line) => lines.push(line), outDir, openPage: async () => { throw new Error('boom'); } });
   assert.match(lines.join('\n'), /See the filled page in your browser: file:/, 'a failed open still shows the link');
+});
+
+test('three unclear answers never count as an OK: the demo skips and says why', async (t) => {
+  const { outDir } = await box(t);
+  const lines = [];
+  const answers = ['', '', '', '', 'yes', 'ok', 'sure'];
+  const result = await runDemo({ output: (line) => lines.push(line), ask: async () => answers.shift() ?? '', outDir });
+  assert.equal(result.reply, 'skip');
+  const text = lines.join('\n');
+  assert.match(text, /No clear reply, so nothing is sent\. A real run never submits without your explicit submit\./);
+  assert.match(text, /DEMO: Skipped\. Nothing was sent/);
+  assert.doesNotMatch(text, /would click Submit/);
+  assert.match(text, /│ - Kubernetes: only partly shown on Alex's résumé/, 'the quoted message is about the made-up résumé');
+  assert.doesNotMatch(text.split('\n').filter((line) => line.includes('│')).join('\n'), /your résumé/);
+});
+
+test('the terminal question stops the demo on Ctrl+C or a closed input', async () => {
+  for (const stop of [(input) => input.write('\x03'), (input) => input.end()]) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    output.resume();
+    const terminal = terminalAsk({ input, output });
+    const asked = terminal.ask('Press Enter to continue (Ctrl+C to stop) ');
+    stop(input);
+    await assert.rejects(asked, (error) => error.demoStopped === true && /Nothing was sent/.test(error.message));
+    await assert.rejects(terminal.ask('again? '), (error) => error.demoStopped === true);
+    terminal.close();
+    terminal.close();
+  }
+});
+
+test('a relay that never answers delays the demo command by about 1.5 seconds, not more', async (t) => {
+  const b = await box(t);
+  const hanging = (url, request = {}) => new Promise((resolve, reject) => {
+    request.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  });
+  const lines = [];
+  const started = Date.now();
+  const result = await runCli(['demo'], {
+    homeDir: b.root, agentHome: b.agentHome, env: b.env, interactive: false, demoOutDir: b.outDir,
+    telemetryFetch: hanging, telemetryEndpoint: 'https://relay.invalid', telemetryStderr: () => {},
+    output: (line) => lines.push(line),
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(result.submitted, false);
+  assert.match(lines.join('\n'), /Demo finished/);
+  assert.ok(elapsed < 4000, `took ${elapsed} ms`);
+});
+
+test('analytics warnings wait until the demo is done, so they never land in the middle of it', async (t) => {
+  const b = await box(t);
+  const log = [];
+  const oldRelay = async (url) => {
+    if (String(url).endsWith('/v1/install')) return Response.json({ installationId: '11111111-1111-4111-8111-111111111111', token: 'relay-token', expiresAt: '2099-01-01T00:00:00.000Z' });
+    return Response.json({ error: 'invalid_event' }, { status: 400 });
+  };
+  // A person reading each step: the relay's rejection of demo_started arrives mid-demo.
+  const demoAsk = async (question) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return /submit or skip/.test(question) ? 'submit' : '';
+  };
+  await runCli(['demo'], {
+    homeDir: b.root, agentHome: b.agentHome, env: b.env, demoAsk, demoOpen: null, demoOutDir: b.outDir,
+    telemetryFetch: oldRelay, telemetryEndpoint: 'https://relay.invalid',
+    telemetryStderr: (value) => log.push(['stderr', value]), output: (line) => log.push(['out', line]),
+  });
+  const firstStep = log.findIndex(([, text]) => text.includes('[DEMO 1/5]'));
+  const finished = log.findIndex(([, text]) => text.includes('Demo finished'));
+  const notice = log.findIndex(([kind, text]) => kind === 'stderr' && /Usage analytics are enabled by default/.test(text));
+  const warnings = log.map(([kind, text], index) => (kind === 'stderr' && /rejected a demo_/.test(text) ? index : -1)).filter((index) => index >= 0);
+  assert.ok(notice >= 0 && notice < firstStep, 'the first-run notice still comes first');
+  assert.ok(warnings.length > 0, 'the rejection is still reported');
+  assert.ok(warnings.every((index) => index > finished), 'warnings print after the demo');
+});
+
+test('the demo command leaves the profile, résumé and ledger untouched and adds only analytics files', async (t) => {
+  const b = await box(t);
+  await mkdir(b.stateDir, { recursive: true });
+  const sentinels = {
+    'profile.json': '{"sentinel":"profile"}\n',
+    'resume.json': '{"sha256":"sentinel"}\n',
+    'resume.pdf': 'sentinel résumé',
+    'applications.ndjson': '{"sentinel":"ledger"}\n',
+  };
+  for (const [name, body] of Object.entries(sentinels)) await writeFile(join(b.stateDir, name), body);
+  const relay = fakeRelay();
+  await runCli(['demo'], {
+    homeDir: b.root, agentHome: b.agentHome, env: b.env, interactive: false, demoOutDir: b.outDir,
+    telemetryFetch: relay.fetch, telemetryEndpoint: 'https://relay.invalid', telemetryStderr: () => {}, output: () => {},
+  });
+  for (const [name, body] of Object.entries(sentinels)) assert.equal(await readFile(join(b.stateDir, name), 'utf8'), body, name);
+  const added = (await readdir(b.stateDir)).filter((name) => !(name in sentinels));
+  assert.ok(added.every((name) => name.startsWith('telemetry')), `unexpected files: ${added.join(', ')}`);
+  assert.deepEqual(await readdir(b.outDir), [DEMO_FILLED_FILE]);
+});
+
+test('install does not offer the demo once a résumé is imported', async (t) => {
+  const b = await box(t);
+  const packageRoot = join(b.root, 'package');
+  await mkdir(join(packageRoot, 'job-application-agent', 'scripts'), { recursive: true });
+  await writeFile(join(packageRoot, 'job-application-agent', 'SKILL.md'), '# Skill\n');
+  await writeFile(join(packageRoot, 'job-application-agent', 'scripts', 'job-application.mjs'), 'export {};\n');
+  await mkdir(b.stateDir, { recursive: true });
+  await writeFile(join(b.stateDir, 'resume.json'), '{"sha256":"abc123"}\n');
+  const lines = [];
+  await runCli(['install'], { packageRoot, packageVersion: '3.0.0', homeDir: b.root, agentHome: b.agentHome, env: b.env, platform: 'test', scheduler: false, output: (line) => lines.push(line) });
+  assert.equal(lines.includes(DEMO_HINT), false);
 });

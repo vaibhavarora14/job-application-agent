@@ -6,7 +6,8 @@
 // "would submit". It never reads the candidate's profile, résumé or ledger, never opens a live job,
 // and never makes a network request to an employer; it works offline. The only file it writes is
 // the filled copy of the sample form, in a new temporary folder. (The `demo` CLI command adds the
-// usual best-effort analytics: demo_started and demo_completed, with no content.)
+// usual best-effort analytics, demo_started and demo_completed with no content, which keep their
+// own settings and queue files in the state folder.)
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,7 +89,7 @@ export const DEMO_FILLS = Object.freeze([
 export const DEMO_LEFT = Object.freeze([
   { id: 'linkedin', label: 'LinkedIn profile (optional)', note: 'not in the profile, and JobAppAgent never makes things up' },
   { id: 'salary', label: 'Expected salary', note: 'pay questions are always yours to answer' },
-  { id: 'gender', label: 'Gender (optional)', note: 'left blank. Questions about who you are (like gender or ethnicity) are always yours to answer' },
+  { id: 'gender', label: 'Gender (optional)', note: 'questions about who you are (like gender or ethnicity) are always yours to answer' },
 ]);
 
 const DEMO_RESUME = 'sample-resume.pdf';
@@ -239,7 +240,8 @@ export async function runDemo({
   step(5, 'Your OK before anything is sent');
   say('  A real run stops here and sends you this in chat:');
   say('');
-  say(quote(plain(approveSubmitMessage(DEMO_JOB, fitSummary))));
+  // The real message says "your résumé"; here the résumé is Alex's, so say so.
+  say(quote(plain(approveSubmitMessage(DEMO_JOB, fitSummary)).replace(/\byour résumé/g, 'Alex\'s résumé')));
   say('');
   let reply = 'auto';
   if (ask) {
@@ -248,7 +250,11 @@ export async function runDemo({
       if (DEMO_REPLIES.includes(answer)) reply = answer;
       else say('  Type submit or skip.');
     }
-    if (reply === 'auto') say('  No reply, so the demo answers submit for you.');
+    if (reply === 'auto') {
+      // Never treat an unclear answer as an OK: a real run only submits on an explicit submit.
+      say('  No clear reply, so nothing is sent. A real run never submits without your explicit submit.');
+      reply = 'skip';
+    }
   } else {
     say('  Demo reply: submit (chosen for you, because this run can\'t take typed replies)');
   }
@@ -285,7 +291,8 @@ export function terminalAsk({ input = process.stdin, output = process.stdout } =
   const rl = createInterface({ input, output, terminal: true });
   const controller = new AbortController();
   rl.on('SIGINT', () => controller.abort());
-  rl.on('close', () => controller.abort());
+  let closed = false;
+  rl.on('close', () => { closed = true; controller.abort(); });
   return {
     ask: async (question) => {
       if (controller.signal.aborted) throw demoStopped();
@@ -295,7 +302,7 @@ export function terminalAsk({ input = process.stdin, output = process.stdout } =
         throw demoStopped();
       }
     },
-    close: () => rl.close(),
+    close: () => { if (!closed) rl.close(); },
   };
 }
 

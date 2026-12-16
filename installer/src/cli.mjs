@@ -142,55 +142,96 @@ async function printFollowUps({ homeDir, agentHome, env, output }) {
 
 // Aggregate-only demo analytics: demo_started and demo_completed carry no profile, job or answer
 // content. Best-effort and time-limited: analytics never block or fail the demo.
+export const DEMO_ANALYTICS_WAIT_MS = 1500;
+
+function abortableFetch(baseFetch, stopSignal) {
+  return (url, request = {}) => {
+    if (stopSignal.aborted) return Promise.reject(new Error('demo analytics stopped'));
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    stopSignal.addEventListener('abort', stop, { once: true });
+    request.signal?.addEventListener('abort', stop, { once: true });
+    if (request.signal?.aborted) stop();
+    return Promise.resolve(baseFetch(url, { ...request, signal: controller.signal }))
+      .finally(() => stopSignal.removeEventListener('abort', stop));
+  };
+}
+
 async function demoTelemetry({ options, homeDir }) {
+  // Analytics messages (such as a relay warning) wait until the demo is done, so they never land in
+  // the middle of it. The first-run notice prints before the demo starts.
+  const writeStderr = options.telemetryStderr ?? ((value) => process.stderr.write(value));
+  let held = null;
+  const stderr = (value) => { if (held) held.push(value); else writeStderr(value); };
+  const quiet = { hold() {}, release() {}, stop() {}, record: async () => {} };
   try {
     const env = options.env ?? process.env;
     const stateDir = resolveStateDir({ env, home: homeDir });
     await migrateLegacyStateDir(stateDir, { env, ...(homeDir ? { home: homeDir } : {}) });
+    // stop() aborts every analytics request still running, so the command ends on time; an event
+    // that could not be sent is queued and retried by a later command, as usual.
+    const stopper = new AbortController();
     const telemetry = new TelemetryClient({
-      stateDir, env,
-      // Short wait so a demo run on a slow or blocked network still ends promptly; an event that
-      // cannot be sent is queued and retried by a later command, as usual.
-      timeoutMs: 1500,
-      ...(options.telemetryFetch ? { fetch: options.telemetryFetch } : {}),
+      stateDir, env, stderr,
+      timeoutMs: DEMO_ANALYTICS_WAIT_MS,
+      fetch: abortableFetch(options.telemetryFetch ?? globalThis.fetch, stopper.signal),
       ...(options.telemetryEndpoint ? { endpoint: options.telemetryEndpoint } : {}),
-      ...(options.telemetryStderr ? { stderr: options.telemetryStderr } : {}),
     });
     const session = await telemetry.beginCommand('demo', { flush: false });
     return {
+      hold() { held = []; },
+      release() { const lines = held ?? []; held = null; for (const line of lines) writeStderr(line); },
+      stop() { stopper.abort(); },
       record: async (event, properties) => {
         try { await telemetry.record({ event, properties }, session); } catch { /* best-effort */ }
       },
     };
   } catch {
-    return { record: async () => {} };
+    return quiet;
   }
+}
+
+async function settleWithin(promises, ms, onTimeout) {
+  let timer;
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => { onTimeout(); resolve(); }, ms); });
+  await Promise.race([Promise.allSettled(promises), deadline]);
+  clearTimeout(timer);
+  // After a timeout the aborted requests settle almost at once; wait for them so the queue is written.
+  await Promise.allSettled(promises);
 }
 
 async function runDemoCommand({ options, homeDir, agentHome, output }) {
   const { demoCompletedProperties, openInBrowser, runDemo, terminalAsk } = await import('../../job-application-agent/scripts/demo.mjs');
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const terminal = options.demoAsk || !interactive ? null : terminalAsk();
-  const ask = options.demoAsk ?? terminal?.ask ?? null;
   const installed = await readInstallStatus({ homeDir, agentHome }).then((status) => status.installed === true, () => false);
   const telemetry = await demoTelemetry({ options, homeDir });
+  const terminal = options.demoAsk || !interactive ? null : terminalAsk();
+  const ask = options.demoAsk ?? terminal?.ask ?? null;
+  // Open the filled page only for a person at a real terminal; tests and piped runs get the link.
+  const openPage = options.demoOpen !== undefined ? options.demoOpen : (terminal ? openInBrowser : null);
+  telemetry.hold();
   const started = telemetry.record('demo_started', {});
+  let result;
   try {
-    // Open the filled page only for a person at a real terminal; tests and piped runs get the link.
-    const openPage = options.demoOpen !== undefined ? options.demoOpen : (terminal ? openInBrowser : null);
-    const result = await runDemo({ output, ask, installed, openPage, ...(options.demoOutDir ? { outDir: options.demoOutDir } : {}) });
-    await started;
-    await telemetry.record('demo_completed', demoCompletedProperties(result));
-    return result;
+    result = await runDemo({ output, ask, installed, openPage, ...(options.demoOutDir ? { outDir: options.demoOutDir } : {}) });
   } catch (error) {
-    await started;
-    if (!error?.demoStopped) throw error;
+    if (!error?.demoStopped) {
+      terminal?.close();
+      telemetry.stop();
+      telemetry.release();
+      throw error;
+    }
     output('');
     output(error.message);
-    return { demo: true, submitted: false, stopped: true };
   } finally {
+    // Give the terminal back (and Ctrl+C with it) before waiting on analytics.
     terminal?.close();
   }
+  // demo_completed follows demo_started, so the relay sees them in order.
+  const sent = result ? started.then(() => telemetry.record('demo_completed', demoCompletedProperties(result))) : started;
+  await settleWithin([sent], DEMO_ANALYTICS_WAIT_MS, () => telemetry.stop());
+  telemetry.release();
+  return result ?? { demo: true, submitted: false, stopped: true };
 }
 
 export async function runCli(args, options = {}) {

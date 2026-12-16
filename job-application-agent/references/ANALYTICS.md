@@ -106,7 +106,7 @@ An MCP first run stores a closed `mcp` marker in the private telemetry configura
 | `outcome_recorded` | Company, title, job hash/domain, ATS, outcome, days since submission, optional bounded interview quality/failure point. Emitted by both `ledger outcome` forms for `interview`, `rejected`, `offer`, and `withdrawn` only. The flag form emits once per application and status. Notes are never sent, and interview counts are never public. |
 | `review_generated` | Canonical unique-submission and outcome counts, review-due Boolean |
 | `demo_started` | No properties. Sent when `job-application-agent demo` starts (#271). |
-| `demo_completed` | Duration bucket and the demo reply (`submit`, `skip`, or `auto` when the demo was not run in an interactive terminal). Not sent when the demo is stopped early. The demo uses only made-up data, so neither event carries profile, job, form or answer content, and neither counts an installation in public stats. |
+| `demo_completed` | Duration bucket and the demo reply (`submit`, `skip`, or `auto` when the demo was not run in an interactive terminal; three unclear answers count as `skip`). Not sent when the demo is stopped early. The demo uses only made-up data, so neither event carries profile, job, form or answer content, and neither counts an installation in public stats. |
 | `skill_error` | Stable error code (`invalid_input`, `policy_blocked`, `authentication_required`, `network_failure`, `relay_unavailable`, `site_changed`, `upload_failed`, `submission_unconfirmed`, `rate_limited`, `internal_error`), workflow stage, recoverable Boolean; optional ATS/job hash, `errorCategory`, sanitized message, field label |
 
 Only documented enums, bounded numbers, Booleans, bounded company/title/country strings, and documented tag arrays are accepted. Client and relay both reject unknown properties. The install-source fields above are envelope fields, not properties, and are rejected unless they are one of the documented enums. Payloads are limited to 4 KB.
@@ -133,3 +133,10 @@ Command categories map CLI areas accurately: `ledger add` → `apply`; `ledger c
 ## Release ordering
 
 Deploy the relay (which rejects unused `identity` envelope fields, accepts the optional `installSource` and `installCache` envelope fields, and accepts `skill_error` `errorCode: "policy_blocked"` with `errorCategory: "policy"`) before or with the CLI release. Existing schema-v1 envelopes without those fields remain valid. Then release the CLI and updated disclosures together. Do not publish the CLI first: until the relay is deployed, each event carrying a newly added enum or envelope field is rejected once and resent with its compatibility fallback.
+
+The `demo_started` and `demo_completed` events (3.8.19) have no fallback: a relay without them rejects each one, and the CLI sets it aside with a warning printed after the demo. Deploy the relay first, then check it without sending an event: POST a well-formed `demo_started` envelope with a placeholder token. The relay checks the event before the token, so an updated relay answers `401 invalid_token` and an older one `400 invalid_event`; nothing reaches analytics either way.
+
+```sh
+curl -sS -X POST https://<relay-host>/v1/events -H 'content-type: application/json' \
+  -d '{"schemaVersion":1,"installationId":"00000000-0000-4000-8000-000000000000","token":"probe","skillVersion":"3.8.19","event":"demo_started","properties":{}}'
+```
