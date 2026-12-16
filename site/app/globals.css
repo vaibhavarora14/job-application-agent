@@ -281,6 +281,10 @@ button, input { font: inherit; }
 .activity-bar::-webkit-progress-value { border-radius: .35rem .35rem 0 0; background: var(--accent); }
 .activity-bar::-moz-progress-bar { border-radius: .35rem .35rem 0 0; background: var(--accent); }
 .activity-column small { padding-top: .5rem; color: var(--muted); font-size: .65rem; white-space: nowrap; }
+.period-toggle { flex: 0 0 auto; display: inline-flex; padding: .2rem; gap: .2rem; border: 1px solid var(--line); border-radius: 999px; background: var(--page); }
+.period-toggle button { min-height: 2rem; padding: .3rem .85rem; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: 600 .8rem/1.2 var(--font-body), sans-serif; cursor: pointer; }
+.period-toggle button:hover { color: var(--ink); }
+.period-toggle button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-deep); }
 .backfill-note { margin: 1rem 0 0; color: var(--muted); font-size: .8rem; }
 .backfill-note strong { color: var(--ink); }
 .outcome-panel { display: flex; flex-direction: column; }
@@ -400,6 +404,7 @@ footer a:hover { color: var(--ink); }
   .dashboard-metrics article { min-height: 10rem; }
   .panel-heading { display: block; }
   .tag { display: inline-block; margin-top: .8rem; }
+  .period-toggle { margin-top: .8rem; }
   .leaderboard-row { grid-template-columns: 1fr auto; }
   .leaderboard-track { display: none; }
   footer .page-width { flex-direction: column; align-items: flex-start; }

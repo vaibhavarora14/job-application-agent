@@ -108,3 +108,20 @@ test("stats outcome coverage card leads with the live rate, never an outcome cou
     { label: "rejected", count: 332 }, { label: "withdrawn", count: 26 }, { label: "interview", count: 20 },
   ] } }).outcomeCoverage, 8.6);
 });
+
+test("accepts optional weekly and monthly totals and rejects malformed ones", () => {
+  const legacy = validateCommunityStats(validStats);
+  assert.equal(legacy.ok, true);
+  assert.deepEqual(legacy.data.periods, { weekly: [], monthly: [] });
+  const periods = {
+    weekly: [{ start: "2026-08-10", assessed: 30, submitted: 12 }],
+    monthly: [{ start: "2026-08-01", assessed: 300, submitted: 120, extra: "dropped" }],
+  };
+  const withPeriods = validateCommunityStats({ ...validStats, periods });
+  assert.equal(withPeriods.ok, true);
+  assert.deepEqual(withPeriods.data.periods.monthly, [{ start: "2026-08-01", assessed: 300, submitted: 120 }]);
+  assert.equal(validateCommunityStats({ ...validStats, periods: { weekly: [{ start: "Aug", assessed: 1, submitted: 1 }] } }).ok, false);
+  assert.equal(validateCommunityStats({ ...validStats, periods: { monthly: [{ start: "2026-08-01", assessed: -1, submitted: 1 }] } }).ok, false);
+  assert.equal(validateCommunityStats({ ...validStats, periods: { weekly: Array(14).fill({ start: "2026-08-10", assessed: 1, submitted: 1 }) } }).ok, false);
+  assert.equal(validateCommunityStats({ ...validStats, periods: "weekly" }).ok, false);
+});

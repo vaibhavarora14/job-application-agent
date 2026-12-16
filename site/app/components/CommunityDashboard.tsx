@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { publicOutcomeEntries } from "../../lib/community-stats.mjs";
 import { compactNumber, fullNumber, hasLifetimeCounters, useCommunityStats } from "./useCommunityStats";
 
@@ -15,20 +16,61 @@ function Leaderboard({ title, subtitle, entries }: { title: string; subtitle: st
   </article>;
 }
 
+type ActivityView = "week" | "month";
+type ActivityBar = { key: string; label: string; title: string; submitted: number };
+
+const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
+const shortMonth = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
+const utcDate = (value: string) => new Date(`${value}T00:00:00Z`);
+const applications = (count: number) => `${fullNumber.format(count)} verified application${count === 1 ? "" : "s"}`;
+
+/** Bars for the chosen view. Falls back to recent days while the relay has no period totals yet. */
+function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: ActivityView): { bars: ActivityBar[]; unit: "week" | "month" | "day" } {
+  const weekly = data?.periods?.weekly ?? [];
+  const monthly = data?.periods?.monthly ?? [];
+  if (view === "month" && monthly.length) {
+    const years = new Set(monthly.map((entry) => entry.start.slice(0, 4)));
+    return { unit: "month", bars: monthly.map((entry, index) => {
+      const date = utcDate(entry.start);
+      const month = shortMonth.format(date);
+      const showYear = years.size > 1 && (index === 0 || date.getUTCMonth() === 0);
+      const current = index === monthly.length - 1;
+      const name = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
+      return { key: entry.start, label: showYear ? `${month} ’${entry.start.slice(2, 4)}` : month, submitted: entry.submitted,
+        title: `${name}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
+    }) };
+  }
+  if (weekly.length) {
+    return { unit: "week", bars: weekly.map((entry, index) => {
+      const label = shortDate.format(utcDate(entry.start));
+      const current = index === weekly.length - 1;
+      return { key: entry.start, label, submitted: entry.submitted,
+        title: `Week of ${label}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
+    }) };
+  }
+  return { unit: "day", bars: (data?.timeline.slice(-7) ?? []).map((day) => {
+    const label = shortDate.format(utcDate(day.day));
+    return { key: day.day, label, submitted: day.submitted, title: `${label}: ${applications(day.submitted)}` };
+  }) };
+}
+
 export function CommunityDashboard() {
+  const [view, setView] = useState<ActivityView>("week");
   const { data, error, loading } = useCommunityStats();
   const counted = hasLifetimeCounters(data);
   const outcomesReported = data?.breakdowns.outcomes.reduce((total, entry) => total + entry.count, 0) ?? 0;
   const outcomeCoverage = data?.metrics.applicationsSubmitted
     ? Math.round((outcomesReported / data.metrics.applicationsSubmitted) * 1000) / 10
     : 0;
-  const recentDays = data?.timeline.slice(-7) ?? [];
-  const maximum = Math.max(1, ...recentDays.map((day) => day.submitted));
+  const { bars, unit } = activityBars(data, view);
+  const maximum = Math.max(1, ...bars.map((bar) => bar.submitted));
+  const hasMonthly = (data?.periods?.monthly.length ?? 0) > 0;
+  const hasWeekly = (data?.periods?.weekly.length ?? 0) > 0;
   const ats = data?.breakdowns.ats ?? [];
   const seniority = data?.breakdowns.seniority ?? [];
   // Need-only: every section and card renders only when it has real data. With nothing to
   // show, the page carries a single waiting line (after loading), never empty headings or cards.
-  const showActivity = recentDays.length > 0;
+  const showActivity = bars.length > 0;
   const showExecution = showActivity || counted;
   const showCoverage = ats.length > 0 || seniority.length > 0;
   const nothingToShow = !counted && !showExecution && !showCoverage;
@@ -59,17 +101,22 @@ export function CommunityDashboard() {
     {showExecution ? <section className="dashboard-section" aria-labelledby="execution-heading">
       <div className="dashboard-section-heading">
         <div><p className="eyebrow">Execution signal</p><h2 id="execution-heading">Activity over time, with outcomes kept in context.</h2></div>
-        <p>Trends show verified submissions by reporting day. Outcome coverage shows how much of that work has a reported result; it is not a placement rate.</p>
+        <p>Trends show verified submissions by week or month, including labelled historical backfill. Outcome coverage shows how much of that work has a reported result; it is not a placement rate.</p>
       </div>
       <div className={`dashboard-grid dashboard-grid-execution${showActivity && counted ? "" : " dashboard-grid-single"}`}>
         {showActivity ? <article className="dashboard-panel activity-panel">
-          <div className="panel-heading"><div><h3>Verified submissions by day</h3><p>Recent reporting days; historical backfill is labelled below</p></div><span className="tag">Includes backfill</span></div>
-          <div className="activity-chart" role="img" aria-label="Verified applications by recent reporting day">
-            {recentDays.map((day) => <div className="activity-column" key={day.day} title={`${day.day}: ${day.submitted} verified applications`}>
-              <strong>{fullNumber.format(day.submitted)}</strong><progress className="activity-bar" max={maximum} value={day.submitted} aria-label={`${day.day}: ${day.submitted} verified applications`} /><small>{new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${day.day}T00:00:00Z`))}</small>
+          <div className="panel-heading">
+            <div><h3>{`Verified submissions by ${unit}`}</h3><p>{unit === "month" ? `Last ${bars.length} month${bars.length === 1 ? "" : "s"} · this month so far` : unit === "week" ? `Last ${bars.length} week${bars.length === 1 ? "" : "s"}, starting Mondays · this week so far` : "Recent reporting days"}</p></div>
+            {hasWeekly && hasMonthly ? <div className="period-toggle" role="group" aria-label="Group submissions by">
+              {(["week", "month"] as const).map((option) => <button key={option} type="button" aria-pressed={view === option} onClick={() => setView(option)}>{option === "week" ? "Weekly" : "Monthly"}</button>)}
+            </div> : <span className="tag">Includes backfill</span>}
+          </div>
+          <div className="activity-chart" role="img" aria-label={`Verified applications by ${unit}`}>
+            {bars.map((bar) => <div className="activity-column" key={bar.key} title={bar.title}>
+              <strong>{fullNumber.format(bar.submitted)}</strong><progress className="activity-bar" max={maximum} value={bar.submitted} aria-label={bar.title} /><small>{bar.label}</small>
             </div>)}
           </div>
-          <p className="backfill-note"><strong>Read the trend carefully.</strong> Totals include clearly labelled historical backfill, so individual spikes are not presented as organic daily growth.</p>
+          <p className="backfill-note"><strong>Read the trend carefully.</strong> Totals include clearly labelled historical backfill, so individual spikes are not presented as organic growth.</p>
         </article> : null}
         {/* Outcome card renders only with real counters (rate + "of N" sentence); otherwise hidden. Page-level fallback: "Waiting for verified activity." */}
         {counted ? <article className="dashboard-panel outcome-panel">

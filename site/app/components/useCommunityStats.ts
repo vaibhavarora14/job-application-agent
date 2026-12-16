@@ -13,6 +13,10 @@ export type CommunityStats = {
     offers: number;
   };
   timeline: Array<{ day: string; assessed: number; submitted: number }>;
+  periods: {
+    weekly: Array<{ start: string; assessed: number; submitted: number }>;
+    monthly: Array<{ start: string; assessed: number; submitted: number }>;
+  };
   breakdowns: {
     ats: Array<{ label: string; count: number }>;
     seniority: Array<{ label: string; count: number }>;

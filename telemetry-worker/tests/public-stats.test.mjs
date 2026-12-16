@@ -21,6 +21,8 @@ function readDb() {
     result([{ label: 'ashby', count: 30 }, { label: 'greenhouse', count: 20 }, { label: 'tiny-segment', count: 2 }]),
     result([{ label: 'senior', count: 50 }, { label: 'staff', count: 25 }, { label: 'principal', count: 1 }]),
     result([{ label: 'interview', count: 12 }, { label: 'offer', count: 2 }]),
+    result([{ start: '2026-08-03', assessed: 40, submitted: 11 }, { start: '2026-08-10', assessed: 35, submitted: 13 }]),
+    result([{ start: '2026-07-01', assessed: 120, submitted: 44 }, { start: '2026-08-01', assessed: 75, submitted: 24 }, { start: 'bad', assessed: 1, submitted: 1 }]),
   ];
   const queries = [];
   return {
@@ -125,4 +127,22 @@ test('public endpoint fails closed without the aggregate store', async () => {
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: 'stats_unavailable' });
   assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('public stats groups verified submissions by Monday week and calendar month', async () => {
+  const db = readDb();
+  const data = await buildPublicStats(db, new Date('2026-08-14T00:00:00Z'));
+  assert.deepEqual(data.periods.weekly, [
+    { start: '2026-08-03', assessed: 40, submitted: 11 },
+    { start: '2026-08-10', assessed: 35, submitted: 13 },
+  ]);
+  assert.deepEqual(data.periods.monthly, [
+    { start: '2026-07-01', assessed: 120, submitted: 44 },
+    { start: '2026-08-01', assessed: 75, submitted: 24 },
+  ]);
+  const weekQuery = db.queries.find((query) => /weekday 0/.test(query));
+  const monthQuery = db.queries.find((query) => /start of month/.test(query));
+  assert.match(weekQuery, /'-77 days'/);
+  assert.match(monthQuery, /'-11 months'/);
+  for (const query of [weekQuery, monthQuery]) assert.doesNotMatch(query, /installation|outcome|interview/i);
 });

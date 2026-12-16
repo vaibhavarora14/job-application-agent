@@ -1,6 +1,7 @@
 const CACHE_SECONDS = 15 * 60;
 const ACTIVE_REFRESH_SECONDS = 15 * 60;
 const MIN_SEGMENT_COUNT = 3;
+const PERIOD_COUNT = 12;
 const lastGoodStats = new Map();
 export const PUBLIC_STATS_SNAPSHOT_KEY = 'public-stats:v1';
 const LAST_GOOD_LIMIT = 50;
@@ -177,6 +178,14 @@ function rows(result) {
   return Array.isArray(result?.results) ? result.results : [];
 }
 
+/** Weekly and monthly totals: { start: 'YYYY-MM-DD', assessed, submitted }, oldest first. */
+function periodRows(result) {
+  return rows(result)
+    .filter((entry) => /^\d{4}-\d{2}-\d{2}$/.test(String(entry.start)))
+    .slice(-PERIOD_COUNT)
+    .map((entry) => ({ start: String(entry.start), assessed: number(entry.assessed), submitted: number(entry.submitted) }));
+}
+
 async function readLifetimeTotals(db, now = new Date()) {
   const selectLifetime = () => db.prepare(`
     SELECT installations, active_installations_30d, jobs_assessed, applications_submitted,
@@ -204,7 +213,7 @@ async function readLifetimeTotals(db, now = new Date()) {
 
 export async function buildPublicStats(db, now = new Date()) {
   if (!db?.prepare) throw new Error('Public aggregate store is not configured.');
-  const [lifetime, timeline, ats, seniority, outcomes] = await Promise.all([
+  const [lifetime, timeline, ats, seniority, outcomes, weekly, monthly] = await Promise.all([
     readLifetimeTotals(db, now),
     db.prepare(`
       SELECT day,
@@ -218,6 +227,27 @@ export async function buildPublicStats(db, now = new Date()) {
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-90 days') AND metric = 'ats' GROUP BY segment ORDER BY count DESC, label LIMIT 12`).all(),
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-90 days') AND metric = 'seniority' GROUP BY segment ORDER BY count DESC, label LIMIT 12`).all(),
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-365 days') AND metric = 'outcome' AND segment NOT IN ('interview', 'interviews') GROUP BY segment ORDER BY count DESC, label`).all(),
+    // Weeks start on Monday (UTC). 'weekday 0' moves to the coming Sunday (or stays on Sunday),
+    // then -6 days lands on that week's Monday. Last 12 weeks including the current one.
+    db.prepare(`
+      SELECT date(day, 'weekday 0', '-6 days') AS start,
+        SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
+        SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
+      FROM public_daily_metrics
+      WHERE day >= date('now', 'weekday 0', '-6 days', '-${(PERIOD_COUNT - 1) * 7} days')
+        AND metric IN ('jobs_assessed', 'applications_submitted')
+      GROUP BY start ORDER BY start
+    `).all(),
+    // Calendar months (UTC). Last 12 months including the current one.
+    db.prepare(`
+      SELECT substr(day, 1, 7) || '-01' AS start,
+        SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
+        SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
+      FROM public_daily_metrics
+      WHERE day >= date('now', 'start of month', '-${PERIOD_COUNT - 1} months')
+        AND metric IN ('jobs_assessed', 'applications_submitted')
+      GROUP BY start ORDER BY start
+    `).all(),
   ]);
   const totals = lifetime ?? {};
   const segment = (result) => suppressSmallSegments(Array.isArray(result) ? result : rows(result));
@@ -233,6 +263,7 @@ export async function buildPublicStats(db, now = new Date()) {
       offers: number(totals.offers),
     },
     timeline: rows(timeline).map((entry) => ({ day: String(entry.day), assessed: number(entry.assessed), submitted: number(entry.submitted) })),
+    periods: { weekly: periodRows(weekly), monthly: periodRows(monthly) },
     breakdowns: { ats: segment(ats), seniority: segment(seniority), outcomes: segment(publicOutcomes(rows(outcomes))) },
     privacy: { aggregateOnly: true, minimumSegmentCount: MIN_SEGMENT_COUNT, identityCollected: false },
   };
