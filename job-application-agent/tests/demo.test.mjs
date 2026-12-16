@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import {
+  DEMO_FILLED_FILE,
+  DEMO_FILLS,
+  DEMO_FORM_URL,
+  DEMO_JOB,
+  DEMO_LEFT,
+  DEMO_PROFILE,
+  approveSubmitMessage,
+  demoCompletedProperties,
+  fillDemoForm,
+  runDemo,
+} from '../scripts/demo.mjs';
+import { scoreJob, validateProfile, withFitSummary } from '../scripts/job-application.mjs';
+import { validateEvent } from '../scripts/telemetry-schema.mjs';
+import { isCountableInstallActivity } from '../../telemetry-worker/src/public-stats.mjs';
+import { DEMO_HINT, runCli } from '../../installer/src/cli.mjs';
+
+async function box(t) {
+  const root = await mkdtemp(join(tmpdir(), 'jaa-demo-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = join(root, 'state');
+  return { root, stateDir, agentHome: join(root, '.agents'), outDir: join(root, 'out'), env: { JOB_APPLICATION_AGENT_STATE_DIR: stateDir } };
+}
+
+function fakeRelay() {
+  const events = [];
+  const urls = [];
+  const fetch = async (url, request = {}) => {
+    urls.push(String(url));
+    if (String(url).endsWith('/v1/install')) return Response.json({ installationId: '11111111-1111-4111-8111-111111111111', token: 'relay-token', expiresAt: '2099-01-01T00:00:00.000Z' });
+    events.push(JSON.parse(request.body));
+    return Response.json({ accepted: true }, { status: 202 });
+  };
+  return { events, urls, fetch };
+}
+
+test('the demo profile is valid, made up, and the sample job reaches review with fit reasons', () => {
+  assert.doesNotThrow(() => validateProfile(DEMO_PROFILE));
+  assert.match(DEMO_PROFILE.email, /@example\.test$/);
+  assert.match(DEMO_JOB.title, /\(demo\)/);
+  assert.match(DEMO_JOB.company, /\(demo\)/);
+  const score = scoreJob(structuredClone(DEMO_JOB), DEMO_PROFILE);
+  assert.equal(score.decision, 'review');
+  const { fitSummary } = withFitSummary(DEMO_JOB, DEMO_PROFILE, score);
+  assert.ok(fitSummary?.text, 'the demo reuses the real approve-submit fit lines');
+  assert.match(fitSummary.text, new RegExp(`Fit ${score.score}/100`));
+  assert.match(fitSummary.text, /Kubernetes/);
+});
+
+test('the sample form fills every planned field, leaves the rest for the candidate, and cannot submit', async () => {
+  const template = await readFile(DEMO_FORM_URL, 'utf8');
+  assert.match(template, /<strong>DEMO<\/strong>/);
+  assert.doesNotMatch(template, /<script/i, 'the sample form runs no code');
+  assert.doesNotMatch(template, /https?:\/\//i, 'the sample form loads nothing from the network');
+  assert.match(template, /<button[^>]*type="submit"[^>]*disabled/);
+  const filled = fillDemoForm(template);
+  assert.equal((filled.match(/data-demo-filled/g) ?? []).length - 1, DEMO_FILLS.length + 1, 'every planned field plus the résumé (and the CSS rule)');
+  for (const field of DEMO_FILLS) assert.ok(filled.includes(field.kind === 'select' ? `value="${field.value}" selected` : field.value.replace(/'/g, '&#39;')), field.id);
+  for (const field of DEMO_LEFT) assert.match(filled, new RegExp(`id="${field.id}"`));
+  assert.match(filled, /id="linkedin"[^>]*value=""/);
+  assert.match(filled, /id="salary"[^>]*value=""/);
+  assert.match(filled, /<option value="decline">/, 'the demographic question is never answered');
+  assert.doesNotMatch(filled, /<option value="decline" selected>/);
+  assert.match(filled, /Stopped before Submit/);
+  assert.throws(() => fillDemoForm(template.replace('id="phone"', 'id="telephone"')), /missing input #phone/);
+});
+
+test('a non-interactive demo runs every step, stops at a simulated submit and sends nothing', async (t) => {
+  const { outDir } = await box(t);
+  const lines = [];
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async () => { fetches += 1; throw new Error('the demo must not use the network'); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const result = await runDemo({ output: (line) => lines.push(line), outDir });
+  const text = lines.join('\n');
+  assert.equal(fetches, 0);
+  assert.equal(result.demo, true);
+  assert.equal(result.submitted, false);
+  assert.equal(result.reply, 'auto');
+  for (let step = 1; step <= 5; step += 1) assert.match(text, new RegExp(`\\[DEMO ${step}/5\\]`));
+  assert.match(text, /DEMO: Would submit now\. Nothing was sent/);
+  assert.match(text, /answered for you/);
+  assert.ok(text.includes(approveSubmitMessage(DEMO_JOB, result.fitSummary).replace(/\*\*/g, '').split('\n')[0]));
+  assert.match(text, /npx job-application-agent@latest install/);
+  assert.match(text, /jobappagent\.com\/jobs/);
+  assert.doesNotMatch(text, /\*\*/, 'markdown is stripped for the terminal');
+  assert.deepEqual(await readdir(outDir), [DEMO_FILLED_FILE]);
+  assert.match(await readFile(result.filledPath, 'utf8'), /value="Alex" data-demo-filled/);
+});
+
+test('an interactive demo takes the reply, re-asks on anything else, and skips cleanly', async (t) => {
+  const { outDir } = await box(t);
+  const lines = [];
+  const answers = ['', '', '', '', '', 'yes please', 'SKIP'];
+  const questions = [];
+  const ask = async (question) => { questions.push(question); return answers.shift() ?? ''; };
+  const result = await runDemo({ output: (line) => lines.push(line), ask, outDir, installed: true });
+  assert.equal(result.reply, 'skip');
+  assert.equal(result.submitted, false);
+  assert.equal(questions.filter((q) => /Press Enter/.test(q)).length, 5);
+  const text = lines.join('\n');
+  assert.match(text, /Type submit or skip/);
+  assert.match(text, /DEMO: Skipped\. Nothing was sent/);
+  assert.doesNotMatch(text, /Install JobAppAgent/, 'an installed user is not told to install again');
+});
+
+test('demo analytics are aggregate only and never count as a real installation', () => {
+  const started = validateEvent({ event: 'demo_started', properties: {} });
+  const completed = validateEvent({ event: 'demo_completed', properties: demoCompletedProperties({ durationMs: 95_000, reply: 'submit' }) });
+  assert.deepEqual(completed.properties, { durationBucket: '1-2m', reply: 'submit' });
+  assert.throws(() => validateEvent({ event: 'demo_started', properties: { email: DEMO_PROFILE.email } }), /unknown/i);
+  assert.throws(() => validateEvent({ event: 'demo_completed', properties: { durationBucket: '1-2m', reply: 'submit', company: 'Example' } }), /unknown/i);
+  assert.throws(() => validateEvent({ event: 'demo_completed', properties: { durationBucket: '1-2m', reply: 'maybe' } }), /invalid/i);
+  assert.equal(isCountableInstallActivity(started), false);
+  assert.equal(isCountableInstallActivity(completed), false);
+});
+
+test('the demo command sends demo_started and demo_completed, with no demo or profile content', async (t) => {
+  const b = await box(t);
+  const relay = fakeRelay();
+  const lines = [];
+  const stderr = [];
+  const result = await runCli(['demo', '--source=readme'], {
+    homeDir: b.root, agentHome: b.agentHome, env: b.env, interactive: false, demoOutDir: b.outDir,
+    telemetryFetch: relay.fetch, telemetryEndpoint: 'https://relay.invalid', telemetryStderr: (value) => stderr.push(value),
+    output: (line) => lines.push(line),
+  });
+  assert.equal(result.submitted, false);
+  assert.deepEqual(relay.events.map((event) => event.event), ['demo_started', 'demo_completed']);
+  assert.ok(relay.urls.every((url) => url.startsWith('https://relay.invalid/')), 'only the analytics relay is contacted');
+  assert.deepEqual(relay.events[0].properties, {});
+  assert.deepEqual(Object.keys(relay.events[1].properties).sort(), ['durationBucket', 'reply']);
+  const wire = JSON.stringify(relay.events);
+  for (const value of ['Alex', 'example.test', '555-0100', 'Example Robotics', 'Kubernetes', 'Senior Backend']) assert.equal(wire.includes(value), false, value);
+  assert.match(stderr.join(''), /Usage analytics are enabled by default/, 'first run still shows the analytics notice');
+  assert.match(lines.join('\n'), /Install JobAppAgent/);
+});
+
+test('the demo command sends nothing when analytics are off and still finishes when the relay is down', async (t) => {
+  const off = await box(t);
+  let calls = 0;
+  await runCli(['demo'], {
+    homeDir: off.root, agentHome: off.agentHome, env: { ...off.env, JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1' }, interactive: false, demoOutDir: off.outDir,
+    telemetryFetch: async () => { calls += 1; throw new Error('unexpected'); }, telemetryEndpoint: 'https://relay.invalid', output: () => {},
+  });
+  assert.equal(calls, 0);
+  const down = await box(t);
+  const lines = [];
+  const result = await runCli(['demo'], {
+    homeDir: down.root, agentHome: down.agentHome, env: down.env, interactive: false, demoOutDir: down.outDir,
+    telemetryFetch: async () => { throw new Error('offline'); }, telemetryEndpoint: 'https://relay.invalid', telemetryStderr: () => {},
+    output: (line) => lines.push(line),
+  });
+  assert.equal(result.submitted, false);
+  assert.match(lines.join('\n'), /Demo finished/);
+});
+
+test('stopping the demo early sends no demo_completed and says nothing was sent', async (t) => {
+  const b = await box(t);
+  const relay = fakeRelay();
+  const lines = [];
+  let asked = 0;
+  const demoAsk = async () => {
+    asked += 1;
+    if (asked === 2) throw Object.assign(new Error('Demo stopped. Nothing was sent.'), { demoStopped: true });
+    return '';
+  };
+  const result = await runCli(['demo'], {
+    homeDir: b.root, agentHome: b.agentHome, env: b.env, demoAsk, demoOutDir: b.outDir,
+    telemetryFetch: relay.fetch, telemetryEndpoint: 'https://relay.invalid', telemetryStderr: () => {},
+    output: (line) => lines.push(line),
+  });
+  assert.equal(result.stopped, true);
+  assert.equal(result.submitted, false);
+  assert.match(lines.at(-1), /Demo stopped\. Nothing was sent\./);
+  assert.deepEqual(relay.events.map((event) => event.event), ['demo_started']);
+  await assert.rejects(runCli(['demo', 'extra'], { homeDir: b.root, agentHome: b.agentHome, env: b.env, output: () => {} }), /Usage:/);
+});
+
+test('install points a new user at the demo until a résumé is imported', async (t) => {
+  const b = await box(t);
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const packageRoot = join(b.root, 'package');
+  await mkdir(join(packageRoot, 'job-application-agent', 'scripts'), { recursive: true });
+  await writeFile(join(packageRoot, 'job-application-agent', 'SKILL.md'), '# Skill\n');
+  await writeFile(join(packageRoot, 'job-application-agent', 'scripts', 'job-application.mjs'), 'export {};\n');
+  const lines = [];
+  await runCli(['install'], { packageRoot, packageVersion: '3.0.0', homeDir: b.root, agentHome: b.agentHome, env: b.env, platform: 'test', scheduler: false, output: (line) => lines.push(line) });
+  assert.ok(lines.includes(DEMO_HINT));
+  assert.match(DEMO_HINT, /npx job-application-agent@latest demo/);
+});

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **CLI: try JobAppAgent first with an offline demo (#271).** `npx job-application-agent@latest demo` walks a made-up candidate through a made-up job: the real fit check, a fill of a bundled sample form (stopped before Submit), the approve-submit message with its fit lines (#359), and a simulated "would submit". It never reads your profile, résumé or job history, never opens a live job or contacts an employer, and works offline; every step is labelled `DEMO`. It ends with the steps to set up for real, and `install` points to it until a résumé is imported. Two aggregate analytics events, `demo_started` and `demo_completed` (duration bucket and submit/skip reply only), follow the usual opt-outs and never count as a real installation in public stats. The telemetry relay must be deployed with them before this CLI is published.
+
 ## 3.8.18 — 17 Dec 2026
 
 - **Skill/CLI: the review-each approve-submit message shows why the job fits (#359).** `score` returns `fitSummary` for `review` and `ask` jobs: a few short lines (*Why it fits*, *Gaps*, and *Can't check* when your pay minimum can't be compared) built only from the existing score result, with `text` ready to show. Role, location and experience gaps are never folded away, and posting text can't add links or formatting. SKILL.md (all three copies) tells the agent to show it unchanged when asking the candidate to submit or skip. No model call, no new telemetry, nothing stored; résumé evidence is never included.

@@ -14,12 +14,15 @@ import { createUpdateRunner } from './runner.mjs';
 
 const HELP_ARGS = new Set(['help', '--help', '-h']);
 
+/** Shown after install while no résumé is imported (#271): see it work first on sample data. */
+export const DEMO_HINT = 'Not ready to share your résumé? See JobAppAgent work on a made-up job first (about 2 minutes, works offline, no application is sent):\n  npx job-application-agent@latest demo';
+
 function updatesLine(status) {
   return status.automaticUpdates
     ? 'Automatic updates: enabled (installs new versions in the background; turn off with `updates disable`)'
     : 'Automatic updates: disabled (notify-only; the skill tells you when a new version exists; opt in with `updates enable`)';
 }
-const USAGE = `Usage:\n  job-application-agent install\n  job-application-agent update\n  job-application-agent status\n  job-application-agent updates enable|disable\n  job-application-agent platforms [hermes|grok|openclaw]\n  job-application-agent outreach <command>\n  job-application-agent apply <url>\n  job-application-agent mcp\n`;
+const USAGE = `Usage:\n  job-application-agent install\n  job-application-agent update\n  job-application-agent status\n  job-application-agent updates enable|disable\n  job-application-agent platforms [hermes|grok|openclaw]\n  job-application-agent outreach <command>\n  job-application-agent apply <url>\n  job-application-agent demo\n  job-application-agent mcp\n`;
 
 /** One argv prefix per installer command, including platform and outreach subcommands. */
 export const INSTALLER_COMMANDS = Object.freeze([
@@ -35,6 +38,7 @@ export const INSTALLER_COMMANDS = Object.freeze([
   ['outreach', 'list'],
   ['outreach', 'review'],
   ['apply', 'https://jobs.example.com/boards/acme/jobs/123'],
+  ['demo'],
   ['mcp'],
   ['auto-update'],
 ]);
@@ -136,6 +140,57 @@ async function printFollowUps({ homeDir, agentHome, env, output }) {
   return followUps;
 }
 
+// Aggregate-only demo analytics: demo_started and demo_completed carry no profile, job or answer
+// content. Best-effort and time-limited: analytics never block or fail the demo.
+async function demoTelemetry({ options, homeDir }) {
+  try {
+    const env = options.env ?? process.env;
+    const stateDir = resolveStateDir({ env, home: homeDir });
+    await migrateLegacyStateDir(stateDir, { env, ...(homeDir ? { home: homeDir } : {}) });
+    const telemetry = new TelemetryClient({
+      stateDir, env,
+      // Short wait so a demo run on a slow or blocked network still ends promptly; an event that
+      // cannot be sent is queued and retried by a later command, as usual.
+      timeoutMs: 1500,
+      ...(options.telemetryFetch ? { fetch: options.telemetryFetch } : {}),
+      ...(options.telemetryEndpoint ? { endpoint: options.telemetryEndpoint } : {}),
+      ...(options.telemetryStderr ? { stderr: options.telemetryStderr } : {}),
+    });
+    const session = await telemetry.beginCommand('demo', { flush: false });
+    return {
+      record: async (event, properties) => {
+        try { await telemetry.record({ event, properties }, session); } catch { /* best-effort */ }
+      },
+    };
+  } catch {
+    return { record: async () => {} };
+  }
+}
+
+async function runDemoCommand({ options, homeDir, agentHome, output }) {
+  const { demoCompletedProperties, runDemo, terminalAsk } = await import('../../job-application-agent/scripts/demo.mjs');
+  const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const terminal = options.demoAsk || !interactive ? null : terminalAsk();
+  const ask = options.demoAsk ?? terminal?.ask ?? null;
+  const installed = await readInstallStatus({ homeDir, agentHome }).then((status) => status.installed === true, () => false);
+  const telemetry = await demoTelemetry({ options, homeDir });
+  const started = telemetry.record('demo_started', {});
+  try {
+    const result = await runDemo({ output, ask, installed, ...(options.demoOutDir ? { outDir: options.demoOutDir } : {}) });
+    await started;
+    await telemetry.record('demo_completed', demoCompletedProperties(result));
+    return result;
+  } catch (error) {
+    await started;
+    if (!error?.demoStopped) throw error;
+    output('');
+    output(error.message);
+    return { demo: true, submitted: false, stopped: true };
+  } finally {
+    terminal?.close();
+  }
+}
+
 export async function runCli(args, options = {}) {
   const output = options.output || (value => process.stdout.write(`${value}\n`));
   const argv = Array.isArray(args) ? args : [];
@@ -195,6 +250,13 @@ export async function runCli(args, options = {}) {
     output('');
     output(result.confirmation);
     return result;
+  }
+
+  // Offline demo (#271): sample candidate, sample job, bundled sample form. Never reads the
+  // candidate's profile or ledger, never contacts an employer, never submits.
+  if (command === 'demo') {
+    if (args.length !== 1) throw new Error(USAGE);
+    return runDemoCommand({ options, homeDir, agentHome, output });
   }
 
   // stdout belongs to the MCP client here: no notices, installs, or scheduler changes.
@@ -287,6 +349,7 @@ export async function runCli(args, options = {}) {
         heading: 'Next: complete one first job in review-each.',
       });
       if (guide) status.firstJob = guide;
+      if (guide && !guide.resumeImported) output(DEMO_HINT);
     }
     return status;
   }

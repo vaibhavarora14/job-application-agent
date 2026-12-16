@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>DEMO: Sample application form (JobAppAgent)</title>
+<!-- JobAppAgent offline demo form (#271). Made-up employer, no scripts, no network requests,
+     and no submit target: the form posts nowhere and its Submit button is disabled. -->
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f5f7; color: #0f172a; font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  .demo-banner { position: sticky; top: 0; z-index: 10; margin: 0; padding: 12px 20px; background: #7c2d12; color: #fff7ed; font-weight: 600; text-align: center; }
+  .demo-banner strong { letter-spacing: 0.08em; }
+  main { max-width: 680px; margin: 24px auto 48px; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid #d8dde6; border-radius: 10px; padding: 24px; }
+  h1 { margin: 0 0 4px; font-size: 24px; }
+  .meta { margin: 0 0 20px; color: #475569; }
+  fieldset { border: 0; padding: 0; margin: 0 0 20px; }
+  legend { font-weight: 700; margin-bottom: 8px; }
+  label { display: block; margin: 14px 0 4px; font-weight: 600; }
+  .hint { display: block; font-weight: 400; color: #64748b; font-size: 14px; }
+  input[type="text"], input[type="email"], input[type="tel"], input[type="url"], input[type="number"], select, textarea {
+    width: 100%; padding: 9px 10px; border: 1px solid #b6bfcc; border-radius: 6px; font: inherit; background: #fff; color: inherit;
+  }
+  textarea { min-height: 110px; resize: vertical; }
+  [data-demo-filled] { background: #fefce8; border-color: #ca8a04; }
+  .file-row { display: flex; gap: 10px; align-items: center; }
+  .file-name { color: #475569; }
+  .left-for-you { display: block; margin-top: 4px; color: #9a3412; font-size: 14px; }
+  .actions { margin-top: 24px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  button[disabled] { padding: 10px 18px; border: 0; border-radius: 6px; background: #94a3b8; color: #fff; font: inherit; font-weight: 600; cursor: not-allowed; }
+  .stop-note { color: #7c2d12; font-weight: 600; }
+</style>
+</head>
+<body>
+<p class="demo-banner" role="note"><strong>DEMO</strong> · Sample form with made-up data · <!--demo-status-->Nothing on this page is real or sent anywhere<!--/demo-status--></p>
+<main>
+  <div class="card">
+    <h1>Senior Backend Engineer (demo)</h1>
+    <p class="meta">Example Robotics (demo) · Remote · Sample posting for the JobAppAgent demo</p>
+
+    <form action="#" method="dialog" novalidate aria-label="Sample application form (demo)">
+      <fieldset>
+        <legend>Contact</legend>
+        <label for="first_name">First name</label>
+        <input type="text" id="first_name" name="first_name" autocomplete="off" value="">
+        <label for="last_name">Last name</label>
+        <input type="text" id="last_name" name="last_name" autocomplete="off" value="">
+        <label for="email">Email</label>
+        <input type="email" id="email" name="email" autocomplete="off" value="">
+        <label for="phone">Phone</label>
+        <input type="tel" id="phone" name="phone" autocomplete="off" value="">
+        <label for="location">Current location</label>
+        <input type="text" id="location" name="location" autocomplete="off" value="">
+        <label for="linkedin">LinkedIn profile <span class="hint">Optional</span></label>
+        <input type="url" id="linkedin" name="linkedin" autocomplete="off" value=""><!--note:linkedin-->
+      </fieldset>
+
+      <fieldset>
+        <legend>Résumé</legend>
+        <label for="resume">Résumé / CV</label>
+        <div class="file-row">
+          <input type="file" id="resume" name="resume" accept=".pdf" disabled>
+          <span class="file-name" id="resume_name">No file chosen</span>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Questions</legend>
+        <label for="work_authorization">Are you authorized to work in the country where this role is based?</label>
+        <select id="work_authorization" name="work_authorization">
+          <option value="">Select…</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </select>
+        <label for="years_experience">Years of professional experience</label>
+        <input type="number" id="years_experience" name="years_experience" min="0" max="60" value="">
+        <label for="why_role">Why are you interested in this role?</label>
+        <textarea id="why_role" name="why_role"></textarea>
+        <label for="salary">Expected salary</label>
+        <input type="text" id="salary" name="salary" autocomplete="off" value=""><!--note:salary-->
+      </fieldset>
+
+      <fieldset>
+        <legend>Voluntary self-identification</legend>
+        <label for="gender">Gender <span class="hint">Optional</span></label>
+        <select id="gender" name="gender">
+          <option value="">Select…</option>
+          <option value="decline">I prefer not to say</option>
+        </select><!--note:gender-->
+      </fieldset>
+
+      <div class="actions">
+        <button type="submit" disabled aria-disabled="true">Submit application (disabled in demo)</button>
+        <span class="stop-note">Demo: Submit is turned off. This form has no employer behind it.</span>
+      </div>
+    </form>
+  </div>
+</main>
+</body>
+</html>

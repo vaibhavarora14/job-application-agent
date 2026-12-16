@@ -32,6 +32,9 @@ test('only real activity counts an installation', () => {
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'score' } }), true);
   assert.equal(isCountableInstallActivity({ event: 'job_assessed', properties: {} }), true);
   assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: {} }), true);
+  // The offline demo (#271) runs on sample data, before any setup.
+  assert.equal(isCountableInstallActivity({ event: 'demo_started', properties: {} }), false);
+  assert.equal(isCountableInstallActivity({ event: 'demo_completed', properties: { durationBucket: '1-2m', reply: 'submit' } }), false);
 });
 
 sqliteTest('migration 0006 keeps every existing installation counted', async () => {

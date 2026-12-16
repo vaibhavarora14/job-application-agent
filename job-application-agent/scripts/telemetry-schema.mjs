@@ -154,6 +154,9 @@ export const EVENT_SCHEMAS = {
     optional: { interviewQuality: enumValue(INTERVIEW_QUALITIES), failurePoint: enumValue(FAILURE_POINTS) },
   },
   review_generated: { required: { submissionCount: integer(0, 100000), interviewCount: integer(0, 100000), rejectionCount: integer(0, 100000), offerCount: integer(0, 100000), withdrawalCount: integer(0, 100000), reviewDue: boolean } },
+  // Offline demo (#271): sample data only, so no job, profile or answer fields exist to send.
+  demo_started: { required: {} },
+  demo_completed: { required: { durationBucket: enumValue(DURATIONS), reply: enumValue(values('submit', 'skip', 'auto')) } },
   skill_error: {
     required: { errorCode: enumValue(ERROR_CODES), stage: enumValue(STAGES), recoverable: boolean },
     optional: {
