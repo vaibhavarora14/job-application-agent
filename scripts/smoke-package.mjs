@@ -27,7 +27,7 @@ try {
     'exec', '--yes', `--package=file:${tarball}`, '--', 'job-application-agent', 'demo',
   ], { cwd: temp, env: { ...process.env, HOME: temp, JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1' } });
   assert.match(demo.stdout, /\[DEMO 5\/5\]/);
-  assert.match(demo.stdout, /DEMO: Would submit now\. Nothing was sent/);
+  assert.match(demo.stdout, /DEMO: This is where JobAppAgent would click Submit\. Nothing was sent/);
   await execFileAsync(process.execPath, [npmCliPath,
     'exec', '--yes', `--package=file:${tarball}`, '--', 'job-application-agent', 'install',
   ], {

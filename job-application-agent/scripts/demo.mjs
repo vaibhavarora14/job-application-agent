@@ -10,6 +10,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -59,9 +60,9 @@ export const DEMO_JOB = Object.freeze({
   experienceMin: 5,
   experienceMax: 9,
   mustHaves: Object.freeze([
-    Object.freeze({ requirement: 'Node.js services in production', status: 'met' }),
+    Object.freeze({ requirement: 'Node.js', status: 'met' }),
     Object.freeze({ requirement: 'PostgreSQL', status: 'met' }),
-    Object.freeze({ requirement: 'Public API design', status: 'met' }),
+    Object.freeze({ requirement: 'API design', status: 'met' }),
     Object.freeze({ requirement: 'Kubernetes', status: 'partial' }),
   ]),
 });
@@ -85,9 +86,9 @@ export const DEMO_FILLS = Object.freeze([
 
 /** Fields the demo leaves alone on purpose, with the rule a real run follows. */
 export const DEMO_LEFT = Object.freeze([
-  { id: 'linkedin', label: 'LinkedIn profile (optional)', note: 'left blank, because it is not in the profile and nothing is made up' },
-  { id: 'salary', label: 'Expected salary', note: 'left for you, because pay questions always go to you' },
-  { id: 'gender', label: 'Gender (optional)', note: 'never answered, because demographic questions are yours alone' },
+  { id: 'linkedin', label: 'LinkedIn profile (optional)', note: 'not in the profile, and JobAppAgent never makes things up' },
+  { id: 'salary', label: 'Expected salary', note: 'pay questions are always yours to answer' },
+  { id: 'gender', label: 'Gender (optional)', note: 'left blank. Questions about who you are (like gender or ethnicity) are always yours to answer' },
 ]);
 
 const DEMO_RESUME = 'sample-resume.pdf';
@@ -147,25 +148,48 @@ export function approveSubmitMessage(job, fitSummary) {
 export function nextSteps({ installed }) {
   return [
     ...(installed ? [] : [`Install JobAppAgent: ${DEMO_INSTALL_COMMAND}`]),
-    'In your AI coding agent, say: "Set up JobAppAgent with my résumé." Have your résumé ready as a PDF, a Google Doc link or pasted text.',
-    `Pick one live job at ${JOBS_BOARD_URL} and run it in review mode. Nothing is submitted until you say so.`,
+    'Open your AI assistant (Claude Code, Codex or Cursor) and say: "Set up JobAppAgent with my résumé." A PDF, a Google Doc link or pasted text all work.',
+    `Pick one live job at ${JOBS_BOARD_URL} and paste its link to your assistant. It fills the application and waits for your OK, just like this demo.`,
   ];
 }
 
 /**
+ * Open the filled sample page in the default browser. Resolves true once the opener started, false
+ * when there is none (no desktop, missing xdg-open). Never throws; the demo prints the link anyway.
+ */
+export function openInBrowser(filePath, { platform = process.platform, spawnImpl = spawn } = {}) {
+  const [command, args] = platform === 'darwin'
+    ? ['open', [filePath]]
+    : platform === 'win32'
+      ? ['explorer.exe', [filePath]]
+      : ['xdg-open', [filePath]];
+  return new Promise((resolve) => {
+    try {
+      const child = spawnImpl(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+      child.once('error', () => resolve(false));
+      child.once('spawn', () => { child.unref(); resolve(true); });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
  * Run the demo. `ask(question)` returns the user's answer (interactive terminals only); without it
- * the demo runs straight through and answers `submit` for the user, saying so.
+ * the demo runs straight through and answers `submit` for the user, saying so. `openPage(path)`
+ * opens the filled page (interactive terminals only) and resolves true when it did.
  */
 export async function runDemo({
   output = (line) => process.stdout.write(`${line}\n`),
   ask = null,
   outDir = null,
   installed = false,
+  openPage = null,
   now = () => Date.now(),
 } = {}) {
   const startedAt = now();
   const say = (text = '') => output(text);
-  const pause = async () => { if (ask) await ask('Press Enter for the next step (Ctrl+C stops the demo) '); };
+  const pause = async () => { if (ask) await ask('Press Enter to continue (Ctrl+C to stop) '); };
   const step = (number, title) => { say(''); say(`[DEMO ${number}/5] ${title}`); };
 
   say(RULE);
@@ -173,12 +197,11 @@ export async function runDemo({
   say(RULE);
   say('A practice run on sample data. It does not use your résumé, open a real job,');
   say('or contact any employer, and nothing is submitted. It takes about two minutes.');
-  await pause();
 
   step(1, 'The candidate (made up)');
   say(`  ${DEMO_PROFILE.name} · ${DEMO_PROFILE.email} · ${DEMO_PROFILE.location}`);
-  say(`  Wants: senior or staff backend or full-stack roles, remote · ${DEMO_PROFILE.yearsExperience} years of experience`);
-  say('  In a real run this comes from your own résumé and profile, stored on your computer.');
+  say(`  Looking for: senior or staff backend or full-stack roles, remote · ${DEMO_PROFILE.yearsExperience} years of experience`);
+  say('  In a real run this comes from your own résumé, and it stays on your computer.');
   await pause();
 
   step(2, 'The job (made up)');
@@ -192,8 +215,8 @@ export async function runDemo({
   const score = scoreJob(job, DEMO_PROFILE);
   const { fitSummary } = withFitSummary(DEMO_JOB, DEMO_PROFILE, score);
   if (score.decision !== 'review' || !fitSummary) throw new Error('Demo scoring changed: the sample job no longer reaches review.');
-  say(`  Decision: worth preparing (score ${score.score}/100, review)`);
-  say(`  Below ${DEMO_PROFILE.manualReviewMinScore}, or on a hard mismatch, a real run skips the job and tells you why.`);
+  say(`  Fit ${score.score}/100: worth preparing`);
+  say(`  In a real run, a job that scores below ${DEMO_PROFILE.manualReviewMinScore} or clearly doesn't match is skipped, and you're told why.`);
   await pause();
 
   step(4, 'Fill the application (sample form)');
@@ -204,9 +227,13 @@ export async function runDemo({
   await writeFile(filledPath, filled, { mode: 0o600 });
   say(`  Filled ${DEMO_FILLS.length} fields and attached ${DEMO_RESUME} (a sample file):`);
   say(`  ${DEMO_FILLS.map((field) => field.label).join(' · ')}`);
-  for (const field of DEMO_LEFT) say(`  ${field.label}: ${field.note}`);
+  say('  Left blank on purpose:');
+  for (const field of DEMO_LEFT) say(`    ${field.label}: ${field.note}`);
   say('  Stopped before Submit.');
-  say(`  See the filled page in your browser: ${pathToFileURL(filledPath).href}`);
+  const pageUrl = pathToFileURL(filledPath).href;
+  const opened = openPage ? await Promise.resolve(openPage(filledPath)).catch(() => false) : false;
+  if (opened) say(`  Opened the filled page in your browser. Didn't open? Paste this into your browser: ${pageUrl}`);
+  else say(`  See the filled page in your browser: ${pageUrl}`);
   await pause();
 
   step(5, 'Your OK before anything is sent');
@@ -217,18 +244,18 @@ export async function runDemo({
   let reply = 'auto';
   if (ask) {
     for (let tries = 0; tries < 3 && reply === 'auto'; tries += 1) {
-      const answer = String(await ask('Your reply (demo), submit or skip: ')).trim().toLowerCase();
+      const answer = String(await ask('Type submit or skip (demo: nothing is sent): ')).trim().toLowerCase();
       if (DEMO_REPLIES.includes(answer)) reply = answer;
       else say('  Type submit or skip.');
     }
     if (reply === 'auto') say('  No reply, so the demo answers submit for you.');
   } else {
-    say('  Demo reply: submit (answered for you, because this demo is not running in an interactive terminal)');
+    say('  Demo reply: submit (chosen for you, because this run can\'t take typed replies)');
   }
   if (reply === 'skip') {
     say('  DEMO: Skipped. Nothing was sent. A real run leaves the page unsent and moves on.');
   } else {
-    say('  DEMO: Would submit now. Nothing was sent: this sample form has no employer behind it.');
+    say('  DEMO: This is where JobAppAgent would click Submit. Nothing was sent, because this sample form has no employer behind it.');
     say('  A real run clicks Submit only after your OK, and records the application only after the');
     say('  employer\'s page shows it went through.');
   }
@@ -237,7 +264,7 @@ export async function runDemo({
   say(RULE);
   say(' Demo finished. No application was sent, and nothing was added to your job history.');
   say(RULE);
-  say('Set up for real (about five minutes):');
+  say('Ready to try it on a real job? It takes about five minutes:');
   nextSteps({ installed }).forEach((line, index) => say(`  ${index + 1}. ${line}`));
 
   return {

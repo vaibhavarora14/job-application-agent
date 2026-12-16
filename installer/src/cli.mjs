@@ -168,7 +168,7 @@ async function demoTelemetry({ options, homeDir }) {
 }
 
 async function runDemoCommand({ options, homeDir, agentHome, output }) {
-  const { demoCompletedProperties, runDemo, terminalAsk } = await import('../../job-application-agent/scripts/demo.mjs');
+  const { demoCompletedProperties, openInBrowser, runDemo, terminalAsk } = await import('../../job-application-agent/scripts/demo.mjs');
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const terminal = options.demoAsk || !interactive ? null : terminalAsk();
   const ask = options.demoAsk ?? terminal?.ask ?? null;
@@ -176,7 +176,9 @@ async function runDemoCommand({ options, homeDir, agentHome, output }) {
   const telemetry = await demoTelemetry({ options, homeDir });
   const started = telemetry.record('demo_started', {});
   try {
-    const result = await runDemo({ output, ask, installed, ...(options.demoOutDir ? { outDir: options.demoOutDir } : {}) });
+    // Open the filled page only for a person at a real terminal; tests and piped runs get the link.
+    const openPage = options.demoOpen !== undefined ? options.demoOpen : (terminal ? openInBrowser : null);
+    const result = await runDemo({ output, ask, installed, openPage, ...(options.demoOutDir ? { outDir: options.demoOutDir } : {}) });
     await started;
     await telemetry.record('demo_completed', demoCompletedProperties(result));
     return result;

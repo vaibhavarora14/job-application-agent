@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ import {
   approveSubmitMessage,
   demoCompletedProperties,
   fillDemoForm,
+  openInBrowser,
   runDemo,
 } from '../scripts/demo.mjs';
 import { scoreJob, validateProfile, withFitSummary } from '../scripts/job-application.mjs';
@@ -85,8 +87,12 @@ test('a non-interactive demo runs every step, stops at a simulated submit and se
   assert.equal(result.submitted, false);
   assert.equal(result.reply, 'auto');
   for (let step = 1; step <= 5; step += 1) assert.match(text, new RegExp(`\\[DEMO ${step}/5\\]`));
-  assert.match(text, /DEMO: Would submit now\. Nothing was sent/);
-  assert.match(text, /answered for you/);
+  assert.match(text, /DEMO: This is where JobAppAgent would click Submit\. Nothing was sent/);
+  assert.match(text, /chosen for you/);
+  assert.match(text, /See the filled page in your browser: file:/, 'no opener: the link is the way in');
+  assert.doesNotMatch(text, /Opened the filled page/);
+  assert.match(result.fitSummary.text, /3 of 4 must-haves met: Node\.js, PostgreSQL, API design/, 'the fit line names the must-haves');
+  assert.match(text, /Left blank on purpose:/);
   assert.ok(text.includes(approveSubmitMessage(DEMO_JOB, result.fitSummary).replace(/\*\*/g, '').split('\n')[0]));
   assert.match(text, /npx job-application-agent@latest install/);
   assert.match(text, /jobappagent\.com\/jobs/);
@@ -98,14 +104,19 @@ test('a non-interactive demo runs every step, stops at a simulated submit and se
 test('an interactive demo takes the reply, re-asks on anything else, and skips cleanly', async (t) => {
   const { outDir } = await box(t);
   const lines = [];
-  const answers = ['', '', '', '', '', 'yes please', 'SKIP'];
+  const answers = ['', '', '', '', 'yes please', 'SKIP'];
+  const opened = [];
+  const openPage = async (path) => { opened.push(path); return true; };
   const questions = [];
   const ask = async (question) => { questions.push(question); return answers.shift() ?? ''; };
-  const result = await runDemo({ output: (line) => lines.push(line), ask, outDir, installed: true });
+  const result = await runDemo({ output: (line) => lines.push(line), ask, outDir, installed: true, openPage });
   assert.equal(result.reply, 'skip');
   assert.equal(result.submitted, false);
-  assert.equal(questions.filter((q) => /Press Enter/.test(q)).length, 5);
+  assert.equal(questions.filter((q) => /Press Enter to continue/.test(q)).length, 4);
+  assert.equal(questions.filter((q) => /Type submit or skip \(demo: nothing is sent\)/.test(q)).length, 2);
   const text = lines.join('\n');
+  assert.deepEqual(opened, [result.filledPath]);
+  assert.match(text, /Opened the filled page in your browser\. Didn't open\? Paste this into your browser: file:/);
   assert.match(text, /Type submit or skip/);
   assert.match(text, /DEMO: Skipped\. Nothing was sent/);
   assert.doesNotMatch(text, /Install JobAppAgent/, 'an installed user is not told to install again');
@@ -195,4 +206,25 @@ test('install points a new user at the demo until a résumé is imported', async
   await runCli(['install'], { packageRoot, packageVersion: '3.0.0', homeDir: b.root, agentHome: b.agentHome, env: b.env, platform: 'test', scheduler: false, output: (line) => lines.push(line) });
   assert.ok(lines.includes(DEMO_HINT));
   assert.match(DEMO_HINT, /npx job-application-agent@latest demo/);
+});
+
+test('the filled page opener picks the platform command and falls back to the link when it fails', async (t) => {
+  const calls = [];
+  const fakeSpawn = (fail) => (command, args) => {
+    calls.push([command, ...args]);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit(fail ? 'error' : 'spawn', fail ? new Error('ENOENT') : undefined));
+    return child;
+  };
+  assert.equal(await openInBrowser('/x/page.html', { platform: 'darwin', spawnImpl: fakeSpawn(false) }), true);
+  assert.equal(await openInBrowser('C:\\x\\page.html', { platform: 'win32', spawnImpl: fakeSpawn(false) }), true);
+  assert.equal(await openInBrowser('/x/page.html', { platform: 'linux', spawnImpl: fakeSpawn(true) }), false);
+  assert.equal(await openInBrowser('/x/page.html', { platform: 'linux', spawnImpl: () => { throw new Error('no spawn'); } }), false);
+  assert.deepEqual(calls.map((call) => call[0]), ['open', 'explorer.exe', 'xdg-open']);
+
+  const { outDir } = await box(t);
+  const lines = [];
+  await runDemo({ output: (line) => lines.push(line), outDir, openPage: async () => { throw new Error('boom'); } });
+  assert.match(lines.join('\n'), /See the filled page in your browser: file:/, 'a failed open still shows the link');
 });
