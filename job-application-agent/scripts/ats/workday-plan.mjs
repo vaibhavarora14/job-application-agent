@@ -36,6 +36,8 @@ Actions:
   skip                   the candidate replied "skip": leave the job unsubmitted
   confirmed              visible confirmation after an approved Submit: record with "APPROVE SUBMIT"
   confirmation_unverified  confirmation text without an approved Submit: record nothing
+  submit_clicked_unconfirmed  Submit was clicked but no confirmation shows: never click
+                         again, mark the intent sent, send approval.message
 
 Exit codes: 0 plan printed, 2 bad input.`;
 

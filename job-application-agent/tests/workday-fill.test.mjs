@@ -873,6 +873,14 @@ test("one job's submit reply never submits another job's Review page", () => {
   assert.equal(replied.action, "stop_before_submit");
   assert.equal(replied.approval.status, "job_unbound");
   assert.equal(replied.clicks.some((click) => click.click), false);
+  assert.equal(replied.approval.message, undefined);
+  for (const pageUrl of ["about:blank", "https://x.wd5.myworkdayjobs.com/en-US/External/"]) {
+    const loose = planWorkdayFill({ pageUrl, pageHtml: unbound, profile, job, approval: { reply: "submit", reviewFingerprint: workdayReviewFingerprint(unbound, pageUrl) } });
+    assert.equal(loose.approval.status, "job_unbound", pageUrl);
+  }
+  const jobUrl = "https://x.wd5.myworkdayjobs.com/en-US/External/job/Remote/Engineer_R12345/apply";
+  const bound = planWorkdayFill({ pageUrl: jobUrl, pageHtml: unbound, profile, job, approval: { reply: "submit", reviewFingerprint: workdayReviewFingerprint(unbound, jobUrl) } });
+  assert.equal(bound.action, "submit");
 });
 
 test("a Review page planned again after the Submit click never clicks Submit again", () => {
@@ -900,6 +908,18 @@ test("a Review page planned again after the Submit click never clicks Submit aga
   assert.equal(after.action, "submit_clicked_unconfirmed");
   assert.equal(after.recordSubmission, false);
   assert.deepEqual(after.clicks, []);
+
+  // A live challenge after the click still goes to the candidate: it may not have been sent.
+  const challenges = [
+    [`<html><body><main data-automation-id="applyFlowPage"><p>Your session has expired.</p></main><div role="dialog"><label for="pw">Password</label><input type="password" id="pw" /></div></body></html>`, "sign-in"],
+    [`<main data-automation-id="applyFlowPage"><p>Please complete the CAPTCHA to continue.</p><iframe src="https://client-api.arkoselabs.com/fc/gc/"></iframe></main>`, "captcha"],
+    [`<main data-automation-id="applyFlowPage"><p>Verify your identity to continue.</p></main>`, null],
+  ];
+  for (const [pageHtml, kind] of challenges) {
+    const result = planWorkdayFill({ pageUrl: review.pageUrl, pageHtml, profile, job, submitClickedAfterApproval: true });
+    assert.equal(result.action, "pause", pageHtml);
+    if (kind) assert.equal(result.pauseKind, kind, pageHtml);
+  }
 });
 
 test("dropdowns with opaque option ids pick only an exact state, country or phone code", () => {
@@ -950,7 +970,7 @@ test("dropdowns with opaque option ids pick only an exact state, country or phon
 test("city, dates, previous-employer and code pages never take a guessed answer", () => {
   const fixtures = loadWorkdayFixtures();
   const info = fixturePage(fixtures, "my-information.html");
-  for (const location of ["India", "Remote (US)", "Remote, US", "Anywhere, Remote"]) {
+  for (const location of ["India", "Remote (US)", "Remote, US", "Anywhere, Remote", "Remote - US, Anywhere", "Hybrid - Austin, TX"]) {
     const result = planWorkdayFill({ ...info, profile: { ...profile, location, city: undefined } });
     assert.equal(result.fills.some((fill) => /city/i.test(fill.label)), false, location);
   }
@@ -1003,6 +1023,10 @@ test("a CAPTCHA or sign-in dialog outside <main> still pauses", () => {
   const quiet = planWorkdayFill({ ...info, pageHtml: scripted, profile });
   assert.notEqual(quiet.action, "pause");
   assert.ok(quiet.fills.length > 0);
+
+  // A declarative shadow root renders, so a CAPTCHA inside one still pauses.
+  const shadow = info.pageHtml.replace("</body>", `<div><template shadowrootmode="open"><div class="g-recaptcha"></div></template></div></body>`);
+  assert.equal(planWorkdayFill({ ...info, pageHtml: shadow, profile }).pauseKind, "captcha");
 });
 
 test("a fixture walk submits only after the reply and records only on visible confirmation", () => {

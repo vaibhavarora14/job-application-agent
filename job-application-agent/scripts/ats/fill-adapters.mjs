@@ -849,12 +849,40 @@ function controlPause(control) {
  */
 function hasCaptcha(html) {
   // A CAPTCHA script loaded on every page is not a challenge; only a rendered
-  // widget or iframe is. Scripts, links and unrendered templates are ignored.
-  const visible = String(html ?? "")
-    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
-    .replace(/<template\b[\s\S]*?<\/template>/gi, " ")
-    .replace(/<(?:script|link|meta)\b[^>]*>/gi, " ");
-  return /g-recaptcha|h-captcha|hcaptcha|cf-turnstile|data-testid=["']captcha|recaptcha/i.test(visible);
+  // widget or iframe is.
+  return /g-recaptcha|h-captcha|hcaptcha|cf-turnstile|data-testid=["']captcha|recaptcha/i.test(renderedMarkup(html));
+}
+
+/**
+ * Markup that can render: scripts, link and meta tags, and unrendered
+ * templates are dropped by a scan (declarative shadow roots stay).
+ * @param {unknown} html
+ */
+function renderedMarkup(html) {
+  const source = String(html ?? "");
+  const out = [];
+  let i = 0;
+  while (i < source.length) {
+    if (isNamedTagAt(source, i, "script")) {
+      i = skipRawTextElement(source, i, "script");
+      out.push(" ");
+      continue;
+    }
+    if (isNamedTagAt(source, i, "template")
+      && !/\bshadowroot(?:mode)?\s*=/i.test(source.slice(i, skipTag(source, i)))) {
+      i = skipRawTextElement(source, i, "template");
+      out.push(" ");
+      continue;
+    }
+    if (isNamedTagAt(source, i, "link") || isNamedTagAt(source, i, "meta")) {
+      i = skipTag(source, i);
+      out.push(" ");
+      continue;
+    }
+    out.push(source[i]);
+    i += 1;
+  }
+  return out.join("");
 }
 
 /**
@@ -888,7 +916,7 @@ function firstProfileString(profile, keys) {
  */
 function cityFromLocation(location) {
   const city = /^\s*([^,()]+?)\s*,\s*[^,]+/.exec(String(location ?? ""))?.[1] ?? "";
-  return /^(?:remote|anywhere|hybrid|worldwide|global|on-?site|wfh)$/i.test(city) ? "" : city;
+  return /\b(?:remote|anywhere|hybrid|worldwide|global|on-?site|wfh)\b/i.test(city) ? "" : city;
 }
 
 function profileValue(profile, key) {
@@ -1351,7 +1379,8 @@ function reviewBinding(html, pageUrl = "") {
   const fingerprint = `wd-review-${createHash("sha256").update(JSON.stringify([title, path, text])).digest("hex").slice(0, 16)}`;
   // Without a job title or a page path, two jobs with the same answers share a
   // hash, so the approval cannot be tied to one job.
-  return { fingerprint, bound: Boolean(title || path.replace(/\/+$/, "")) };
+  // A path binds only when it names one job: a /job/ segment or a requisition id.
+  return { fingerprint, bound: Boolean(title) || /\/job\/[^/]+|(?:^|[_/-])(?:jr|req|r)[-_]?\d{3,}/i.test(path) };
 }
 
 /**
@@ -1378,7 +1407,7 @@ function approvalStatus(approval, fingerprint) {
 const APPROVAL_NOTES = Object.freeze({
   awaiting_reply: "Send approval.message in chat and wait. Do not click Submit.",
   not_explicit: "That reply was not \"submit\" or \"skip\". Ask again with approval.message. Do not click Submit.",
-  job_unbound: "This Review page has no job title heading and no pageUrl was passed, so a reply cannot be tied to this job. Plan the page again with pageUrl. Do not click Submit.",
+  job_unbound: "This Review page has no job title heading and its pageUrl names no job, so a reply cannot be tied to this job. Plan the page again with the full pageUrl from the browser. Do not click Submit or send a message yet.",
   fingerprint_missing: "The approval has no reviewFingerprint, so it cannot be tied to this Review page. Send approval.message and pass its reviewFingerprint with the candidate's reply. Do not click Submit.",
   page_changed: "The Review page changed after the candidate looked at it. Ask again with approval.message. Do not click Submit.",
   review_each_only: "Workday submits are review-each only. A standing or routine-auto authorization never covers them. Ask in chat with approval.message.",
@@ -1458,7 +1487,8 @@ function reviewPlan({ base, scope, buttons, unfilledRequired, input }) {
       status,
       reviewFingerprint: fingerprint,
       replyOptions: ["submit", "skip"],
-      message: buildWorkdayApprovalMessage({ ...job, changed: status === "page_changed", reminder: status === "not_explicit" }),
+      // job_unbound is fixed by planning again with the page URL, not by asking the candidate.
+      ...(status === "job_unbound" ? {} : { message: buildWorkdayApprovalMessage({ ...job, changed: status === "page_changed", reminder: status === "not_explicit" }) }),
       note: APPROVAL_NOTES[status],
     },
   };
@@ -1535,24 +1565,6 @@ export function planWorkdayFill(input = {}) {
     };
   }
 
-  // After the Submit click, a page that is neither a confirmation nor the Review
-  // page (an "already applied" notice, a blank page) is sent but unconfirmed.
-  // A live challenge (CAPTCHA, sign-in) still pauses below for the candidate.
-  const challenge = hasCaptcha(html) || step === "sign-in" || step === "create-account" || step === "verify-account";
-  if (input.submitClickedAfterApproval === true && step !== "review" && !challenge
-    && !buttons.some((button) => buttonRole(button) === "submit")) {
-    return {
-      ...base,
-      action: "submit_clicked_unconfirmed",
-      fills: [],
-      unfilledRequired: [],
-      clicks: [],
-      attention: null,
-      approval: { needed: false, status: "submit_clicked", message: buildWorkdayApprovalMessage({ ...jobOf(input), unconfirmed: true }) },
-      note: "Submit was already clicked for this job and Workday shows no confirmation. Do not click Submit again. Treat it as sent but unconfirmed (cloud intent-sent), record nothing as confirmed, and send approval.message.",
-    };
-  }
-
   let pauses = [];
   if (step === "create-account" || step === "sign-in") pauses.push("authentication");
   if (step === "verify-account") pauses.push("mfa");
@@ -1560,7 +1572,7 @@ export function planWorkdayFill(input = {}) {
   // CAPTCHA and sign-in dialogs can render outside <main>; check the whole page.
   const captcha = hasCaptcha(html);
   if (captcha) pauses.push("captcha");
-  const outsideMain = main ? html.replace(main[0], " ").replace(/<template\b[\s\S]*?<\/template>/gi, " ") : "";
+  const outsideMain = main ? renderedMarkup(html.replace(main[0], " ")) : "";
   if (/<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(outsideMain)) pauses.push("authentication");
 
   // Review shows earlier answers, so only live challenges (CAPTCHA, sign-in, MFA) pause there.
@@ -1700,6 +1712,25 @@ export function planWorkdayFill(input = {}) {
   // The candidate completes the whole self-identification page, consent box included.
   if (step === "voluntary-disclosures") {
     pauses = pauses.filter((pause) => NEVER_AUTO_RESOLVE.has(pause) || pause === "demographic");
+  }
+
+  // After the Submit click, a page that is neither a confirmation nor the Review
+  // page (an "already applied" notice, a blank page) is sent but unconfirmed.
+  // A live challenge (CAPTCHA, sign-in, MFA, session timeout) pauses instead, so
+  // the candidate can finish it; the application may not have gone through.
+  if (input.submitClickedAfterApproval === true && step !== "review"
+    && !pauses.some((pause) => NEVER_AUTO_RESOLVE.has(pause))
+    && !buttons.some((button) => buttonRole(button) === "submit")) {
+    return {
+      ...base,
+      action: "submit_clicked_unconfirmed",
+      fills: [],
+      unfilledRequired: [],
+      clicks: [],
+      attention: null,
+      approval: { needed: false, status: "submit_clicked", message: buildWorkdayApprovalMessage({ ...jobOf(input), unconfirmed: true }) },
+      note: "Submit was already clicked for this job and Workday shows no confirmation. Do not click Submit again. Treat it as sent but unconfirmed (cloud intent-sent), record nothing as confirmed, and send approval.message.",
+    };
   }
 
   const blocker = highestPause(pauses);
