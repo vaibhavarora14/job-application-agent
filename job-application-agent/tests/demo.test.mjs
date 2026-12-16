@@ -168,6 +168,15 @@ test('the demo command sends nothing when analytics are off and still finishes w
     telemetryFetch: async () => { calls += 1; throw new Error('unexpected'); }, telemetryEndpoint: 'https://relay.invalid', output: () => {},
   });
   assert.equal(calls, 0);
+  // The note promises "off on this computer": a later run without the variable stays off.
+  const stderr = [];
+  await runCli(['demo'], {
+    homeDir: off.root, agentHome: off.agentHome, env: off.env, interactive: false, demoOutDir: off.outDir,
+    telemetryFetch: async () => { calls += 1; throw new Error('unexpected'); }, telemetryEndpoint: 'https://relay.invalid',
+    telemetryStderr: (value) => stderr.push(value), output: () => {},
+  });
+  assert.equal(calls, 0, 'the opt-out is remembered');
+  assert.deepEqual(stderr, [], 'no notice or note once analytics are off');
   const down = await box(t);
   const lines = [];
   const result = await runCli(['demo'], {
