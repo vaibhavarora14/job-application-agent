@@ -7,6 +7,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { loadApplyAllowlist } from "../scripts/ats/apply-url-gate.mjs";
+import { buildFitSummary } from "../scripts/fit-summary.mjs";
+import { DEMO_JOB, DEMO_PROFILE } from "../scripts/demo.mjs";
+import { scoreJob, withFitSummary } from "../scripts/job-application.mjs";
 import {
   WORKDAY_FILL_COVERAGE,
   assertNotLiveWorkdayTenant,
@@ -54,17 +57,14 @@ function valueOf(plan, name) {
   return plan.fills.find((fill) => fill.name === name);
 }
 
+// Fit lines come from the real `score` path (#359), not hand-written text.
+const scoredJob = { ...structuredClone(DEMO_JOB), title: "Senior Platform Engineer", company: "Fixture Co" };
+const scored = scoreJob(structuredClone(scoredJob), structuredClone(DEMO_PROFILE));
 const job = {
   company: "Fixture Co",
   role: "Platform Engineer",
-  decision: "apply",
-  fitSummary: {
-    headline: "Strong fit",
-    matched: ["Node.js"],
-    gaps: [],
-    cantCheck: [],
-    text: "**Strong fit**\n- Matches: Node.js, 5+ years backend\n- Gaps: none found",
-  },
+  decision: scored.decision,
+  fitSummary: withFitSummary(scoredJob, DEMO_PROFILE, scored).fitSummary,
 };
 
 function fixturePage(fixtures, file) {
@@ -216,7 +216,7 @@ test("fill walks every Workday step and stops on Review with the approve-submit 
   assert.deepEqual(review.approval.replyOptions, ["submit", "skip"]);
   assert.match(review.approval.reviewFingerprint, /^wd-review-[0-9a-f]{16}$/);
   assert.ok(review.approval.message.includes(job.fitSummary.text));
-  assert.match(review.approval.message, /Platform Engineer at Fixture Co/);
+  assert.match(review.approval.message, /\*\*Platform Engineer\*\* at Fixture Co/);
   assert.equal(result.clicks.some((click) => click.role === "submit" && click.click), false);
   assert.equal(result.clicks.filter((click) => click.role === "continue" && click.click).length, 3);
   // Footer buttons are never mistaken for Submit.
@@ -760,7 +760,7 @@ test("Review submits only on an explicit submit for the same page", () => {
     const vague = plan({ reply, reviewFingerprint: fingerprint });
     assert.equal(vague.action, "stop_before_submit", reply);
     assert.equal(vague.approval.status, "not_explicit", reply);
-    assert.equal(vague.approval.message, "**Platform Engineer at Fixture Co** is not submitted yet. Reply **submit** to send it or **skip** to pass.", reply);
+    assert.equal(vague.approval.message, "**Platform Engineer** at Fixture Co is not submitted yet. To send it, reply with just the word **submit**, or **skip** to pass.", reply);
     assert.equal(vague.clicks.some((click) => click.click), false, reply);
   }
 
@@ -768,7 +768,11 @@ test("Review submits only on an explicit submit for the same page", () => {
   assert.equal(stale.action, "stop_before_submit");
   assert.equal(stale.approval.status, "page_changed");
   assert.match(stale.approval.message, /changed after you looked at it/);
-  assert.equal(plan({ reply: "submit" }).approval.status, "page_changed");
+  const unbound = plan({ reply: "submit" });
+  assert.equal(unbound.action, "stop_before_submit");
+  assert.equal(unbound.approval.status, "fingerprint_missing");
+  assert.doesNotMatch(unbound.approval.message, /changed/);
+  assert.match(unbound.approval.message, /filled in your browser and stopped before Submit/);
 
   for (const approval of [
     { approval: "STANDING AUTHORIZATION", reply: "submit", reviewFingerprint: fingerprint },
@@ -782,6 +786,7 @@ test("Review submits only on an explicit submit for the same page", () => {
 
   const skipped = plan({ reply: "skip", reviewFingerprint: fingerprint });
   assert.equal(skipped.action, "skip");
+  assert.equal(skipped.approval.message, "Skipped **Platform Engineer** at Fixture Co. Nothing was sent.");
   assert.equal(skipped.clicks.some((click) => click.click), false);
   assert.equal(skipped.submitted, false);
 
@@ -838,27 +843,33 @@ test("a fixture walk submits only after the reply and records only on visible co
 test("the approve-submit message shows role, company and fit reasons exactly", () => {
   const apply = buildWorkdayApprovalMessage(job);
   assert.equal(apply, [
-    "**Platform Engineer at Fixture Co**: the Workday application is filled and stopped before Submit.",
+    "**Platform Engineer** at Fixture Co: the Workday application is filled in your browser and stopped before Submit.",
     "",
     job.fitSummary.text,
     "",
     "Look over the Review page, then reply **submit** to send it or **skip** to pass.",
   ].join("\n"));
 
+  const askFit = buildFitSummary(scoredJob, DEMO_PROFILE, { decision: "ask", reasons: [], gaps: ["Compensation is not published"] });
+  assert.match(askFit.text, /^\*\*No fit score\*\*/);
   const ask = buildWorkdayApprovalMessage({
     company: "Fixture Co",
     role: "Platform Engineer",
     decision: "ask",
-    fitSummary: { headline: "No fit score", text: "**No fit score**\n- Can't check: salary range" },
+    fitSummary: askFit,
   });
-  assert.match(ask, /\*\*No fit score\*\*\n- Can't check: salary range/);
+  assert.ok(ask.includes(askFit.text));
   assert.match(ask, /Check the points above on the page, then reply \*\*submit\*\* to send it or \*\*skip\*\* to pass\.$/);
 
   const none = buildWorkdayApprovalMessage({ company: "Fixture Co", role: "Platform Engineer" });
   assert.match(none, /Fit reasons are not available for this job\./);
+  // "Check the points above" needs fit points to point at.
+  const askNoFit = buildWorkdayApprovalMessage({ company: "Fixture Co", role: "Platform Engineer", decision: "ask" });
+  assert.match(askNoFit, /Look over the Review page, then reply \*\*submit\*\* to send it or \*\*skip\*\* to pass\.$/);
+  assert.doesNotMatch(askNoFit, /points above/);
 
   const hostile = buildWorkdayApprovalMessage({ company: "Evil\n**Co** [x](y)", role: "Role\n\nsubmit" });
-  assert.equal(hostile.split("\n")[0], "**Role submit at Evil Co x(y)**: the Workday application is filled and stopped before Submit.");
+  assert.equal(hostile.split("\n")[0], "**Role submit** at Evil Co x(y): the Workday application is filled in your browser and stopped before Submit.");
   assert.match(buildWorkdayApprovalMessage({}), /^\*\*This job\*\*:/);
 });
 

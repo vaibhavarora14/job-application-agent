@@ -121,7 +121,8 @@
   </main>
   <script>
     document.querySelectorAll("form").forEach((form) => form.addEventListener("submit", (event) => event.preventDefault()));
-    document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => { location.href = button.getAttribute("data-next"); }));
+    const PAGES = new Map(["index", "create-account", "sign-in", "verify-email", "captcha", "my-information", "my-experience", "application-questions", "application-questions-legal", "application-questions-judgment", "voluntary-disclosures", "review", "confirmation"].map((page) => ["./" + page + ".html", "./" + page + ".html"]));
+    document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => { const page = PAGES.get(button.getAttribute("data-next")); if (page) location.assign(page); }));
     document.querySelectorAll('button[aria-haspopup="listbox"]').forEach((button) => {
       const list = document.getElementById(button.getAttribute("aria-controls"));
       if (!list) return;

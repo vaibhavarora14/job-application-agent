@@ -1134,27 +1134,29 @@ function cleanChatText(value) {
  * returned it and never writes its own fit reasons.
  *
  * `reminder` (after a reply that was not "submit" or "skip") gives one short
- * line instead of repeating the whole message.
+ * line instead of repeating the whole message; `skipped` gives the skip line.
  *
- * @param {{ company?: string, role?: string, fitSummary?: { text?: string, headline?: string } | null, decision?: string, changed?: boolean, reminder?: boolean }} [job]
+ * @param {{ company?: string, role?: string, fitSummary?: { text?: string, headline?: string } | null, decision?: string, changed?: boolean, reminder?: boolean, skipped?: boolean }} [job]
  */
 export function buildWorkdayApprovalMessage(job = {}) {
   const role = cleanChatText(job.role ?? job.title);
   const company = cleanChatText(job.company);
   const title = role && company
-    ? `**${role} at ${company}**`
+    ? `**${role}** at ${company}`
     : role || company
       ? `**${role || company}**`
       : "**This job**";
+  if (job.skipped) return `Skipped ${title}. Nothing was sent.`;
   if (job.reminder && !job.changed) {
-    return `${title} is not submitted yet. Reply **submit** to send it or **skip** to pass.`;
+    return `${title} is not submitted yet. To send it, reply with just the word **submit**, or **skip** to pass.`;
   }
   const lines = [];
   if (job.changed) lines.push("The Review page changed after you looked at it, so I'm asking again.", "");
-  lines.push(`${title}: the Workday application is filled and stopped before Submit.`, "");
+  lines.push(`${title}: the Workday application is filled in your browser and stopped before Submit.`, "");
   const fit = typeof job.fitSummary?.text === "string" && job.fitSummary.text.trim() ? job.fitSummary.text : null;
   lines.push(fit ?? "Fit reasons are not available for this job.", "");
-  const ask = job.decision === "ask" || job.fitSummary?.headline === "No fit score";
+  // The ask line points at the fit points above, so it needs fit text to point at.
+  const ask = Boolean(fit) && (job.decision === "ask" || job.fitSummary?.headline === "No fit score");
   lines.push(ask
     ? "Check the points above on the page, then reply **submit** to send it or **skip** to pass."
     : "Look over the Review page, then reply **submit** to send it or **skip** to pass.");
@@ -1201,6 +1203,7 @@ function approvalStatus(approval, fingerprint) {
   const reply = normalizeApprovalReply(approval.reply);
   if (reply === "skip") return "skipped";
   if (reply !== "submit") return "not_explicit";
+  if (typeof approval.reviewFingerprint !== "string" || !approval.reviewFingerprint) return "fingerprint_missing";
   if (approval.reviewFingerprint !== fingerprint) return "page_changed";
   return "approved";
 }
@@ -1208,6 +1211,7 @@ function approvalStatus(approval, fingerprint) {
 const APPROVAL_NOTES = Object.freeze({
   awaiting_reply: "Send approval.message in chat and wait. Do not click Submit.",
   not_explicit: "That reply was not \"submit\" or \"skip\". Ask again with approval.message. Do not click Submit.",
+  fingerprint_missing: "The approval has no reviewFingerprint, so it cannot be tied to this Review page. Send approval.message and pass its reviewFingerprint with the candidate's reply. Do not click Submit.",
   page_changed: "The Review page changed after the candidate looked at it. Ask again with approval.message. Do not click Submit.",
   review_each_only: "Workday submits are review-each only. A standing or routine-auto authorization never covers them. Ask in chat with approval.message.",
   submit_button_missing: "No Submit button was found on this page. Do not submit; look at the page again.",
@@ -1232,7 +1236,7 @@ function reviewPlan({ base, body, buttons, unfilledRequired, input }) {
       clicks: planClicks(buttons, false),
       attention: null,
       reviewFingerprint: fingerprint,
-      approval: { needed: false, status },
+      approval: { needed: false, status, message: buildWorkdayApprovalMessage({ ...job, skipped: true }) },
     };
   }
   if (status === "approved") {
