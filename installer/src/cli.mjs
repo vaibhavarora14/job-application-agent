@@ -144,8 +144,14 @@ async function printFollowUps({ homeDir, agentHome, env, output }) {
 // content. Best-effort and time-limited: analytics never block or fail the demo.
 export const DEMO_ANALYTICS_WAIT_MS = 1500;
 // The general first-run notice names `telemetry disable`, which only the installed skill has; a person
-// trying the demo before installing gets an opt-out they can run now.
-export const DEMO_ANALYTICS_NOTE = 'This demo sends only two anonymous events (demo started and demo finished), never a name or email. To run it with analytics off: JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo\n';
+// trying the demo before installing gets an opt-out they can run now, in their own shell. The variable
+// turns analytics off on this computer for later runs too (telemetry.json keeps it off).
+export function demoAnalyticsNote(platform = process.platform) {
+  const command = platform === 'win32'
+    ? 'in PowerShell: $env:JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1; npx job-application-agent@latest demo'
+    : 'JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo';
+  return `This demo sends two anonymous counts (started and finished) and nothing about you. To turn analytics off on this computer, run ${command}\n`;
+}
 
 function abortableFetch(baseFetch, stopSignal) {
   return (url, request = {}) => {
@@ -168,7 +174,7 @@ async function demoTelemetry({ options, homeDir }) {
   const stderr = (value) => {
     if (held) { held.push(value); return; }
     writeStderr(value);
-    if (value === TELEMETRY_NOTICE) writeStderr(DEMO_ANALYTICS_NOTE);
+    if (value === TELEMETRY_NOTICE) writeStderr(demoAnalyticsNote());
   };
   const quiet = { hold() {}, release() {}, stop() {}, record: async () => {} };
   try {

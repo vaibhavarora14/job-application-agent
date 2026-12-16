@@ -23,7 +23,7 @@ import {
 import { scoreJob, validateProfile, withFitSummary } from '../scripts/job-application.mjs';
 import { validateEvent } from '../scripts/telemetry-schema.mjs';
 import { isCountableInstallActivity } from '../../telemetry-worker/src/public-stats.mjs';
-import { DEMO_ANALYTICS_NOTE, DEMO_HINT, main, runCli } from '../../installer/src/cli.mjs';
+import { DEMO_HINT, demoAnalyticsNote, main, runCli } from '../../installer/src/cli.mjs';
 
 async function box(t) {
   const root = await mkdtemp(join(tmpdir(), 'jaa-demo-'));
@@ -153,8 +153,10 @@ test('the demo command sends demo_started and demo_completed, with no demo or pr
   const wire = JSON.stringify(relay.events);
   for (const value of ['Alex', 'example.test', '555-0100', 'Example Robotics', 'Kubernetes', 'Senior Backend']) assert.equal(wire.includes(value), false, value);
   assert.match(stderr.join(''), /Usage analytics are enabled by default/, 'first run still shows the analytics notice');
-  assert.equal(stderr[stderr.findIndex((value) => /Usage analytics are enabled by default/.test(value)) + 1], DEMO_ANALYTICS_NOTE, 'followed by an opt-out the demo user can run');
-  assert.match(DEMO_ANALYTICS_NOTE, /JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo/);
+  assert.equal(stderr[stderr.findIndex((value) => /Usage analytics are enabled by default/.test(value)) + 1], demoAnalyticsNote(), 'followed by an opt-out the demo user can run');
+  assert.match(demoAnalyticsNote('darwin'), /nothing about you\. To turn analytics off on this computer, run JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo\n$/);
+  assert.match(demoAnalyticsNote('linux'), /run JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx/);
+  assert.match(demoAnalyticsNote('win32'), /run in PowerShell: \$env:JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1; npx job-application-agent@latest demo\n$/);
   assert.match(lines.join('\n'), /Install JobAppAgent/);
 });
 
