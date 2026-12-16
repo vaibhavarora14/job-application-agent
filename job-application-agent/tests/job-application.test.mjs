@@ -1846,7 +1846,11 @@ test('form open keeps a valid source when only the channel is unknown, clamps co
   assert.equal(sent[1].properties.requiredFieldCount, 0);
   assert.notEqual(sent[0].properties.jobHash, sent[1].properties.jobHash);
   assert.doesNotMatch(JSON.stringify(sent), /careers\.example\.com|nonsense/);
-  await assert.rejects(formOpen({ url: '' }, telemetry, {}), /same http\(s\) job URL you pass to score/);
+  for (const input of [{ url: '' }, {}, null, [], { url: 'file:///tmp/job.html' }]) {
+    const error = await formOpen(input, telemetry, {}).then(() => null, (caught) => caught);
+    assert.match(error?.message ?? '', /^Usage \(form open, missing url\)/);
+    assert.equal(skillErrorProperties(error, 'apply').errorCode, 'invalid_input');
+  }
 });
 
 test('form open emits application_started once (score no longer does) and attention add emits application_paused (#239)', async (t) => {
@@ -1931,7 +1935,7 @@ test('form open emits application_started once (score no longer does) and attent
   assert.deepEqual(JSON.parse(fixture.stdout), { ok: true, started: false, reason: 'fixture' });
   const missing = await runCli(script, ['form', 'open', '--stdin'], { company: 'Acme' }, env, runtimeArgs);
   assert.equal(missing.code, 1);
-  assert.match(missing.stderr, /form open needs the job "url"/);
+  assert.match(missing.stderr, /Usage \(form open, missing url\)/);
   assert.equal(captured.filter((body) => body.event === 'application_started').length, 1);
 
   const beforePause = captured.length;

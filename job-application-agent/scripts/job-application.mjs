@@ -1002,7 +1002,7 @@ export async function telemetryApplicationStarted(job, details = {}) {
 export async function formOpen(input, telemetry, session) {
   const job = input && typeof input === 'object' && !Array.isArray(input) ? input : null;
   const url = [job?.url, job?.jobUrl].find((value) => typeof value === 'string' && value.trim());
-  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) throw new Error('form open needs the job "url": the same http(s) job URL you pass to score and ledger add, so the start joins that job.');
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) throw invalidInputError('Usage (form open, missing url): pass {"url": "<job url>"}, the same job URL you pass to score and ledger add, so the start joins that job.');
   const entry = { url: url.trim() };
   if (isFixtureOrSandboxApply(entry)) return { ok: true, started: false, reason: 'fixture' };
   let ats = 'other';
