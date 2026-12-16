@@ -139,7 +139,8 @@ test("stats chart marks 'so far' by period boundary and gives screen readers eve
   // The drawn chart is not an opaque image; a hidden table lists each period and its count.
   assert.doesNotMatch(dashboard, /role="img"/);
   assert.match(dashboard, /className="activity-chart" aria-hidden="true"/);
-  assert.match(dashboard, /<table className="visually-hidden">/);
+  // The hidden box is a block wrapper: a table ignores width: 1px and would still take up space.
+  assert.match(dashboard, /<div className="visually-hidden"><table>/);
   assert.match(dashboard, /<th scope="row">\{bar\.name\}<\/th><td>\{fullNumber\.format\(bar\.submitted\)\}<\/td>/);
   // Breakdown card titles sit under the section h2.
   assert.match(dashboard, /<h3>\{title\}<\/h3>/);

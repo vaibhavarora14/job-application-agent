@@ -118,11 +118,12 @@ export function CommunityDashboard() {
             </div> : <span className="tag">Includes backfill</span>}
           </div>
           {/* Screen readers get every period and its count from the table; the drawn bars repeat it visually. */}
-          <table className="visually-hidden">
+          {/* Wrapped: a table ignores width: 1px, so the clipping box must be a block. */}
+          <div className="visually-hidden"><table>
             <caption>{`Verified applications by ${unit}`}</caption>
             <thead><tr><th scope="col">{unit === "week" ? "Week" : unit === "month" ? "Month" : "Day"}</th><th scope="col">Verified applications</th></tr></thead>
             <tbody>{bars.map((bar) => <tr key={bar.key}><th scope="row">{bar.name}</th><td>{fullNumber.format(bar.submitted)}</td></tr>)}</tbody>
-          </table>
+          </table></div>
           <div className="activity-chart" aria-hidden="true">
             {bars.map((bar) => <div className={`activity-column${bar.current ? " is-current" : ""}`} key={bar.key} title={bar.title}>
               <strong>{fullNumber.format(bar.submitted)}</strong><progress className="activity-bar" max={maximum} value={bar.submitted} /><small>{bar.label}{bar.current ? <span className="so-far">so far</span> : null}</small>
