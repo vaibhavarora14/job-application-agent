@@ -57,7 +57,7 @@ jobs:
         # Stamp Sentry release with the commit SHA. Source maps for Workers are
         # out of scope for P0 — release tagging alone is enough to group issues.
         run: >
-          npx --yes wrangler@4.130.0 deploy
+          npx --yes wrangler@4.171.0 deploy
           --config site/wrangler.jsonc
           --keep-vars
           --var "SENTRY_RELEASE:${GITHUB_SHA}"

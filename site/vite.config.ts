@@ -19,26 +19,36 @@ const { d1, r2 } = hostingConfig;
 // macOS Seatbelt blocks FSEvents, so Codex previews need polling for HMR.
 const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 
-const localBindingConfig = {
+type BindingList = { binding: string }[] | undefined;
+const hasBinding = (list: BindingList, name: string) =>
+  (list ?? []).some((entry) => entry.binding === name);
+
+// Placeholder bindings for hosting previews whose wrangler config has none. The
+// plugin concatenates arrays from this customizer with wrangler.jsonc, so adding a
+// placeholder for a binding the config already declares (DB) put two `DB` entries
+// in dist/server/wrangler.json and broke a plain `wrangler dev` (#337).
+const localBindingConfig = (config: { d1_databases?: BindingList; r2_buckets?: BindingList }) => ({
   main: "./worker/index.ts",
-  d1_databases: d1
-    ? [
-        {
-          binding: d1,
-          database_name: "site-creator-d1",
-          database_id: SITE_CREATOR_PLACEHOLDER_DATABASE_ID,
-        },
-      ]
-    : [],
-  r2_buckets: r2
-    ? [
-        {
-          binding: r2,
-          bucket_name: "site-creator-r2",
-        },
-      ]
-    : [],
-};
+  d1_databases:
+    d1 && !hasBinding(config.d1_databases, d1)
+      ? [
+          {
+            binding: d1,
+            database_name: "site-creator-d1",
+            database_id: SITE_CREATOR_PLACEHOLDER_DATABASE_ID,
+          },
+        ]
+      : [],
+  r2_buckets:
+    r2 && !hasBinding(config.r2_buckets, r2)
+      ? [
+          {
+            binding: r2,
+            bucket_name: "site-creator-r2",
+          },
+        ]
+      : [],
+});
 
 /**
  * Bundle data/job-locations.json as `JSON.parse("…")` instead of a JS object literal.
