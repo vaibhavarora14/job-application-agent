@@ -226,3 +226,20 @@ sqliteTest('the relay accepts demo events, forwards them, and counts no installa
   assert.equal(lifetime(db)?.installations ?? 0, 0);
   assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM public_installations').get().n, 0);
 });
+
+test('the release-order probe in ANALYTICS.md tells an updated relay from an old one, without sending an event', async () => {
+  const doc = await readFile(new URL('../../job-application-agent/references/ANALYTICS.md', import.meta.url), 'utf8');
+  const body = doc.match(/-d '(\{"schemaVersion".*"event":"demo_started".*\})'/)?.[1];
+  assert.ok(body, 'the probe body is in ANALYTICS.md');
+  let forwarded = 0;
+  const env = { SIGNING_SECRET: secret, POSTHOG_PROJECT_TOKEN: 'phc_test', POSTHOG_FETCH: async () => { forwarded += 1; return new Response('{}'); } };
+  const probe = async (text) => {
+    const response = await worker.fetch(new Request('https://relay.example.com/v1/events', { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }), env);
+    return [response.status, (await response.json()).error];
+  };
+  // This relay knows demo_started, so the probe reaches the token check and stops there.
+  assert.deepEqual(await probe(body), [401, 'invalid_token']);
+  // A relay that doesn't know the event answers 400 before looking at the token.
+  assert.deepEqual(await probe(body.replace('"demo_started"', '"demo_unknown_event"')), [400, 'invalid_event']);
+  assert.equal(forwarded, 0, 'nothing reaches analytics');
+});

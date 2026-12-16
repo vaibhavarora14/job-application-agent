@@ -138,5 +138,5 @@ The `demo_started` and `demo_completed` events (3.8.19) have no fallback: a rela
 
 ```sh
 curl -sS -X POST https://<relay-host>/v1/events -H 'content-type: application/json' \
-  -d '{"schemaVersion":1,"installationId":"00000000-0000-4000-8000-000000000000","token":"probe","skillVersion":"3.8.19","event":"demo_started","properties":{}}'
+  -d '{"schemaVersion":1,"installationId":"00000000-0000-4000-8000-000000000000","token":"probe-token-placeholder","skillVersion":"3.8.19","event":"demo_started","properties":{}}'
 ```

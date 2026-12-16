@@ -23,7 +23,7 @@ import {
 import { scoreJob, validateProfile, withFitSummary } from '../scripts/job-application.mjs';
 import { validateEvent } from '../scripts/telemetry-schema.mjs';
 import { isCountableInstallActivity } from '../../telemetry-worker/src/public-stats.mjs';
-import { DEMO_HINT, runCli } from '../../installer/src/cli.mjs';
+import { DEMO_ANALYTICS_NOTE, DEMO_HINT, main, runCli } from '../../installer/src/cli.mjs';
 
 async function box(t) {
   const root = await mkdtemp(join(tmpdir(), 'jaa-demo-'));
@@ -153,6 +153,8 @@ test('the demo command sends demo_started and demo_completed, with no demo or pr
   const wire = JSON.stringify(relay.events);
   for (const value of ['Alex', 'example.test', '555-0100', 'Example Robotics', 'Kubernetes', 'Senior Backend']) assert.equal(wire.includes(value), false, value);
   assert.match(stderr.join(''), /Usage analytics are enabled by default/, 'first run still shows the analytics notice');
+  assert.equal(stderr[stderr.findIndex((value) => /Usage analytics are enabled by default/.test(value)) + 1], DEMO_ANALYTICS_NOTE, 'followed by an opt-out the demo user can run');
+  assert.match(DEMO_ANALYTICS_NOTE, /JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo/);
   assert.match(lines.join('\n'), /Install JobAppAgent/);
 });
 
@@ -194,6 +196,14 @@ test('stopping the demo early sends no demo_completed and says nothing was sent'
   assert.equal(result.submitted, false);
   assert.match(lines.at(-1), /Demo stopped\. Nothing was sent\./);
   assert.deepEqual(relay.events.map((event) => event.event), ['demo_started']);
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+  await main(['demo'], {
+    homeDir: b.root, agentHome: b.agentHome, env: { ...b.env, JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1' }, demoOutDir: b.outDir, output: () => {},
+    demoAsk: async () => { throw Object.assign(new Error('Demo stopped. Nothing was sent.'), { demoStopped: true }); },
+  });
+  assert.equal(process.exitCode, 130, 'a stopped demo exits like an interrupted command');
+  process.exitCode = previousExitCode;
   await assert.rejects(runCli(['demo', 'extra'], { homeDir: b.root, agentHome: b.agentHome, env: b.env, output: () => {} }), /Usage:/);
 });
 
@@ -260,22 +270,54 @@ test('the terminal question stops the demo on Ctrl+C or a closed input', async (
   }
 });
 
-test('a relay that never answers delays the demo command by about 1.5 seconds, not more', async (t) => {
+test('in a real terminal the demo asks through the terminal and opens the filled page', async (t) => {
+  const b = await box(t);
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let prompts = '';
+  output.on('data', (chunk) => {
+    prompts += chunk.toString();
+    // Answer each prompt the way a person would: Enter to continue, then submit.
+    if (/Press Enter to continue \(Ctrl\+C to stop\) $/.test(prompts)) { prompts = ''; setImmediate(() => input.write('\n')); }
+    else if (/Type submit or skip \(demo: nothing is sent\): $/.test(prompts)) { prompts = ''; setImmediate(() => input.write('submit\n')); }
+  });
+  const spawned = [];
+  const demoSpawn = (command, args) => {
+    spawned.push([command, ...args]);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+  const lines = [];
+  const result = await runCli(['demo'], {
+    homeDir: b.root, agentHome: b.agentHome, env: { ...b.env, JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1' }, interactive: true,
+    demoTerminal: { input, output }, demoSpawn, demoOutDir: b.outDir, output: (line) => lines.push(line),
+  });
+  assert.equal(result.reply, 'submit');
+  assert.equal(result.submitted, false);
+  assert.equal(spawned.length, 1, 'the filled page is opened once');
+  assert.ok(spawned[0].at(-1).endsWith('.html'));
+  assert.match(lines.join('\n'), /Opened the filled page in your browser/);
+  assert.match(lines.join('\n'), /DEMO: This is where JobAppAgent would click Submit/);
+});
+
+test('a relay that never answers delays the end of the demo command by about 2 seconds at most', async (t) => {
   const b = await box(t);
   const hanging = (url, request = {}) => new Promise((resolve, reject) => {
     request.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
   });
   const lines = [];
-  const started = Date.now();
+  let finishedAt = null;
   const result = await runCli(['demo'], {
     homeDir: b.root, agentHome: b.agentHome, env: b.env, interactive: false, demoOutDir: b.outDir,
     telemetryFetch: hanging, telemetryEndpoint: 'https://relay.invalid', telemetryStderr: () => {},
-    output: (line) => lines.push(line),
+    output: (line) => { lines.push(line); if (line.includes('Demo finished')) finishedAt = Date.now(); },
   });
-  const elapsed = Date.now() - started;
+  const wait = Date.now() - finishedAt;
   assert.equal(result.submitted, false);
-  assert.match(lines.join('\n'), /Demo finished/);
-  assert.ok(elapsed < 4000, `took ${elapsed} ms`);
+  assert.ok(finishedAt, 'the demo finished');
+  assert.ok(wait < 2500, `waited ${wait} ms after the demo`);
 });
 
 test('analytics warnings wait until the demo is done, so they never land in the middle of it', async (t) => {

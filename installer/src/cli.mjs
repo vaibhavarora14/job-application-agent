@@ -7,7 +7,7 @@ import { assertApplyUrlAllowed, parseApplyUrl } from '../../job-application-agen
 import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
 import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../../job-application-agent/scripts/follow-ups.mjs';
 import { migrateLegacyStateDir, resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
-import { TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
+import { TELEMETRY_NOTICE, TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
 import { stripSnippetSourceArgs } from '../../job-application-agent/scripts/cli-args.mjs';
 import { consumeAutoUpdateNotice, installSkill, installedSkillCli, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
 import { createUpdateRunner } from './runner.mjs';
@@ -143,6 +143,9 @@ async function printFollowUps({ homeDir, agentHome, env, output }) {
 // Aggregate-only demo analytics: demo_started and demo_completed carry no profile, job or answer
 // content. Best-effort and time-limited: analytics never block or fail the demo.
 export const DEMO_ANALYTICS_WAIT_MS = 1500;
+// The general first-run notice names `telemetry disable`, which only the installed skill has; a person
+// trying the demo before installing gets an opt-out they can run now.
+export const DEMO_ANALYTICS_NOTE = 'This demo sends only two anonymous events (demo started and demo finished), never a name or email. To run it with analytics off: JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo\n';
 
 function abortableFetch(baseFetch, stopSignal) {
   return (url, request = {}) => {
@@ -162,7 +165,11 @@ async function demoTelemetry({ options, homeDir }) {
   // the middle of it. The first-run notice prints before the demo starts.
   const writeStderr = options.telemetryStderr ?? ((value) => process.stderr.write(value));
   let held = null;
-  const stderr = (value) => { if (held) held.push(value); else writeStderr(value); };
+  const stderr = (value) => {
+    if (held) { held.push(value); return; }
+    writeStderr(value);
+    if (value === TELEMETRY_NOTICE) writeStderr(DEMO_ANALYTICS_NOTE);
+  };
   const quiet = { hold() {}, release() {}, stop() {}, record: async () => {} };
   try {
     const env = options.env ?? process.env;
@@ -205,10 +212,12 @@ async function runDemoCommand({ options, homeDir, agentHome, output }) {
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const installed = await readInstallStatus({ homeDir, agentHome }).then((status) => status.installed === true, () => false);
   const telemetry = await demoTelemetry({ options, homeDir });
-  const terminal = options.demoAsk || !interactive ? null : terminalAsk();
+  const terminal = options.demoAsk || !interactive ? null : terminalAsk(options.demoTerminal);
   const ask = options.demoAsk ?? terminal?.ask ?? null;
   // Open the filled page only for a person at a real terminal; tests and piped runs get the link.
-  const openPage = options.demoOpen !== undefined ? options.demoOpen : (terminal ? openInBrowser : null);
+  const openPage = options.demoOpen !== undefined
+    ? options.demoOpen
+    : (terminal ? (filePath) => openInBrowser(filePath, options.demoSpawn ? { spawnImpl: options.demoSpawn } : {}) : null);
   telemetry.hold();
   const started = telemetry.record('demo_started', {});
   let result;
@@ -400,6 +409,9 @@ export async function runCli(args, options = {}) {
   throw new Error(USAGE);
 }
 
-export async function main() {
-  await runCli(process.argv.slice(2));
+export async function main(args = process.argv.slice(2), options = {}) {
+  const result = await runCli(args, options);
+  // A demo stopped with Ctrl+C exits like any interrupted command, so `demo && …` does not carry on.
+  if (result?.demo === true && result.stopped === true) process.exitCode = 130;
+  return result;
 }
