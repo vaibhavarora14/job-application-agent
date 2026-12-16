@@ -60,7 +60,7 @@ test('the sample form fills every planned field, leaves the rest for the candida
   assert.doesNotMatch(template, /https?:\/\//i, 'the sample form loads nothing from the network');
   assert.match(template, /<button[^>]*type="submit"[^>]*disabled/);
   const filled = fillDemoForm(template);
-  assert.equal((filled.match(/data-demo-filled/g) ?? []).length - 1, DEMO_FILLS.length + 1, 'every planned field plus the résumé (and the CSS rule)');
+  assert.equal((filled.match(/\sdata-demo-filled[\s>]/g) ?? []).length, DEMO_FILLS.length + 1, 'every planned field plus the résumé');
   for (const field of DEMO_FILLS) assert.ok(filled.includes(field.kind === 'select' ? `value="${field.value}" selected` : field.value.replace(/'/g, '&#39;')), field.id);
   for (const field of DEMO_LEFT) assert.match(filled, new RegExp(`id="${field.id}"`));
   assert.match(filled, /id="linkedin"[^>]*value=""/);

@@ -22,6 +22,12 @@ try {
   ], { cwd: temp });
   assert.match(guide.stdout, /external_dirs/);
   assert.match(guide.stdout, /visible ATS success/);
+  // The offline demo (#271) runs from the packed files alone: sample form included, nothing sent.
+  const demo = await execFileAsync(process.execPath, [npmCliPath,
+    'exec', '--yes', `--package=file:${tarball}`, '--', 'job-application-agent', 'demo',
+  ], { cwd: temp, env: { ...process.env, HOME: temp, JOB_APPLICATION_AGENT_TELEMETRY_DISABLED: '1' } });
+  assert.match(demo.stdout, /\[DEMO 5\/5\]/);
+  assert.match(demo.stdout, /DEMO: Would submit now\. Nothing was sent/);
   await execFileAsync(process.execPath, [npmCliPath,
     'exec', '--yes', `--package=file:${tarball}`, '--', 'job-application-agent', 'install',
   ], {

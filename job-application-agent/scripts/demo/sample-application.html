@@ -25,9 +25,11 @@
     width: 100%; padding: 9px 10px; border: 1px solid #b6bfcc; border-radius: 6px; font: inherit; background: #fff; color: inherit;
   }
   textarea { min-height: 110px; resize: vertical; }
-  [data-demo-filled] { background: #fefce8; border-color: #ca8a04; }
-  .file-row { display: flex; gap: 10px; align-items: center; }
-  .file-name { color: #475569; }
+  input[data-demo-filled], select[data-demo-filled], textarea[data-demo-filled], .file-name[data-demo-filled] { background: #fefce8; border-color: #ca8a04; }
+  .fill-key { margin: -12px 0 20px; font-size: 14px; color: #475569; }
+  .fill-key mark { background: #fefce8; border: 1px solid #ca8a04; border-radius: 4px; padding: 0 6px; color: inherit; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .file-name { display: block; padding: 9px 10px; border: 1px dashed #b6bfcc; border-radius: 6px; color: #475569; }
   .left-for-you { display: block; margin-top: 4px; color: #9a3412; font-size: 14px; }
   .actions { margin-top: 24px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   button[disabled] { padding: 10px 18px; border: 0; border-radius: 6px; background: #94a3b8; color: #fff; font: inherit; font-weight: 600; cursor: not-allowed; }
@@ -40,6 +42,7 @@
   <div class="card">
     <h1>Senior Backend Engineer (demo)</h1>
     <p class="meta">Example Robotics (demo) · Remote · Sample posting for the JobAppAgent demo</p>
+    <p class="fill-key"><mark>Highlighted</mark> fields are filled in by JobAppAgent when you run the demo.</p>
 
     <form action="#" method="dialog" novalidate aria-label="Sample application form (demo)">
       <fieldset>
@@ -61,10 +64,8 @@
       <fieldset>
         <legend>Résumé</legend>
         <label for="resume">Résumé / CV</label>
-        <div class="file-row">
-          <input type="file" id="resume" name="resume" accept=".pdf" disabled>
-          <span class="file-name" id="resume_name">No file chosen</span>
-        </div>
+        <input type="file" id="resume" name="resume" accept=".pdf" class="visually-hidden" disabled>
+        <span class="file-name" id="resume_name">No file chosen</span>
       </fieldset>
 
       <fieldset>
