@@ -175,6 +175,18 @@ test('application_submitted accepts optional Boolean profileOneClick and stays v
   assert.throws(() => validateEvent({ event: 'application_started', properties: { jobHash: 'a'.repeat(64), ats: 'ashby', approvalMode: 'review-each', requiredFieldCount: 3, resumeRequired: true, coverLetterRequired: false, referralPresent: false, profileOneClick: true } }), /profileOneClick|unknown/i);
 });
 
+test('application_started accepts optional startTrigger "form" only and stays valid without it (#239)', () => {
+  const started = { jobHash: 'a'.repeat(64), ats: 'ashby', approvalMode: 'review-each', requiredFieldCount: 3, resumeRequired: true, coverLetterRequired: false, referralPresent: false };
+  // Older CLIs (score-time start) never send the key: still valid.
+  assert.equal('startTrigger' in validateEvent({ event: 'application_started', properties: started }).properties, false);
+  assert.equal(validateEvent({ event: 'application_started', properties: { ...started, startTrigger: 'form' } }).properties.startTrigger, 'form');
+  for (const bad of ['score', 'submit', 'Form', '', true, null, 'https://jobs.example.com/apply/1']) {
+    assert.throws(() => validateEvent({ event: 'application_started', properties: { ...started, startTrigger: bad } }), /startTrigger/);
+  }
+  // Only application_started gains the key.
+  assert.throws(() => validateEvent({ event: 'application_paused', properties: { jobHash: 'a'.repeat(64), ats: 'ashby', stage: 'review', reason: 'captcha', startTrigger: 'form' } }), /startTrigger|unknown/i);
+});
+
 test('install source is an optional envelope enum and rejects paths, names, and cache without npx', () => {
   assert.deepEqual(INSTALL_SOURCE_VALUES, INSTALL_SOURCES);
   const base = {
