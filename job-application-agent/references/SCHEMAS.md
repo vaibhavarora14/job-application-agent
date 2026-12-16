@@ -87,6 +87,8 @@ Unambiguous discovery enum aliases also work as IDs: `linkedin` → `linkedin-jo
 
 Assessment output retains `review`, `ask`, `skip`, and `exclude`, and adds `autoEligible`, `mustHaveCoverage`, and structured `gates`. `review` does not itself authorize submission.
 
+For `review` and `ask` results, `score` also returns `fitSummary` for the review-each approve-submit message in chat: `headline` (`Fit NN/100`, or `Not scored yet` for `ask`), `matched` (up to 5 lines), `gaps` (up to 3 lines, the last one `+N more gaps` when there are more), `cantCheck` (a posted-pay line only when the profile has a `compensationFloor` and the posting has no comparable pay), and `text`, the ready-to-show markdown (`**Fit NN/100**`, then `Why it fits`, `Gaps` or `Needs your check`, and `Can't check` lists). It is built only from this result's reasons and gaps, the posting facts in the input and the must-have statuses: never the must-have `evidence`, never a new model call. Missing pay is never a gap. `fitSummary` is not stored, not part of the repeat cache, and never sent in telemetry; a repeat (`repeatAssessment: true`) rebuilds it from the same input. `skip` and `exclude` results have none.
+
 A short eligibility sentence is accepted when it contains exactly one unambiguous status or alias as a whole word (for example `Eligible to work in the United States` → `eligible`, or `not eligible`). Unmatched or conflicting work-authorization prose is not inferred and is rejected with the allowed enum values (`eligible`, `unclear`, `ineligible`).
 
 ## Duplicate check input
