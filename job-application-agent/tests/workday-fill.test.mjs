@@ -862,6 +862,17 @@ test("one job's submit reply never submits another job's Review page", () => {
   const byUrl = planWorkdayFill({ ...review, pageUrl: otherUrl, profile, job, approval });
   assert.equal(byUrl.action, "stop_before_submit");
   assert.equal(byUrl.approval.status, "page_changed");
+
+  // No job title and no page URL: the hash cannot name one job, so never submit.
+  const unbound = review.pageHtml.replace(/<h2 data-automation-id="jobTitleHeading">[^<]*<\/h2>/, "");
+  assert.notEqual(unbound, review.pageHtml);
+  const asked = planWorkdayFill({ pageHtml: unbound, profile, job });
+  assert.equal(asked.action, "stop_before_submit");
+  assert.equal(asked.approval.status, "job_unbound");
+  const replied = planWorkdayFill({ pageHtml: unbound, profile, job, approval: { reply: "submit", reviewFingerprint: asked.reviewFingerprint } });
+  assert.equal(replied.action, "stop_before_submit");
+  assert.equal(replied.approval.status, "job_unbound");
+  assert.equal(replied.clicks.some((click) => click.click), false);
 });
 
 test("a Review page planned again after the Submit click never clicks Submit again", () => {
@@ -881,6 +892,14 @@ test("a Review page planned again after the Submit click never clicks Submit aga
   assert.equal(again.recordSubmission, false);
   assert.match(again.note, /Do not click Submit again/);
   assert.match(again.note, /intent-sent/);
+  assert.equal(again.approval.message, "I clicked Submit for **Platform Engineer** at Fixture Co, but Workday didn't show a confirmation. I won't submit it again. Check your email or your Workday candidate home to see if it arrived.");
+
+  // An "already applied" page after the click is sent but unconfirmed, not a new fill.
+  const applied = `<main data-automation-id="applyFlowPage"><h2>You have already applied for this job.</h2></main>`;
+  const after = planWorkdayFill({ pageUrl: review.pageUrl, pageHtml: applied, profile, job, submitClickedAfterApproval: true });
+  assert.equal(after.action, "submit_clicked_unconfirmed");
+  assert.equal(after.recordSubmission, false);
+  assert.deepEqual(after.clicks, []);
 });
 
 test("dropdowns with opaque option ids pick only an exact state, country or phone code", () => {
@@ -910,12 +929,28 @@ test("dropdowns with opaque option ids pick only an exact state, country or phon
   assert.equal(pick(unknown, "country"), undefined);
   assert.equal(pick(unknown, "phoneCode"), undefined);
   assert.equal(unknown.action, "needs_profile");
+
+  // A two-letter code outside the US is not a US state: "TN" in India is Tamil Nadu.
+  for (const [location, country] of [["Chennai, TN", "India"], ["Perth, WA", "Australia"], ["Austin, TX", undefined]]) {
+    const result = plan({ location, state: undefined, country });
+    assert.equal(pick(result, "countryRegion"), undefined, location);
+    assert.equal(result.action, "needs_profile", location);
+  }
+  const unseen = `<main data-automation-id="applyFlowPage"><ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">current step 2 of 6 My Information</li></ol>`
+    + `<label for="countryRegion">State*</label><button type="button" id="countryRegion" aria-haspopup="listbox" data-automation-id="countryRegion">Select One</button></main>`;
+  const tamil = planWorkdayFill({ pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html", pageHtml: unseen, profile: { ...profile, location: "Chennai, TN", state: undefined, country: "India" } });
+  assert.notEqual(tamil.fills.find((fill) => fill.id === "countryRegion")?.optionText, "Tennessee");
+
+  // Canada maps province codes only when the profile country is Canada.
+  const provinces = listbox("countryRegion", "Province", [["Ontario", "p1"], ["Oregon", "p2"]]);
+  const canada = planWorkdayFill({ pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html", pageHtml: `<main data-automation-id="applyFlowPage">${provinces}</main>`, profile: { ...profile, location: "Toronto, ON", state: undefined, country: "Canada" } });
+  assert.equal(canada.fills.find((fill) => fill.id === "countryRegion")?.optionText, "Ontario");
 });
 
 test("city, dates, previous-employer and code pages never take a guessed answer", () => {
   const fixtures = loadWorkdayFixtures();
   const info = fixturePage(fixtures, "my-information.html");
-  for (const location of ["India", "Remote (US)"]) {
+  for (const location of ["India", "Remote (US)", "Remote, US", "Anywhere, Remote"]) {
     const result = planWorkdayFill({ ...info, profile: { ...profile, location, city: undefined } });
     assert.equal(result.fills.some((fill) => /city/i.test(fill.label)), false, location);
   }
@@ -959,6 +994,15 @@ test("a CAPTCHA or sign-in dialog outside <main> still pauses", () => {
   assert.equal(signIn.action, "pause");
   assert.equal(signIn.pauseKind, "sign-in");
   assert.deepEqual(signIn.fills, []);
+
+  // A CAPTCHA script loaded on every page, or a hidden sign-in template, is not a challenge.
+  const scripted = info.pageHtml
+    .replace("</head>", `<script src="https://www.google.com/recaptcha/api.js"></script></head>`)
+    .replace("</body>", `<template><input type="password" /></template></body>`);
+  assert.notEqual(scripted, info.pageHtml);
+  const quiet = planWorkdayFill({ ...info, pageHtml: scripted, profile });
+  assert.notEqual(quiet.action, "pause");
+  assert.ok(quiet.fills.length > 0);
 });
 
 test("a fixture walk submits only after the reply and records only on visible confirmation", () => {
