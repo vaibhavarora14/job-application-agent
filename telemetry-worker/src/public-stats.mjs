@@ -20,9 +20,29 @@ const LIFETIME_COLUMNS = new Set([
   'offers',
 ]);
 
-function responseHeaders() {
+const STALE_SECONDS = 3600;
+
+/** Seconds until the next UTC week (Monday) or calendar-month start, whichever comes first. */
+export function secondsUntilPeriodRollover(now = new Date()) {
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  while (next.getUTCDay() !== 1 && next.getUTCDate() !== 1) next.setUTCDate(next.getUTCDate() + 1);
+  return Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 1000));
+}
+
+/**
+ * Shared-cache lifetime that never crosses a week or month rollover, so a cached payload
+ * cannot keep showing the previous period as the current one after the boundary.
+ */
+export function publicStatsCacheControl(now = new Date()) {
+  const untilRollover = secondsUntilPeriodRollover(now);
+  const fresh = Math.min(CACHE_SECONDS, untilRollover);
+  const stale = Math.max(0, Math.min(STALE_SECONDS, untilRollover - fresh));
+  return `public, max-age=${Math.min(60, fresh)}, s-maxage=${fresh}, stale-while-revalidate=${stale}`;
+}
+
+function responseHeaders(now = new Date()) {
   return {
-    'cache-control': `public, max-age=60, s-maxage=${CACHE_SECONDS}, stale-while-revalidate=3600`,
+    'cache-control': publicStatsCacheControl(now),
     'content-type': 'application/json; charset=utf-8',
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
@@ -55,32 +75,55 @@ async function anonymousInstallationHash(installationId, secret) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function increment(db, day, metric, segment = '') {
-  await db.prepare(`
+function dailyIncrement(db, day, metric, segment = '') {
+  return db.prepare(`
     INSERT INTO public_daily_metrics (day, metric, segment, count)
     VALUES (?, ?, ?, 1)
     ON CONFLICT(day, metric, segment) DO UPDATE SET count = count + 1
-  `).bind(day, metric, segment).run();
+  `).bind(day, metric, segment);
 }
 
-async function ensureLifetimeRow(db, nowIso) {
-  await db.prepare(`
+async function increment(db, day, metric, segment = '') {
+  await dailyIncrement(db, day, metric, segment).run();
+}
+
+function lifetimeRowStatement(db, nowIso) {
+  return db.prepare(`
     INSERT OR IGNORE INTO public_stats_lifetime (
       id, installations, jobs_assessed, applications_submitted, interviews, offers,
       active_installations_30d, refreshed_at
     ) VALUES (1, 0, 0, 0, 0, 0, 0, ?)
-  `).bind(nowIso).run();
+  `).bind(nowIso);
 }
 
-async function bumpLifetime(db, column, nowIso) {
+async function ensureLifetimeRow(db, nowIso) {
+  await lifetimeRowStatement(db, nowIso).run();
+}
+
+function lifetimeBump(db, column, nowIso) {
   if (!LIFETIME_COLUMNS.has(column)) throw new Error(`Invalid lifetime column: ${column}`);
-  await ensureLifetimeRow(db, nowIso);
-  await db.prepare(`
+  return db.prepare(`
     UPDATE public_stats_lifetime
     SET ${column} = ${column} + 1,
         refreshed_at = ?
     WHERE id = 1
-  `).bind(nowIso).run();
+  `).bind(nowIso);
+}
+
+/**
+ * Count one event in its day row and in the lifetime total together. The two used to be
+ * separate best-effort writes, so a failure between them left the daily rows (and the
+ * period chart) ahead of the headline total. One D1 batch is one transaction.
+ */
+async function countMetric(db, day, metric, nowIso) {
+  const statements = [lifetimeRowStatement(db, nowIso), dailyIncrement(db, day, metric), lifetimeBump(db, metric, nowIso)];
+  if (typeof db.batch === 'function') await db.batch(statements);
+  else for (const statement of statements) await statement.run();
+}
+
+async function bumpLifetime(db, column, nowIso) {
+  await ensureLifetimeRow(db, nowIso);
+  await lifetimeBump(db, column, nowIso).run();
 }
 
 /** Refresh the rolling 30d active-installation counter (indexed COUNT, not per-request). */
@@ -146,24 +189,20 @@ export async function recordPublicAggregate(db, event, signingSecret, now = new 
     }
   }
   if (event.event === 'job_assessed') {
-    await increment(db, day, 'jobs_assessed');
-    await bumpLifetime(db, 'jobs_assessed', nowIso);
+    await countMetric(db, day, 'jobs_assessed', nowIso);
   }
   if (event.event === 'application_submitted') {
-    await increment(db, day, 'applications_submitted');
-    await bumpLifetime(db, 'applications_submitted', nowIso);
+    await countMetric(db, day, 'applications_submitted', nowIso);
     await increment(db, day, 'ats', event.properties.ats);
   }
   if (event.event === 'job_discovered') await increment(db, day, 'seniority', event.properties.seniority);
   if (event.event === 'outcome_recorded') {
     await increment(db, day, 'outcome', event.properties.outcome);
     if (event.properties.outcome === 'interview') {
-      await increment(db, day, 'interviews');
-      await bumpLifetime(db, 'interviews', nowIso);
+      await countMetric(db, day, 'interviews', nowIso);
     }
     if (event.properties.outcome === 'offer') {
-      await increment(db, day, 'offers');
-      await bumpLifetime(db, 'offers', nowIso);
+      await countMetric(db, day, 'offers', nowIso);
     }
   }
 }
@@ -305,8 +344,9 @@ export async function publicStatsResponse(request, env) {
   if (cached) return cached;
   try {
     if (!env.PUBLIC_STATS_DB?.prepare) throw new Error('Public aggregate store is not configured.');
-    const stats = await buildPublicStats(env.PUBLIC_STATS_DB);
-    const result = new Response(JSON.stringify(stats), { status: 200, headers: responseHeaders() });
+    const now = new Date();
+    const stats = await buildPublicStats(env.PUBLIC_STATS_DB, now);
+    const result = new Response(JSON.stringify(stats), { status: 200, headers: responseHeaders(now) });
     rememberLastGood(cacheKey.url, result);
     if (cache) await cache.put(cacheKey, result.clone());
     return result;

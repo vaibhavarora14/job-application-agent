@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildPublicStats, periodStarts, recordPublicAggregate } from '../src/public-stats.mjs';
+import { buildPublicStats, periodStarts, publicStatsCacheControl, recordPublicAggregate, secondsUntilPeriodRollover } from '../src/public-stats.mjs';
 import worker from '../src/worker.mjs';
 
 function result(results = []) { return { results, success: true }; }
@@ -118,7 +118,9 @@ test('logged-after-the-fact submissions still count as submitted applications', 
 test('public endpoint exposes only aggregate output and cache policy', async () => {
   const response = await worker.fetch(new Request('https://relay.example.com/api/public-stats'), { PUBLIC_STATS_DB: readDb() });
   assert.equal(response.status, 200);
-  assert.match(response.headers.get('cache-control'), /s-maxage=900/);
+  // 15 minutes, or less when a week or month rollover is closer (see the rollover test).
+  const sMaxAge = Number(/s-maxage=(\d+)/.exec(response.headers.get('cache-control'))?.[1]);
+  assert.ok(sMaxAge > 0 && sMaxAge <= 900);
   const body = await response.text();
   assert.equal(body.includes('installation_hash'), false);
   assert.equal(body.includes('distinct_id'), false);
@@ -175,4 +177,19 @@ test('period starts are Monday weeks and calendar months across a year boundary'
   const months = periodStarts(sunday, 'month');
   assert.equal(months[0], '2025-02-01');
   assert.equal(months.at(-1), '2026-01-01');
+});
+
+test('cached stats never outlive a week or month rollover', () => {
+  // Wednesday midday: the next boundary is Monday, far away, so the normal 15 minutes apply.
+  assert.equal(publicStatsCacheControl(new Date('2026-12-16T12:00:00Z')), 'public, max-age=60, s-maxage=900, stale-while-revalidate=3600');
+  // Sunday 23:50 UTC: ten minutes to the new week; fresh for 600 s, nothing stale after.
+  assert.equal(secondsUntilPeriodRollover(new Date('2026-12-20T23:50:00Z')), 600);
+  assert.equal(publicStatsCacheControl(new Date('2026-12-20T23:50:00Z')), 'public, max-age=60, s-maxage=600, stale-while-revalidate=0');
+  // Sunday 23:00 UTC: fresh 900 s, stale only up to the boundary (3600 - 900).
+  assert.equal(publicStatsCacheControl(new Date('2026-12-20T23:00:00Z')), 'public, max-age=60, s-maxage=900, stale-while-revalidate=2700');
+  // A month that starts mid-week (Fri 2027-01-01) is a boundary too.
+  assert.equal(secondsUntilPeriodRollover(new Date('2026-12-31T23:59:30Z')), 30);
+  assert.equal(publicStatsCacheControl(new Date('2026-12-31T23:59:30Z')), 'public, max-age=30, s-maxage=30, stale-while-revalidate=0');
+  // Right after a boundary the next one is a full week away.
+  assert.equal(secondsUntilPeriodRollover(new Date('2026-12-21T00:00:00Z')), 7 * 86400);
 });

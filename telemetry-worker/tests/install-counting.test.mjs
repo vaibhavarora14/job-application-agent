@@ -163,3 +163,39 @@ test('committed correction lists 398 timestamps and no installation identifiers'
   const source = await readFile(new URL('../src/corrections/fixture-installs-2026-10-22.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
 });
+
+sqliteTest('a submission counts in its day row and the lifetime total together, or not at all', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  await send(db, 'install-a', 'application_submitted', { ats: 'ashby' });
+  await send(db, 'install-a', 'job_assessed', {});
+  const daily = (metric) => db.database.prepare('SELECT COALESCE(SUM(count), 0) AS n FROM public_daily_metrics WHERE metric = ?').get(metric).n;
+  assert.equal(daily('applications_submitted'), 1);
+  assert.equal(lifetime(db).applications_submitted, 1);
+  assert.equal(daily('jobs_assessed'), 1);
+  assert.equal(lifetime(db).jobs_assessed, 1);
+  // A failure on the lifetime write rolls back the day row too, so the chart never runs ahead.
+  db.database.exec(`CREATE TRIGGER fail_lifetime BEFORE UPDATE OF applications_submitted ON public_stats_lifetime BEGIN SELECT RAISE(ABORT, 'lifetime write failed'); END`);
+  await assert.rejects(send(db, 'install-a', 'application_submitted', { ats: 'ashby' }), /lifetime write failed/);
+  assert.equal(daily('applications_submitted'), 1);
+  assert.equal(lifetime(db).applications_submitted, 1);
+});
+
+sqliteTest('migration 0007 raises lifetime counters to their day-row sums and records the correction', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db, { stopBefore: '0007' });
+  db.database.prepare(`INSERT INTO public_daily_metrics (day, metric, segment, count) VALUES
+    ('2026-10-01', 'applications_submitted', '', 60), ('2026-11-01', 'applications_submitted', '', 42),
+    ('2026-10-01', 'jobs_assessed', '', 500), ('2026-10-01', 'interviews', '', 3)`).run();
+  db.database.prepare(`UPDATE public_stats_lifetime SET applications_submitted = 93, jobs_assessed = 520, interviews = 3, offers = 0 WHERE id = 1`).run();
+  await db.exec(await readFile(join(migrationsDir, '0007_reconcile_lifetime_counters.sql'), 'utf8'));
+  const after = lifetime(db);
+  assert.equal(after.applications_submitted, 102, 'raised to the day-row sum');
+  assert.equal(after.jobs_assessed, 520, 'never lowered when day rows are behind');
+  assert.equal(after.interviews, 3);
+  assert.equal(after.offers, 0);
+  const corrections = db.database.prepare('SELECT correction_id, metric, applied_count FROM public_stats_corrections ORDER BY metric').all();
+  assert.deepEqual(corrections.map((row) => ({ ...row })), [
+    { correction_id: 'lifetime-reconcile-2026-12-17:applications_submitted', metric: 'applications_submitted', applied_count: 9 },
+  ]);
+});
