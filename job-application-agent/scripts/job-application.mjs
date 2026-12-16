@@ -1001,8 +1001,8 @@ export async function telemetryApplicationStarted(job, details = {}) {
 // keys; anything else in the input is ignored and never sent.
 export async function formOpen(input, telemetry, session) {
   const job = input && typeof input === 'object' && !Array.isArray(input) ? input : null;
-  const url = job?.url ?? job?.jobUrl;
-  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) throw new Error('form open needs the job "url" (the http(s) employer application or posting URL).');
+  const url = [job?.url, job?.jobUrl].find((value) => typeof value === 'string' && value.trim());
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) throw new Error('form open needs the job "url": the same http(s) job URL you pass to score and ledger add, so the start joins that job.');
   const entry = { url: url.trim() };
   if (isFixtureOrSandboxApply(entry)) return { ok: true, started: false, reason: 'fixture' };
   let ats = 'other';
@@ -1010,14 +1010,19 @@ export async function formOpen(input, telemetry, session) {
     const { source, applicationChannel } = canonicalJobChannel({ url: entry.url, source: job.source, applicationChannel: job.applicationChannel });
     ats = applicationChannel ?? source ?? 'other';
   } catch {
-    // An unknown channel or source falls back to the URL alone, then other; this command never blocks the form.
-    try { ats = canonicalJobChannel({ url: entry.url }).source ?? 'other'; } catch { ats = 'other'; }
+    // An unknown channel falls back to the source, then the URL alone, then other; this command never blocks the form.
+    try {
+      const fallback = canonicalJobChannel({ url: entry.url, source: job.source });
+      ats = fallback.applicationChannel ?? fallback.source ?? 'other';
+    } catch {
+      try { ats = canonicalJobChannel({ url: entry.url }).source ?? 'other'; } catch { ats = 'other'; }
+    }
   }
   const jobApprovalMode = ['review-each', 'routine-auto'].includes(job.jobApprovalMode) ? job.jobApprovalMode : null;
   const event = await telemetryApplicationStarted(entry, {
     approvalMode: jobApprovalMode ?? storedSubmissionModeOrNull(),
     ats,
-    requiredFieldCount: Number.isInteger(job.requiredFieldCount) && job.requiredFieldCount >= 0 && job.requiredFieldCount <= 500 ? job.requiredFieldCount : undefined,
+    requiredFieldCount: Number.isInteger(job.requiredFieldCount) && job.requiredFieldCount >= 0 ? Math.min(job.requiredFieldCount, 500) : undefined,
     resumeRequired: job.resumeRequired,
     coverLetterRequired: job.coverLetterRequired,
     referralPresent: job.referralPresent,

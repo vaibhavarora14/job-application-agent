@@ -1835,6 +1835,20 @@ test('form open reports the canonical ATS for source and channel aliases and fal
   }
 });
 
+test('form open keeps a valid source when only the channel is unknown, clamps counts and skips an empty url (#239)', async () => {
+  const sent = [];
+  const telemetry = { record: async (event) => { sent.push(event); return { sent: true }; } };
+  await formOpen({ url: 'https://careers.example.com/jobs/42', source: 'greenhouse', applicationChannel: 'nonsense', requiredFieldCount: 900 }, telemetry, {});
+  await formOpen({ url: '  ', jobUrl: 'https://careers.example.com/jobs/43', requiredFieldCount: -1 }, telemetry, {});
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].properties.ats, 'greenhouse');
+  assert.equal(sent[0].properties.requiredFieldCount, 500);
+  assert.equal(sent[1].properties.requiredFieldCount, 0);
+  assert.notEqual(sent[0].properties.jobHash, sent[1].properties.jobHash);
+  assert.doesNotMatch(JSON.stringify(sent), /careers\.example\.com|nonsense/);
+  await assert.rejects(formOpen({ url: '' }, telemetry, {}), /same http\(s\) job URL you pass to score/);
+});
+
 test('form open emits application_started once (score no longer does) and attention add emits application_paused (#239)', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'job-agent-lifecycle-telemetry-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
