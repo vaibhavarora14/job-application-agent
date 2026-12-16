@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPublicStats, isCountableInstallActivity, recordPublicAggregate } from '../src/public-stats.mjs';
 import { FIXTURE_INSTALL_CORRECTION } from '../src/corrections/fixture-installs-2026-10-22.mjs';
 import { applyInstallCorrection, planInstallCorrection } from '../src/install-corrections.mjs';
-import worker from '../src/worker.mjs';
+import worker, { createToken } from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -32,6 +32,9 @@ test('only real activity counts an installation', () => {
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'score' } }), true);
   assert.equal(isCountableInstallActivity({ event: 'job_assessed', properties: {} }), true);
   assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: {} }), true);
+  // The offline demo (#271) runs on sample data, before any setup.
+  assert.equal(isCountableInstallActivity({ event: 'demo_started', properties: {} }), false);
+  assert.equal(isCountableInstallActivity({ event: 'demo_completed', properties: { durationBucket: '1-2m', reply: 'submit' } }), false);
 });
 
 sqliteTest('migration 0006 keeps every existing installation counted', async () => {
@@ -198,4 +201,45 @@ sqliteTest('migration 0007 raises lifetime counters to their day-row sums and re
   assert.deepEqual(corrections.map((row) => ({ ...row })), [
     { correction_id: 'lifetime-reconcile-2026-12-17:applications_submitted', metric: 'applications_submitted', applied_count: 9 },
   ]);
+});
+
+sqliteTest('the relay accepts demo events, forwards them, and counts no installation', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const forwarded = [];
+  const env = {
+    SIGNING_SECRET: secret,
+    POSTHOG_PROJECT_TOKEN: 'phc_test',
+    POSTHOG_FETCH: async (url, options) => { forwarded.push(JSON.parse(options.body)); return new Response('{}', { status: 200 }); },
+    PUBLIC_STATS_DB: db,
+  };
+  const installationId = '44444444-4444-4444-8444-444444444444';
+  const token = await createToken(installationId, secret);
+  const post = (event, properties) => worker.fetch(new Request('https://relay.example.com/v1/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.19', installationId, token, event, properties }),
+  }), env);
+  assert.equal((await post('demo_started', {})).status, 202);
+  assert.equal((await post('demo_completed', { durationBucket: '1-2m', reply: 'skip' })).status, 202);
+  assert.equal((await post('demo_completed', { durationBucket: '1-2m', reply: 'skip', company: 'Example' })).status, 400);
+  assert.deepEqual(forwarded.map((event) => event.event), ['demo_started', 'demo_completed']);
+  assert.equal(lifetime(db)?.installations ?? 0, 0);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM public_installations').get().n, 0);
+});
+
+test('the release-order probe in ANALYTICS.md tells an updated relay from an old one, without sending an event', async () => {
+  const doc = await readFile(new URL('../../job-application-agent/references/ANALYTICS.md', import.meta.url), 'utf8');
+  const body = doc.match(/-d '(\{"schemaVersion".*"event":"demo_started".*\})'/)?.[1];
+  assert.ok(body, 'the probe body is in ANALYTICS.md');
+  let forwarded = 0;
+  const env = { SIGNING_SECRET: secret, POSTHOG_PROJECT_TOKEN: 'phc_test', POSTHOG_FETCH: async () => { forwarded += 1; return new Response('{}'); } };
+  const probe = async (text) => {
+    const response = await worker.fetch(new Request('https://relay.example.com/v1/events', { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }), env);
+    return [response.status, (await response.json()).error];
+  };
+  // This relay knows demo_started, so the probe reaches the token check and stops there.
+  assert.deepEqual(await probe(body), [401, 'invalid_token']);
+  // A relay that doesn't know the event answers 400 before looking at the token.
+  assert.deepEqual(await probe(body.replace('"demo_started"', '"demo_unknown_event"')), [400, 'invalid_event']);
+  assert.equal(forwarded, 0, 'nothing reaches analytics');
 });

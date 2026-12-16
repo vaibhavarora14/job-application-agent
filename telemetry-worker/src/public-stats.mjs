@@ -146,11 +146,14 @@ export async function refreshActiveInstallations30d(db, now = new Date()) {
  * True when an event is real use of an installation. installation_started alone does not count,
  * and neither does a bare `ledger add` command completion: a real submission also sends
  * application_submitted, while a fixture/sandbox apply (applyKind=fixture, e.g. the test suite)
- * sends only command_completed{command: 'apply'}.
+ * sends only command_completed{command: 'apply'}. The offline demo (demo_started, demo_completed)
+ * runs on sample data before any setup, so it is not real use either.
  */
+const NOT_INSTALL_ACTIVITY = new Set(['installation_started', 'demo_started', 'demo_completed']);
+
 export function isCountableInstallActivity(event) {
   if (!event || typeof event.event !== 'string') return false;
-  if (event.event === 'installation_started') return false;
+  if (NOT_INSTALL_ACTIVITY.has(event.event)) return false;
   if (event.event === 'command_completed' && event.properties?.command === 'apply') return false;
   return true;
 }
