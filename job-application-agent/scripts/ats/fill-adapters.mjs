@@ -306,6 +306,7 @@ function isCloseTagAt(source, index, name) {
 function skipTag(source, index) {
   let i = index + 1;
   let quote = "";
+  let afterEquals = false;
   while (i < source.length) {
     const char = source[i];
     if (quote) {
@@ -313,11 +314,16 @@ function skipTag(source, index) {
       i += 1;
       continue;
     }
-    if (char === "\"" || char === "'") {
+    // A quote opens only an attribute value (right after "="), so an unquoted
+    // value such as content=O'Reilly does not swallow the rest of the page.
+    if ((char === "\"" || char === "'") && afterEquals) {
       quote = char;
+      afterEquals = false;
       i += 1;
       continue;
     }
+    if (char === "=") afterEquals = true;
+    else if (!/\s/.test(char)) afterEquals = false;
     if (char === ">") return i + 1;
     i += 1;
   }
@@ -850,7 +856,7 @@ function controlPause(control) {
 function hasCaptcha(html) {
   // A CAPTCHA script loaded on every page is not a challenge; only a rendered
   // widget or iframe is.
-  return /g-recaptcha|h-captcha|hcaptcha|cf-turnstile|data-testid=["']captcha|recaptcha/i.test(renderedMarkup(html));
+  return /g-recaptcha|h-captcha|hcaptcha|cf-turnstile|data-testid=["']captcha|recaptcha|arkoselabs|funcaptcha|<iframe\b[^>]*\b(?:src|title)\s*=\s*["'][^"']*captcha/i.test(renderedMarkup(html));
 }
 
 /**
@@ -863,13 +869,20 @@ function renderedMarkup(html) {
   const out = [];
   let i = 0;
   while (i < source.length) {
+    if (source.startsWith("<!--", i)) {
+      const end = source.indexOf("-->", i + 4);
+      i = end === -1 ? source.length : end + 3;
+      out.push(" ");
+      continue;
+    }
     if (isNamedTagAt(source, i, "script")) {
       i = skipRawTextElement(source, i, "script");
       out.push(" ");
       continue;
     }
+    // Only the opening tag (bounded) is checked for a declarative shadow root.
     if (isNamedTagAt(source, i, "template")
-      && !/\bshadowroot(?:mode)?\s*=/i.test(source.slice(i, skipTag(source, i)))) {
+      && !/\bshadowroot(?:mode)?\s*=/i.test(source.slice(i, Math.min(skipTag(source, i), i + 2048)))) {
       i = skipRawTextElement(source, i, "template");
       out.push(" ");
       continue;
@@ -1306,6 +1319,9 @@ export function buildWorkdayApprovalMessage(job = {}) {
       ? `**${role || company}**`
       : "**This job**";
   if (job.skipped) return `Skipped ${title}. Nothing was sent.`;
+  if (job.unbound) {
+    return `${title} is filled in your browser and stopped before Submit, but I can't confirm this page belongs to that job, so I won't submit it. Check the page in the open browser tab and click Submit yourself if it's right.`;
+  }
   if (job.unconfirmed) {
     return `I clicked Submit for ${title}, but Workday didn't show a confirmation. I won't submit it again. Check your email or your Workday candidate home to see if it arrived.`;
   }
@@ -1380,7 +1396,7 @@ function reviewBinding(html, pageUrl = "") {
   // Without a job title or a page path, two jobs with the same answers share a
   // hash, so the approval cannot be tied to one job.
   // A path binds only when it names one job: a /job/ segment or a requisition id.
-  return { fingerprint, bound: Boolean(title) || /\/job\/[^/]+|(?:^|[_/-])(?:jr|req|r)[-_]?\d{3,}/i.test(path) };
+  return { fingerprint, bound: Boolean(title) || /\/(?:job\/[^/]+|details)\/[^/]*_[a-z]*-?\d{3,}(?:[-_]\d+)?(?:\/|$)/i.test(path) };
 }
 
 /**
@@ -1407,7 +1423,7 @@ function approvalStatus(approval, fingerprint) {
 const APPROVAL_NOTES = Object.freeze({
   awaiting_reply: "Send approval.message in chat and wait. Do not click Submit.",
   not_explicit: "That reply was not \"submit\" or \"skip\". Ask again with approval.message. Do not click Submit.",
-  job_unbound: "This Review page has no job title heading and its pageUrl names no job, so a reply cannot be tied to this job. Plan the page again with the full pageUrl from the browser. Do not click Submit or send a message yet.",
+  job_unbound: "This Review page has no job title heading and its pageUrl names no job, so a reply cannot be tied to this job. If the pageUrl was not the full browser URL, plan again with it. Otherwise send approval.message: the candidate checks the page and clicks Submit. Do not click Submit.",
   fingerprint_missing: "The approval has no reviewFingerprint, so it cannot be tied to this Review page. Send approval.message and pass its reviewFingerprint with the candidate's reply. Do not click Submit.",
   page_changed: "The Review page changed after the candidate looked at it. Ask again with approval.message. Do not click Submit.",
   review_each_only: "Workday submits are review-each only. A standing or routine-auto authorization never covers them. Ask in chat with approval.message.",
@@ -1487,8 +1503,7 @@ function reviewPlan({ base, scope, buttons, unfilledRequired, input }) {
       status,
       reviewFingerprint: fingerprint,
       replyOptions: ["submit", "skip"],
-      // job_unbound is fixed by planning again with the page URL, not by asking the candidate.
-      ...(status === "job_unbound" ? {} : { message: buildWorkdayApprovalMessage({ ...job, changed: status === "page_changed", reminder: status === "not_explicit" }) }),
+      message: buildWorkdayApprovalMessage({ ...job, unbound: status === "job_unbound", changed: status === "page_changed", reminder: status === "not_explicit" }),
       note: APPROVAL_NOTES[status],
     },
   };
@@ -1736,6 +1751,7 @@ export function planWorkdayFill(input = {}) {
   const blocker = highestPause(pauses);
   if (blocker && !(resolved.has(blocker) && !NEVER_AUTO_RESOLVE.has(blocker))) {
     const blockedFills = NEVER_AUTO_RESOLVE.has(blocker) || blocker === "demographic" ? [] : fills;
+    const clicked = input.submitClickedAfterApproval === true;
     return {
       ...base,
       action: "pause",
@@ -1744,6 +1760,10 @@ export function planWorkdayFill(input = {}) {
       unfilledRequired,
       clicks: planClicks(buttons, false),
       attention: attentionFor(blocker, step, pageUrl, judgmentControls),
+      ...(clicked ? {
+        submitClicked: true,
+        note: "Submit was already clicked for this job. After the candidate finishes this step, keep planning every later page for this job with submitClickedAfterApproval: true. Never click Submit again.",
+      } : {}),
     };
   }
 
@@ -1881,6 +1901,7 @@ function finishWalk(status, steps) {
     fieldsFilled: steps.reduce((count, step) => count + (step.fills?.length ?? 0), 0),
     steps,
     clicks,
+    submitClicked: steps.some((step) => step.action === "submit"),
     attention: steps.find((step) => step.action === "pause")?.attention ?? null,
     approval: last?.approval ?? null,
     stoppedAt: last?.step ?? null,

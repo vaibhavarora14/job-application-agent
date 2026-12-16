@@ -13,7 +13,7 @@
  *   job                          { company, role, decision, fitSummary } from score
  *   approval                     { reply, reviewFingerprint } once the candidate replied
  *   resolvedBlockers             pauses the candidate already finished on this page
- *   submitClickedAfterApproval   true only on the page after an approved Submit click
+ *   submitClickedAfterApproval   true on every page after an approved Submit click for this job
  */
 
 import { isEntrypoint } from "../entrypoint.mjs";

@@ -873,14 +873,16 @@ test("one job's submit reply never submits another job's Review page", () => {
   assert.equal(replied.action, "stop_before_submit");
   assert.equal(replied.approval.status, "job_unbound");
   assert.equal(replied.clicks.some((click) => click.click), false);
-  assert.equal(replied.approval.message, undefined);
-  for (const pageUrl of ["about:blank", "https://x.wd5.myworkdayjobs.com/en-US/External/"]) {
+  assert.equal(replied.approval.message, "**Platform Engineer** at Fixture Co is filled in your browser and stopped before Submit, but I can't confirm this page belongs to that job, so I won't submit it. Check the page in the open browser tab and click Submit yourself if it's right.");
+  for (const pageUrl of ["about:blank", "https://x.wd5.myworkdayjobs.com/en-US/External/", "https://x.wd5.myworkdayjobs.com/en-US/External_R2024/", "https://x.wd5.myworkdayjobs.com/en-US/External/job/New-York-NY"]) {
     const loose = planWorkdayFill({ pageUrl, pageHtml: unbound, profile, job, approval: { reply: "submit", reviewFingerprint: workdayReviewFingerprint(unbound, pageUrl) } });
     assert.equal(loose.approval.status, "job_unbound", pageUrl);
   }
   const jobUrl = "https://x.wd5.myworkdayjobs.com/en-US/External/job/Remote/Engineer_R12345/apply";
   const bound = planWorkdayFill({ pageUrl: jobUrl, pageHtml: unbound, profile, job, approval: { reply: "submit", reviewFingerprint: workdayReviewFingerprint(unbound, jobUrl) } });
   assert.equal(bound.action, "submit");
+  const detailsUrl = "https://x.wd1.myworkdaysite.com/recruiting/x/External/details/Engineer_12345";
+  assert.equal(planWorkdayFill({ pageUrl: detailsUrl, pageHtml: unbound, profile, job, approval: { reply: "submit", reviewFingerprint: workdayReviewFingerprint(unbound, detailsUrl) } }).action, "submit");
 });
 
 test("a Review page planned again after the Submit click never clicks Submit again", () => {
@@ -915,11 +917,17 @@ test("a Review page planned again after the Submit click never clicks Submit aga
     [`<main data-automation-id="applyFlowPage"><p>Please complete the CAPTCHA to continue.</p><iframe src="https://client-api.arkoselabs.com/fc/gc/"></iframe></main>`, "captcha"],
     [`<main data-automation-id="applyFlowPage"><p>Verify your identity to continue.</p></main>`, null],
   ];
+  challenges.push([`<main data-automation-id="applyFlowPage"><iframe title="Verification" src="https://client-api.arkoselabs.com/fc/gc/"></iframe></main>`, "captcha"]);
   for (const [pageHtml, kind] of challenges) {
     const result = planWorkdayFill({ pageUrl: review.pageUrl, pageHtml, profile, job, submitClickedAfterApproval: true });
     assert.equal(result.action, "pause", pageHtml);
     if (kind) assert.equal(result.pauseKind, kind, pageHtml);
+    // The hand-off keeps the clicked state, so the Review page after it never submits again.
+    assert.equal(result.submitClicked, true);
+    assert.match(result.note, /Never click Submit again/);
   }
+  const back = planWorkdayFill({ ...review, profile, job, approval: { reply: "submit", reviewFingerprint: fingerprint }, submitClickedAfterApproval: true });
+  assert.equal(back.action, "submit_clicked_unconfirmed");
 });
 
 test("dropdowns with opaque option ids pick only an exact state, country or phone code", () => {
@@ -1023,6 +1031,12 @@ test("a CAPTCHA or sign-in dialog outside <main> still pauses", () => {
   const quiet = planWorkdayFill({ ...info, pageHtml: scripted, profile });
   assert.notEqual(quiet.action, "pause");
   assert.ok(quiet.fills.length > 0);
+
+  // An unquoted apostrophe or a commented-out script does not hide a later sign-in dialog.
+  for (const head of [`<meta name="author" content=O'Reilly>`, `<!-- <script> -->`]) {
+    const tricky = info.pageHtml.replace("</head>", `${head}</head>`).replace("</body>", `<div role="dialog"><input type=password id="pw" /></div></body>`);
+    assert.equal(planWorkdayFill({ ...info, pageHtml: tricky, profile }).pauseKind, "sign-in", head);
+  }
 
   // A declarative shadow root renders, so a CAPTCHA inside one still pauses.
   const shadow = info.pageHtml.replace("</body>", `<div><template shadowrootmode="open"><div class="g-recaptcha"></div></template></div></body>`);
