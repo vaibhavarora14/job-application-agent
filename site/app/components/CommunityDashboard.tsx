@@ -17,7 +17,7 @@ function Leaderboard({ title, subtitle, entries }: { title: string; subtitle: st
 }
 
 type ActivityView = "week" | "month";
-type ActivityBar = { key: string; label: string; title: string; submitted: number };
+type ActivityBar = { key: string; label: string; title: string; submitted: number; current: boolean };
 
 const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
 const shortMonth = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
@@ -39,7 +39,7 @@ function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: 
       const showYear = years.size > 1 && (index === 0 || date.getUTCMonth() === 0);
       const current = index === monthly.length - 1;
       const name = longMonth.format(date);
-      return { key: entry.start, label: showYear ? `${month} ’${entry.start.slice(2, 4)}` : month, submitted: entry.submitted,
+      return { key: entry.start, label: showYear ? `${month} ’${entry.start.slice(2, 4)}` : month, submitted: entry.submitted, current,
         title: `${name}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
     }) };
   }
@@ -47,13 +47,13 @@ function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: 
     return { unit: "week", bars: weekly.map((entry, index) => {
       const label = shortDate.format(utcDate(entry.start));
       const current = index === weekly.length - 1;
-      return { key: entry.start, label, submitted: entry.submitted,
+      return { key: entry.start, label, submitted: entry.submitted, current,
         title: `Week of ${fullDate.format(utcDate(entry.start))}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
     }) };
   }
   return { unit: "day", bars: (data?.timeline.slice(-7) ?? []).map((day) => {
     const label = shortDate.format(utcDate(day.day));
-    return { key: day.day, label, submitted: day.submitted, title: `${label}: ${applications(day.submitted)}` };
+    return { key: day.day, label, submitted: day.submitted, current: false, title: `${label}: ${applications(day.submitted)}` };
   }) };
 }
 
@@ -104,22 +104,22 @@ export function CommunityDashboard() {
     {showExecution ? <section className="dashboard-section" aria-labelledby="execution-heading">
       <div className="dashboard-section-heading">
         <div><p className="eyebrow">Execution signal</p><h2 id="execution-heading">Activity over time, with outcomes kept in context.</h2></div>
-        <p>Trends show verified submissions by week or month, including labelled historical backfill. Outcome coverage shows how much of that work has a reported result; it is not a placement rate.</p>
+        <p>Trends show verified submissions by week or month, including historical backfill. Outcome coverage shows how much of that work has a reported result; it is not a placement rate.</p>
       </div>
       <div className={`dashboard-grid dashboard-grid-execution${showActivity && counted ? "" : " dashboard-grid-single"}`}>
         {showActivity ? <article className="dashboard-panel activity-panel">
           <div className="panel-heading">
-            <div><h3>{`Verified submissions by ${unit}`}</h3><p>{unit === "month" ? `Last ${bars.length} month${bars.length === 1 ? "" : "s"} · this month so far` : unit === "week" ? `Last ${bars.length} week${bars.length === 1 ? "" : "s"}, starting Mondays · this week so far` : "Recent reporting days"}</p></div>
+            <div><h3>{`Verified submissions by ${unit}`}</h3><p>{unit === "month" ? `Last ${bars.length} month${bars.length === 1 ? "" : "s"}` : unit === "week" ? `Last ${bars.length} week${bars.length === 1 ? "" : "s"}, starting Mondays` : "Recent reporting days"}</p></div>
             {hasWeekly && hasMonthly ? <div className="period-toggle" role="group" aria-label="Group submissions by">
               {(["week", "month"] as const).map((option) => <button key={option} type="button" aria-pressed={view === option} onClick={() => setView(option)}>{option === "week" ? "Weekly" : "Monthly"}</button>)}
             </div> : <span className="tag">Includes backfill</span>}
           </div>
           <div className="activity-chart" role="img" aria-label={`Verified applications by ${unit}`}>
-            {bars.map((bar) => <div className="activity-column" key={bar.key} title={bar.title}>
-              <strong>{fullNumber.format(bar.submitted)}</strong><progress className="activity-bar" max={maximum} value={bar.submitted} aria-label={bar.title} /><small>{bar.label}</small>
+            {bars.map((bar) => <div className={`activity-column${bar.current ? " is-current" : ""}`} key={bar.key} title={bar.title}>
+              <strong>{fullNumber.format(bar.submitted)}</strong><progress className="activity-bar" max={maximum} value={bar.submitted} aria-label={bar.title} /><small>{bar.label}{bar.current ? <span className="so-far">so far</span> : null}</small>
             </div>)}
           </div>
-          <p className="backfill-note"><strong>Read the trend carefully.</strong> Totals include clearly labelled historical backfill, so individual spikes are not presented as organic growth.</p>
+          <p className="backfill-note"><strong>Read the trend carefully.</strong> Totals include historical backfill, so individual spikes are not presented as organic growth.</p>
         </article> : null}
         {/* Outcome card renders only with real counters (rate + "of N" sentence); otherwise hidden. Page-level fallback: "Waiting for verified activity." */}
         {counted ? <article className="dashboard-panel outcome-panel">

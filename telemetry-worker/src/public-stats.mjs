@@ -237,6 +237,26 @@ export async function buildPublicStats(db, now = new Date()) {
   if (!db?.prepare) throw new Error('Public aggregate store is not configured.');
   const weekStarts = periodStarts(now, 'week');
   const monthStarts = periodStarts(now, 'month');
+  // Prepare and bind before any query starts, so a setup error cannot leave queries running unobserved.
+  // Weeks start on Monday (UTC). 'weekday 0' moves to the coming Sunday (or stays on Sunday),
+  // then -6 days lands on that week's Monday. Bounds come from periodStarts(now).
+  const weeklyQuery = db.prepare(`
+      SELECT date(day, 'weekday 0', '-6 days') AS start,
+        SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
+        SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
+      FROM public_daily_metrics
+      WHERE day >= ? AND metric IN ('jobs_assessed', 'applications_submitted')
+      GROUP BY start ORDER BY start
+    `).bind(weekStarts[0]);
+  // Calendar months (UTC).
+  const monthlyQuery = db.prepare(`
+      SELECT substr(day, 1, 7) || '-01' AS start,
+        SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
+        SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
+      FROM public_daily_metrics
+      WHERE day >= ? AND metric IN ('jobs_assessed', 'applications_submitted')
+      GROUP BY start ORDER BY start
+    `).bind(monthStarts[0]);
   const [lifetime, timeline, ats, seniority, outcomes, weekly, monthly] = await Promise.all([
     readLifetimeTotals(db, now),
     db.prepare(`
@@ -251,25 +271,8 @@ export async function buildPublicStats(db, now = new Date()) {
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-90 days') AND metric = 'ats' GROUP BY segment ORDER BY count DESC, label LIMIT 12`).all(),
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-90 days') AND metric = 'seniority' GROUP BY segment ORDER BY count DESC, label LIMIT 12`).all(),
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-365 days') AND metric = 'outcome' AND segment NOT IN ('interview', 'interviews') GROUP BY segment ORDER BY count DESC, label`).all(),
-    // Weeks start on Monday (UTC). 'weekday 0' moves to the coming Sunday (or stays on Sunday),
-    // then -6 days lands on that week's Monday. Bounds come from periodStarts(now).
-    db.prepare(`
-      SELECT date(day, 'weekday 0', '-6 days') AS start,
-        SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
-        SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
-      FROM public_daily_metrics
-      WHERE day >= ? AND metric IN ('jobs_assessed', 'applications_submitted')
-      GROUP BY start ORDER BY start
-    `).bind(weekStarts[0]).all(),
-    // Calendar months (UTC).
-    db.prepare(`
-      SELECT substr(day, 1, 7) || '-01' AS start,
-        SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
-        SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
-      FROM public_daily_metrics
-      WHERE day >= ? AND metric IN ('jobs_assessed', 'applications_submitted')
-      GROUP BY start ORDER BY start
-    `).bind(monthStarts[0]).all(),
+    weeklyQuery.all(),
+    monthlyQuery.all(),
   ]);
   const totals = lifetime ?? {};
   const segment = (result) => suppressSmallSegments(Array.isArray(result) ? result : rows(result));

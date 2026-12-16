@@ -274,13 +274,16 @@ button, input { font: inherit; }
 .panel-heading p { margin: 0; color: var(--muted); font-size: .85rem; }
 .tag { flex: 0 0 auto; padding: .35rem .7rem; border: 1px solid var(--accent-line); border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); font: 600 .75rem/1.3 var(--font-body), sans-serif; }
 .activity-chart { height: 16rem; margin-top: 1.8rem; display: flex; align-items: stretch; gap: .6rem; border-bottom: 1px solid var(--line); }
-.activity-column { min-width: 0; flex: 1; display: grid; grid-template-rows: 1.5rem 1fr 2rem; align-items: end; justify-items: center; }
+.activity-column { min-width: 0; flex: 1; display: grid; grid-template-rows: 1.5rem 1fr 2.6rem; align-items: end; justify-items: center; }
 .activity-column strong { font-size: .7rem; font-variant-numeric: tabular-nums; }
 .activity-bar { width: min(70%, 2.25rem); height: 100%; min-height: .2rem; overflow: hidden; border: 0; border-radius: .35rem .35rem 0 0; background: var(--hair); writing-mode: vertical-lr; direction: rtl; appearance: none; }
 .activity-bar::-webkit-progress-bar { background: var(--hair); }
 .activity-bar::-webkit-progress-value { border-radius: .35rem .35rem 0 0; background: var(--accent); }
 .activity-bar::-moz-progress-bar { border-radius: .35rem .35rem 0 0; background: var(--accent); }
-.activity-column small { padding-top: .5rem; color: var(--muted); font-size: .65rem; white-space: nowrap; }
+.activity-column small { align-self: start; padding-top: .5rem; color: var(--muted); font-size: .65rem; line-height: 1.3; text-align: center; white-space: nowrap; }
+.activity-column small .so-far { display: block; color: var(--accent-deep); font-weight: 600; }
+.activity-column.is-current .activity-bar::-webkit-progress-value { background: color-mix(in srgb, var(--accent) 45%, var(--page)); }
+.activity-column.is-current .activity-bar::-moz-progress-bar { background: color-mix(in srgb, var(--accent) 45%, var(--page)); }
 .period-toggle { flex: 0 0 auto; display: inline-flex; padding: .2rem; gap: .2rem; border: 1px solid var(--line); border-radius: 999px; background: var(--page); }
 .period-toggle button { min-height: 2rem; padding: .3rem .85rem; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: 600 .8rem/1.2 var(--font-body), sans-serif; cursor: pointer; }
 .period-toggle button:hover { color: var(--ink); }
@@ -382,7 +385,7 @@ footer a:hover { color: var(--ink); }
   .founding-card > div:first-child, .offer-panel { padding: 2rem; }
   .activity-chart { height: auto; padding-block: 1rem; display: grid; gap: .8rem; border-bottom: 0; }
   .activity-column { display: grid; grid-template-columns: 3.5rem 1fr 3rem; grid-template-rows: auto; gap: .7rem; align-items: center; justify-items: stretch; }
-  .activity-column small { grid-column: 1; grid-row: 1; padding: 0; }
+  .activity-column small { grid-column: 1; grid-row: 1; padding: 0; align-self: center; text-align: left; }
   .activity-column .activity-bar { grid-column: 2; grid-row: 1; width: 100%; height: .55rem; border-radius: 999px; writing-mode: horizontal-tb; direction: ltr; }
   .activity-column .activity-bar::-webkit-progress-value { border-radius: 999px; }
   .activity-column .activity-bar::-moz-progress-bar { border-radius: 999px; }
@@ -405,6 +408,7 @@ footer a:hover { color: var(--ink); }
   .panel-heading { display: block; }
   .tag { display: inline-block; margin-top: .8rem; }
   .period-toggle { margin-top: .8rem; }
+  .period-toggle button { min-height: 2.75rem; }
   .leaderboard-row { grid-template-columns: 1fr auto; }
   .leaderboard-track { display: none; }
   footer .page-width { flex-direction: column; align-items: flex-start; }
