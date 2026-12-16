@@ -178,12 +178,34 @@ function rows(result) {
   return Array.isArray(result?.results) ? result.results : [];
 }
 
-/** Weekly and monthly totals: { start: 'YYYY-MM-DD', assessed, submitted }, oldest first. */
-function periodRows(result) {
-  return rows(result)
-    .filter((entry) => /^\d{4}-\d{2}-\d{2}$/.test(String(entry.start)))
-    .slice(-PERIOD_COUNT)
-    .map((entry) => ({ start: String(entry.start), assessed: number(entry.assessed), submitted: number(entry.submitted) }));
+/** The last PERIOD_COUNT period starts (UTC, oldest first), ending with the one containing `now`. */
+export function periodStarts(now, unit) {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const starts = [];
+  for (let back = PERIOD_COUNT - 1; back >= 0; back -= 1) {
+    const date = unit === 'month'
+      ? new Date(Date.UTC(year, month - back, 1))
+      : new Date(Date.UTC(year, month, now.getUTCDate() - ((now.getUTCDay() + 6) % 7) - back * 7));
+    starts.push(date.toISOString().slice(0, 10));
+  }
+  return starts;
+}
+
+/**
+ * Weekly and monthly totals: { start: 'YYYY-MM-DD', assessed, submitted }, oldest first.
+ * Every calendar period is present (gaps are zero) and the last entry is always the current
+ * period. Leading empty periods (before any data existed) are trimmed.
+ */
+function periodRows(result, starts) {
+  const totals = new Map(rows(result).map((entry) => [String(entry.start), entry]));
+  const filled = starts.map((start) => ({
+    start,
+    assessed: number(totals.get(start)?.assessed),
+    submitted: number(totals.get(start)?.submitted),
+  }));
+  const first = filled.findIndex((entry) => entry.assessed || entry.submitted);
+  return first === -1 ? filled.slice(-1) : filled.slice(first);
 }
 
 async function readLifetimeTotals(db, now = new Date()) {
@@ -213,6 +235,8 @@ async function readLifetimeTotals(db, now = new Date()) {
 
 export async function buildPublicStats(db, now = new Date()) {
   if (!db?.prepare) throw new Error('Public aggregate store is not configured.');
+  const weekStarts = periodStarts(now, 'week');
+  const monthStarts = periodStarts(now, 'month');
   const [lifetime, timeline, ats, seniority, outcomes, weekly, monthly] = await Promise.all([
     readLifetimeTotals(db, now),
     db.prepare(`
@@ -228,26 +252,24 @@ export async function buildPublicStats(db, now = new Date()) {
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-90 days') AND metric = 'seniority' GROUP BY segment ORDER BY count DESC, label LIMIT 12`).all(),
     db.prepare(`SELECT segment AS label, SUM(count) AS count FROM public_daily_metrics WHERE day >= date('now', '-365 days') AND metric = 'outcome' AND segment NOT IN ('interview', 'interviews') GROUP BY segment ORDER BY count DESC, label`).all(),
     // Weeks start on Monday (UTC). 'weekday 0' moves to the coming Sunday (or stays on Sunday),
-    // then -6 days lands on that week's Monday. Last 12 weeks including the current one.
+    // then -6 days lands on that week's Monday. Bounds come from periodStarts(now).
     db.prepare(`
       SELECT date(day, 'weekday 0', '-6 days') AS start,
         SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
         SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
       FROM public_daily_metrics
-      WHERE day >= date('now', 'weekday 0', '-6 days', '-${(PERIOD_COUNT - 1) * 7} days')
-        AND metric IN ('jobs_assessed', 'applications_submitted')
+      WHERE day >= ? AND metric IN ('jobs_assessed', 'applications_submitted')
       GROUP BY start ORDER BY start
-    `).all(),
-    // Calendar months (UTC). Last 12 months including the current one.
+    `).bind(weekStarts[0]).all(),
+    // Calendar months (UTC).
     db.prepare(`
       SELECT substr(day, 1, 7) || '-01' AS start,
         SUM(CASE WHEN metric = 'jobs_assessed' THEN count ELSE 0 END) AS assessed,
         SUM(CASE WHEN metric = 'applications_submitted' THEN count ELSE 0 END) AS submitted
       FROM public_daily_metrics
-      WHERE day >= date('now', 'start of month', '-${PERIOD_COUNT - 1} months')
-        AND metric IN ('jobs_assessed', 'applications_submitted')
+      WHERE day >= ? AND metric IN ('jobs_assessed', 'applications_submitted')
       GROUP BY start ORDER BY start
-    `).all(),
+    `).bind(monthStarts[0]).all(),
   ]);
   const totals = lifetime ?? {};
   const segment = (result) => suppressSmallSegments(Array.isArray(result) ? result : rows(result));
@@ -263,7 +285,7 @@ export async function buildPublicStats(db, now = new Date()) {
       offers: number(totals.offers),
     },
     timeline: rows(timeline).map((entry) => ({ day: String(entry.day), assessed: number(entry.assessed), submitted: number(entry.submitted) })),
-    periods: { weekly: periodRows(weekly), monthly: periodRows(monthly) },
+    periods: { weekly: periodRows(weekly, weekStarts), monthly: periodRows(monthly, monthStarts) },
     breakdowns: { ats: segment(ats), seniority: segment(seniority), outcomes: segment(publicOutcomes(rows(outcomes))) },
     privacy: { aggregateOnly: true, minimumSegmentCount: MIN_SEGMENT_COUNT, identityCollected: false },
   };

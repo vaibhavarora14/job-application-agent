@@ -21,6 +21,8 @@ type ActivityBar = { key: string; label: string; title: string; submitted: numbe
 
 const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
 const shortMonth = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
+const longMonth = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" });
+const fullDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const utcDate = (value: string) => new Date(`${value}T00:00:00Z`);
 const applications = (count: number) => `${fullNumber.format(count)} verified application${count === 1 ? "" : "s"}`;
 
@@ -28,14 +30,15 @@ const applications = (count: number) => `${fullNumber.format(count)} verified ap
 function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: ActivityView): { bars: ActivityBar[]; unit: "week" | "month" | "day" } {
   const weekly = data?.periods?.weekly ?? [];
   const monthly = data?.periods?.monthly ?? [];
-  if (view === "month" && monthly.length) {
+  // Prefer the chosen view, then the other period view, and only then recent days.
+  if (monthly.length && (view === "month" || !weekly.length)) {
     const years = new Set(monthly.map((entry) => entry.start.slice(0, 4)));
     return { unit: "month", bars: monthly.map((entry, index) => {
       const date = utcDate(entry.start);
       const month = shortMonth.format(date);
       const showYear = years.size > 1 && (index === 0 || date.getUTCMonth() === 0);
       const current = index === monthly.length - 1;
-      const name = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
+      const name = longMonth.format(date);
       return { key: entry.start, label: showYear ? `${month} ’${entry.start.slice(2, 4)}` : month, submitted: entry.submitted,
         title: `${name}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
     }) };
@@ -45,7 +48,7 @@ function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: 
       const label = shortDate.format(utcDate(entry.start));
       const current = index === weekly.length - 1;
       return { key: entry.start, label, submitted: entry.submitted,
-        title: `Week of ${label}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
+        title: `Week of ${fullDate.format(utcDate(entry.start))}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
     }) };
   }
   return { unit: "day", bars: (data?.timeline.slice(-7) ?? []).map((day) => {

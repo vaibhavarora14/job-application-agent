@@ -124,4 +124,6 @@ test("accepts optional weekly and monthly totals and rejects malformed ones", ()
   assert.equal(validateCommunityStats({ ...validStats, periods: { monthly: [{ start: "2026-08-01", assessed: -1, submitted: 1 }] } }).ok, false);
   assert.equal(validateCommunityStats({ ...validStats, periods: { weekly: Array(14).fill({ start: "2026-08-10", assessed: 1, submitted: 1 }) } }).ok, false);
   assert.equal(validateCommunityStats({ ...validStats, periods: "weekly" }).ok, false);
+  assert.equal(validateCommunityStats({ ...validStats, periods: { weekly: [{ start: "2026-13-45", assessed: 1, submitted: 1 }] } }).ok, false);
+  assert.equal(validateCommunityStats({ ...validStats, periods: { monthly: [{ start: "2026-02-30", assessed: 1, submitted: 1 }] } }).ok, false);
 });

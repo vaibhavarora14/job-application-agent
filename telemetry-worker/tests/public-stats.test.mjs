@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildPublicStats, recordPublicAggregate } from '../src/public-stats.mjs';
+import { buildPublicStats, periodStarts, recordPublicAggregate } from '../src/public-stats.mjs';
 import worker from '../src/worker.mjs';
 
 function result(results = []) { return { results, success: true }; }
 
-function readDb() {
+function readDb(overrides = {}) {
   const lifetime = {
     installations: 42,
     active_installations_30d: 18,
@@ -21,15 +21,16 @@ function readDb() {
     result([{ label: 'ashby', count: 30 }, { label: 'greenhouse', count: 20 }, { label: 'tiny-segment', count: 2 }]),
     result([{ label: 'senior', count: 50 }, { label: 'staff', count: 25 }, { label: 'principal', count: 1 }]),
     result([{ label: 'interview', count: 12 }, { label: 'offer', count: 2 }]),
-    result([{ start: '2026-08-03', assessed: 40, submitted: 11 }, { start: '2026-08-10', assessed: 35, submitted: 13 }]),
-    result([{ start: '2026-07-01', assessed: 120, submitted: 44 }, { start: '2026-08-01', assessed: 75, submitted: 24 }, { start: 'bad', assessed: 1, submitted: 1 }]),
+    overrides.weekly ?? result([{ start: '2026-08-03', assessed: 40, submitted: 11 }, { start: '2026-08-10', assessed: 35, submitted: 13 }]),
+    overrides.monthly ?? result([{ start: '2026-07-01', assessed: 120, submitted: 44 }, { start: '2026-08-01', assessed: 75, submitted: 24 }, { start: 'bad', assessed: 1, submitted: 1 }]),
   ];
   const queries = [];
+  const binds = [];
   return {
     prepare(query) {
       queries.push(query);
       return {
-        bind() { return this; },
+        bind(...values) { binds.push({ query, values }); return this; },
         async first() {
           if (/public_stats_lifetime/i.test(query)) return { ...lifetime };
           return null;
@@ -39,6 +40,7 @@ function readDb() {
       };
     },
     queries,
+    binds,
   };
 }
 
@@ -140,9 +142,36 @@ test('public stats groups verified submissions by Monday week and calendar month
     { start: '2026-07-01', assessed: 120, submitted: 44 },
     { start: '2026-08-01', assessed: 75, submitted: 24 },
   ]);
-  const weekQuery = db.queries.find((query) => /weekday 0/.test(query));
-  const monthQuery = db.queries.find((query) => /start of month/.test(query));
-  assert.match(weekQuery, /'-77 days'/);
-  assert.match(monthQuery, /'-11 months'/);
-  for (const query of [weekQuery, monthQuery]) assert.doesNotMatch(query, /installation|outcome|interview/i);
+  // Lower bounds come from `now`, not SQL 'now': Monday 2026-05-25 (12 weeks) and 2025-09-01 (12 months).
+  assert.deepEqual(db.binds.find(({ query }) => /weekday 0/.test(query)).values, ['2026-05-25']);
+  assert.deepEqual(db.binds.find(({ query }) => /substr\(day, 1, 7\)/.test(query)).values, ['2025-09-01']);
+  for (const { query } of db.binds) assert.doesNotMatch(query, /installation|outcome|interview/i);
+});
+
+test('period totals keep empty calendar periods and always end on the current one', async () => {
+  const db = readDb({
+    weekly: result([{ start: '2026-07-20', assessed: 9, submitted: 4 }, { start: '2026-08-03', assessed: 5, submitted: 2 }]),
+    monthly: result([]),
+  });
+  // Monday 2026-08-10, 00:30 UTC: no data yet this week.
+  const data = await buildPublicStats(db, new Date('2026-08-10T00:30:00Z'));
+  assert.deepEqual(data.periods.weekly, [
+    { start: '2026-07-20', assessed: 9, submitted: 4 },
+    { start: '2026-07-27', assessed: 0, submitted: 0 },
+    { start: '2026-08-03', assessed: 5, submitted: 2 },
+    { start: '2026-08-10', assessed: 0, submitted: 0 },
+  ]);
+  assert.deepEqual(data.periods.monthly, [{ start: '2026-08-01', assessed: 0, submitted: 0 }]);
+});
+
+test('period starts are Monday weeks and calendar months across a year boundary', () => {
+  const sunday = new Date('2026-01-04T23:59:00Z');
+  const weeks = periodStarts(sunday, 'week');
+  assert.equal(weeks.length, 12);
+  assert.equal(weeks.at(-1), '2025-12-29');
+  assert.equal(weeks[0], '2025-10-13');
+  for (const start of weeks) assert.equal(new Date(`${start}T00:00:00Z`).getUTCDay(), 1);
+  const months = periodStarts(sunday, 'month');
+  assert.equal(months[0], '2025-02-01');
+  assert.equal(months.at(-1), '2026-01-01');
 });

@@ -43,13 +43,19 @@ function entries(input, maximum) {
 
 const PERIOD_LIMIT = 13;
 
+function isCalendarDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 /** Optional weekly/monthly totals. Missing (older relay) means an empty list; malformed rejects. */
 function periodEntries(input) {
   if (input == null) return [];
   if (!Array.isArray(input) || input.length > PERIOD_LIMIT) return null;
   const result = [];
   for (const entry of input) {
-    if (!isRecord(entry) || typeof entry.start !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.start)) return null;
+    if (!isRecord(entry) || !isCalendarDate(entry.start)) return null;
     const assessed = integer(entry.assessed);
     const submitted = integer(entry.submitted);
     if (assessed == null || submitted == null) return null;

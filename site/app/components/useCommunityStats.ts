@@ -13,7 +13,8 @@ export type CommunityStats = {
     offers: number;
   };
   timeline: Array<{ day: string; assessed: number; submitted: number }>;
-  periods: {
+  /** Absent in payloads from relays older than the weekly/monthly change. */
+  periods?: {
     weekly: Array<{ start: string; assessed: number; submitted: number }>;
     monthly: Array<{ start: string; assessed: number; submitted: number }>;
   };
