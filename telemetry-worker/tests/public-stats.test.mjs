@@ -161,7 +161,8 @@ test('period totals keep empty calendar periods and always end on the current on
     { start: '2026-08-03', assessed: 5, submitted: 2 },
     { start: '2026-08-10', assessed: 0, submitted: 0 },
   ]);
-  assert.deepEqual(data.periods.monthly, [{ start: '2026-08-01', assessed: 0, submitted: 0 }]);
+  // No data at all: an empty list, so the page shows its waiting state instead of a lone zero bar.
+  assert.deepEqual(data.periods.monthly, []);
 });
 
 test('period starts are Monday weeks and calendar months across a year boundary', () => {

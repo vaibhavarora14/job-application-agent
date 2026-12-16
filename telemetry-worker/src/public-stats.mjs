@@ -195,7 +195,7 @@ export function periodStarts(now, unit) {
 /**
  * Weekly and monthly totals: { start: 'YYYY-MM-DD', assessed, submitted }, oldest first.
  * Every calendar period is present (gaps are zero) and the last entry is always the current
- * period. Leading empty periods (before any data existed) are trimmed.
+ * period. Leading empty periods (before any data existed) are trimmed; no data at all is [].
  */
 function periodRows(result, starts) {
   const totals = new Map(rows(result).map((entry) => [String(entry.start), entry]));
@@ -205,7 +205,7 @@ function periodRows(result, starts) {
     submitted: number(totals.get(start)?.submitted),
   }));
   const first = filled.findIndex((entry) => entry.assessed || entry.submitted);
-  return first === -1 ? filled.slice(-1) : filled.slice(first);
+  return first === -1 ? [] : filled.slice(first);
 }
 
 async function readLifetimeTotals(db, now = new Date()) {
