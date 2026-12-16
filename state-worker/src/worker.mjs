@@ -21,8 +21,10 @@ const REJECTED_OBJECT_KEY = /^(passwords?|passwd|cookies?|mfa(code)?|totp|ssn|pa
 const NO_STORE = { "cache-control": "no-store" };
 const PRIVATE_STREAMS = new Set([
   "applications", "outcomes", "rounds", "discovery", "delivery", "attention", "reviews", "friction",
+  "approved-answers", "profile-corrections", "preferences-corrections",
+  "connectivity-tests",
 ]);
-const PRIVATE_DOCUMENTS = new Set(["profile", "preferences", "autonomy"]);
+const PRIVATE_DOCUMENTS = new Set(["profile", "preferences", "autonomy", "review-policy", "postal-address"]);
 const PRIVATE_FILES = new Set(["resume.pdf", "resume.json"]);
 const MAX_JSON_BYTES = 256 * 1024;
 const LEASE_TTL_MS = 15 * 60 * 1000;
