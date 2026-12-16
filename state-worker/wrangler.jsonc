@@ -12,9 +12,6 @@
       "enabled": false
     }
   },
-  "vars": {
-    "LEGACY_WRITES_DISABLED": "1"
-  },
   "triggers": {
     "crons": ["17 1 * * *"]
   },
@@ -34,9 +31,6 @@
   "env": {
     "staging": {
       "name": "job-application-agent-state-staging",
-      "vars": {
-        "LEGACY_WRITES_DISABLED": "1"
-      },
       "d1_databases": [
         {
           "binding": "DB",
