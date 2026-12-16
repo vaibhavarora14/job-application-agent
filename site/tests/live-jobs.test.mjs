@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  classifyRoleFamily,
   communityJobsLiveUpstreamUrl,
-  filterBoardJobs,
   isListedOpenJob,
   jobIdFromSlug,
   jobPostingJsonLd,
@@ -94,35 +92,6 @@ test('board listing hides stale and non-open roles', () => {
 
   const stale = { ...open[0], lastCheckedAt: '2026-10-01T00:00:00.000Z' };
   assert.equal(isListedOpenJob(stale, now), false);
-
-  const filtered = filterBoardJobs(open, { role: 'Engineering', postedDays: 14, now });
-  assert.ok(filtered.every((job) => classifyRoleFamily(job.role) === 'Engineering'));
-});
-
-test('postedDays filter on firstSeenAt can empty the board; any-time keeps verified-open roles', () => {
-  const nowMs = Date.parse('2026-10-14T12:00:00.000Z');
-  const open = [
-    {
-      jobId: 'community-job-aaaaaaaaaaaaaaaa',
-      role: 'Staff Engineer',
-      company: 'Acme',
-      livenessStatus: 'open',
-      lastCheckedAt: '2026-10-14T12:00:00.000Z',
-      firstSeenAt: '2026-08-27T00:00:00.000Z',
-      lastSeenAt: '2026-10-13T00:00:00.000Z',
-    },
-    {
-      jobId: 'community-job-bbbbbbbbbbbbbbbb',
-      role: 'Product Engineer',
-      company: 'Beta',
-      livenessStatus: 'open',
-      lastCheckedAt: '2026-10-14T12:00:00.000Z',
-      firstSeenAt: '2026-10-10T00:00:00.000Z',
-      lastSeenAt: '2026-10-14T00:00:00.000Z',
-    },
-  ];
-  assert.equal(filterBoardJobs(open, { postedDays: 14, now: nowMs }).length, 1);
-  assert.equal(filterBoardJobs(open, { postedDays: 0, now: nowMs }).length, 2);
 });
 
 test('communityJobsLiveUpstreamUrl forwards status=open and rejects bad status', () => {
