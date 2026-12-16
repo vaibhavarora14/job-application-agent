@@ -106,6 +106,23 @@ export function validateCommunityStats(input) {
 }
 
 /**
+ * Start (YYYY-MM-DD, UTC) of the week (Monday) or calendar month that contains `now`.
+ * Matches the relay's period boundaries, so the reader's clock, not a cached payload,
+ * decides which bar is still "so far".
+ * @param {"week" | "month"} unit
+ * @param {Date} [now]
+ * @returns {string}
+ */
+export function currentPeriodStart(unit, now = new Date()) {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const start = unit === "month"
+    ? new Date(Date.UTC(year, month, 1))
+    : new Date(Date.UTC(year, month, now.getUTCDate() - ((now.getUTCDay() + 6) % 7)));
+  return start.toISOString().slice(0, 10);
+}
+
+/**
  * Outcome labels that are collected privately but never returned or displayed on any
  * public surface (decisions 2026-10-21 / 2026-10-22: the interviews count is not public).
  */

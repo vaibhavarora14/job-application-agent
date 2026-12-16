@@ -259,7 +259,7 @@ button, input { font: inherit; }
 .dashboard-method-link { color: var(--accent-text); font: 600 .875rem/1.4 var(--font-body), sans-serif; text-decoration: none; }
 .dashboard-method-link:hover { text-decoration: underline; text-underline-offset: .2rem; }
 .dashboard-section-heading { margin: 0 0 1.4rem; padding-top: 1.4rem; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) minmax(20rem, .7fr); align-items: end; gap: 3rem; }
-.dashboard-section-heading h2 { max-width: 40rem; margin: .55rem 0 0; font-family: var(--font-display), serif; font-size: clamp(1.85rem, 3.4vw, 2.75rem); font-weight: 400; line-height: 1.08; letter-spacing: -.03em; }
+.dashboard-section-heading h2 { max-width: 40rem; margin: .55rem 0 0; text-wrap: balance; font-family: var(--font-display), serif; font-size: clamp(1.85rem, 3.4vw, 2.75rem); font-weight: 400; line-height: 1.08; letter-spacing: -.03em; }
 .dashboard-section-heading > p { max-width: 34rem; margin: 0; color: var(--text); font-size: .95rem; line-height: 1.65; }
 .dashboard-section .dashboard-section-heading { margin-top: 4.5rem; }
 .dashboard-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: .8rem; }
@@ -275,7 +275,7 @@ button, input { font: inherit; }
 .activity-chart { height: 16rem; margin-top: 1.8rem; display: flex; align-items: stretch; gap: .6rem; border-bottom: 1px solid var(--line); }
 .activity-column { min-width: 0; flex: 1; display: grid; grid-template-rows: 1.5rem 1fr 2.6rem; align-items: end; justify-items: center; }
 .activity-column strong { font-size: .7rem; font-variant-numeric: tabular-nums; }
-.activity-bar { width: min(70%, 2.25rem); height: 100%; min-height: .2rem; overflow: hidden; border: 0; border-radius: .35rem .35rem 0 0; background: var(--hair); writing-mode: vertical-lr; direction: rtl; appearance: none; }
+.activity-bar { width: min(70%, max(2.25rem, 40%), 4rem); height: 100%; min-height: .2rem; overflow: hidden; border: 0; border-radius: .35rem .35rem 0 0; background: var(--hair); writing-mode: vertical-lr; direction: rtl; appearance: none; }
 .activity-bar::-webkit-progress-bar { background: var(--hair); }
 .activity-bar::-webkit-progress-value { border-radius: .35rem .35rem 0 0; background: var(--accent); }
 .activity-bar::-moz-progress-bar { border-radius: .35rem .35rem 0 0; background: var(--accent); }
@@ -287,6 +287,8 @@ button, input { font: inherit; }
 .period-toggle button { min-height: 2rem; padding: .3rem .85rem; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: 600 .8rem/1.2 var(--font-body), sans-serif; cursor: pointer; }
 .period-toggle button:hover { color: var(--ink); }
 .period-toggle button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-deep); }
+/* Readable by screen readers, not drawn (the stats chart's per-period table). */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
 .backfill-note { margin: 1rem 0 0; color: var(--muted); font-size: .8rem; }
 .backfill-note strong { color: var(--ink); }
 .leaderboard { min-height: 14rem; margin-top: 1.4rem; }
