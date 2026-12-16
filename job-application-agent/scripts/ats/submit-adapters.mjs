@@ -100,6 +100,9 @@ export const GENERIC_ADAPTER = Object.freeze({
  * Visible Workday confirmation wording. Fixture-only: the live confirmation
  * page was not observed (no real application was sent).
  */
+/** "You have already applied" is an old application, never proof of this submit. */
+export const WORKDAY_ALREADY_APPLIED = /already applied|previously applied|already submitted an application/i;
+
 export const WORKDAY_CONFIRMATION_TEXT = /application (?:was |has been )?submitted|thank you for applying|successfully submitted|we(?:'|’)?ve received your application|your application has been received/i;
 
 /**
@@ -207,7 +210,12 @@ export function detectConfirmation(snapshot = {}, adapter) {
     // Workday confirmation counts only after a Submit click that followed the
     // candidate's explicit "submit" reply for this Review page.
     const text = String(snapshot.pageText ?? "");
-    if (snapshot.submitClickedAfterApproval === true && WORKDAY_CONFIRMATION_TEXT.test(text)) {
+    if (
+      snapshot.submitClickedAfterApproval === true
+      && snapshot.submitPresent !== true
+      && WORKDAY_CONFIRMATION_TEXT.test(text)
+      && !WORKDAY_ALREADY_APPLIED.test(text)
+    ) {
       return { confirmed: true, reason: "confirmation_text", adapterId: resolved.id, approval: "APPROVE SUBMIT" };
     }
     return { confirmed: false, reason: "awaiting_review_each_submit", adapterId: resolved.id, submitted: false };

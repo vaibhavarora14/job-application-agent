@@ -518,6 +518,26 @@ test("workday confirmation counts only after an approved Submit; other ATS adapt
     pageText: "Review",
     submitClickedAfterApproval: true,
   }).confirmed, false);
+  // An old application or a Submit button still on the page is not this submit's confirmation.
+  assert.equal(detectConfirmation({
+    pageUrl: "https://jobappagent.com/fixtures/workday/confirmation.html",
+    pageText: "You have already applied for this job. Your application was submitted on 1 Dec 2026.",
+    submitClickedAfterApproval: true,
+  }).confirmed, false);
+  assert.equal(detectConfirmation({
+    pageUrl: "https://jobappagent.com/fixtures/workday/review.html",
+    pageText: "Application Submitted",
+    submitClickedAfterApproval: true,
+    submitPresent: true,
+  }).confirmed, false);
+  const already = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/confirmation.html",
+    pageHtml: "<main data-automation-id=\"applyFlowPage\"><p>You have already applied for this job. Your application was submitted on 1 Dec 2026.</p></main>",
+    profile,
+    submitClickedAfterApproval: true,
+  });
+  assert.notEqual(already.action, "confirmed");
+  assert.equal(already.recordSubmission, false);
   const probe = buildSubmitProbePlan("https://jobappagent.com/fixtures/workday/review.html");
   assert.equal(probe.clickSubmit, false);
   assert.equal(probe.reviewEachOnly, true);
@@ -668,7 +688,8 @@ test("listboxes with unseen options ask for the option text, never a guessed val
   const fill = valueOf(unseen, "country");
   assert.equal(fill.action, "choose_option");
   assert.equal(fill.optionText, "United States");
-  assert.match(fill.verify, /no option matches/i);
+  assert.match(fill.verify, /exactly this/i);
+  assert.match(fill.verify, /never pick a near match/i);
 
   const prefilled = planWorkdayFill({
     pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html",
@@ -747,7 +768,7 @@ test("approval replies count only as exact submit or skip", () => {
 test("Review submits only on an explicit submit for the same page", () => {
   const fixtures = loadWorkdayFixtures();
   const review = fixturePage(fixtures, "review.html");
-  const fingerprint = workdayReviewFingerprint(review.pageHtml);
+  const fingerprint = workdayReviewFingerprint(review.pageHtml, review.pageUrl);
   const plan = (approval, extra = {}) => planWorkdayFill({ ...review, profile, job, approval, ...extra });
 
   const waiting = plan(undefined);
@@ -801,13 +822,149 @@ test("Review submits only on an explicit submit for the same page", () => {
 
   const edited = review.pageHtml.replace("Fixture Engineer</dd>", "Fixture Lead</dd>");
   assert.notEqual(edited, review.pageHtml);
-  assert.notEqual(workdayReviewFingerprint(edited), fingerprint);
+  assert.notEqual(workdayReviewFingerprint(edited, review.pageUrl), fingerprint);
+
+  // Strict replies: markup inside the word or a non-string never counts.
+  for (const reply of ["s*u*b*m*i*t", ["submit"], { reply: "submit" }, "submit please"]) {
+    assert.equal(plan({ reply, reviewFingerprint: fingerprint }).action, "stop_before_submit", String(reply));
+  }
+  for (const reply of ["**submit**", "Submit.", " submit "]) {
+    assert.equal(plan({ reply, reviewFingerprint: fingerprint }).action, "submit", reply);
+  }
+
+  // Any authorization other than a per-job "APPROVE SUBMIT", in any spelling, is review-each only.
+  for (const approval of [
+    { approval: "standing authorization", reply: "submit", reviewFingerprint: fingerprint },
+    { approval: "Standing Authorization ", reply: "submit", reviewFingerprint: fingerprint },
+    { approval: "ROUTINE", reply: "submit", reviewFingerprint: fingerprint },
+    { mode: "ROUTINE-AUTO", reply: "submit", reviewFingerprint: fingerprint },
+  ]) {
+    const routine = plan(approval);
+    assert.equal(routine.approval.status, "review_each_only", JSON.stringify(approval));
+    assert.equal(routine.clicks.some((click) => click.click), false);
+  }
+  assert.equal(plan({ approval: "APPROVE SUBMIT", reply: "submit", reviewFingerprint: fingerprint }).action, "submit");
+});
+
+test("one job's submit reply never submits another job's Review page", () => {
+  const fixtures = loadWorkdayFixtures();
+  const review = fixturePage(fixtures, "review.html");
+  const fingerprint = workdayReviewFingerprint(review.pageHtml, review.pageUrl);
+  const approval = { reply: "submit", reviewFingerprint: fingerprint };
+
+  const otherTitle = review.pageHtml.replace(/(data-automation-id="jobTitleHeading"[^>]*>)([^<]*)/, "$1Senior Director of Finance");
+  assert.notEqual(otherTitle, review.pageHtml);
+  const byTitle = planWorkdayFill({ ...review, pageHtml: otherTitle, profile, job, approval });
+  assert.equal(byTitle.action, "stop_before_submit");
+  assert.equal(byTitle.approval.status, "page_changed");
+
+  const otherUrl = review.pageUrl.replace("/review.html", "/job/B_R2/review.html");
+  const byUrl = planWorkdayFill({ ...review, pageUrl: otherUrl, profile, job, approval });
+  assert.equal(byUrl.action, "stop_before_submit");
+  assert.equal(byUrl.approval.status, "page_changed");
+});
+
+test("a Review page planned again after the Submit click never clicks Submit again", () => {
+  const fixtures = loadWorkdayFixtures();
+  const review = fixturePage(fixtures, "review.html");
+  const fingerprint = workdayReviewFingerprint(review.pageHtml, review.pageUrl);
+  const again = planWorkdayFill({
+    ...review,
+    profile,
+    job,
+    approval: { reply: "submit", reviewFingerprint: fingerprint },
+    submitClickedAfterApproval: true,
+  });
+  assert.equal(again.action, "submit_clicked_unconfirmed");
+  assert.equal(again.clicks.some((click) => click.click), false);
+  assert.equal(again.submitted, false);
+  assert.equal(again.recordSubmission, false);
+  assert.match(again.note, /Do not click Submit again/);
+  assert.match(again.note, /intent-sent/);
+});
+
+test("dropdowns with opaque option ids pick only an exact state, country or phone code", () => {
+  const states = Object.entries({ AL: "Alabama", DE: "Delaware", CA: "California", IL: "Illinois", MA: "Massachusetts", WA: "Washington", OR: "Oregon", IN: "Indiana", TX: "Texas" });
+  const countries = [["Australia", "a1"], ["United States of America", "a2"], ["India", "a3"], ["Canada", "a4"]];
+  const codes = [["American Samoa (+1)", "c1"], ["Canada (+1)", "c2"], ["United States of America (+1)", "c3"], ["India (+91)", "c4"]];
+  const listbox = (id, label, options) => `<label for="${id}">${label}*</label><button type="button" id="${id}" aria-haspopup="listbox" aria-controls="${id}-list" data-automation-id="${id}">Select One</button>`
+    + `<ul id="${id}-list" role="listbox" hidden>${options.map(([text, value]) => `<li role="option" data-value="${value}">${text}</li>`).join("")}</ul>`;
+  const page = `<main data-automation-id="applyFlowPage"><ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">current step 2 of 6 My Information</li></ol>`
+    + listbox("country", "Country", countries)
+    + listbox("countryRegion", "State", states.map(([code, name], index) => [name, `s${index}-${code.length}`]))
+    + listbox("phoneCode", "Country Phone Code", codes)
+    + `<button data-automation-id="pageFooterNextButton">Save and Continue</button></main>`;
+  const plan = (extra) => planWorkdayFill({ pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html", pageHtml: page, profile: { ...profile, ...extra } });
+  const pick = (result, id) => result.fills.find((fill) => fill.id === id);
+  const label = (result, id) => pick(result, id)?.optionText;
+
+  for (const [location, name] of [["Boston, MA", "Massachusetts"], ["Seattle, WA", "Washington"], ["Portland, OR", "Oregon"], ["Indianapolis, IN", "Indiana"]]) {
+    const result = plan({ location, state: undefined, country: "US", countryPhoneCode: "+1" });
+    assert.equal(label(result, "countryRegion"), name, location);
+    assert.equal(label(result, "country"), "United States of America", location);
+    assert.equal(label(result, "phoneCode"), "United States of America (+1)", location);
+  }
+  // No exact match: ask, never the nearest option.
+  const unknown = plan({ location: "Pune, Maharashtra", state: "Maharashtra", country: "Atlantis", countryPhoneCode: "+1" });
+  assert.equal(pick(unknown, "countryRegion"), undefined);
+  assert.equal(pick(unknown, "country"), undefined);
+  assert.equal(pick(unknown, "phoneCode"), undefined);
+  assert.equal(unknown.action, "needs_profile");
+});
+
+test("city, dates, previous-employer and code pages never take a guessed answer", () => {
+  const fixtures = loadWorkdayFixtures();
+  const info = fixturePage(fixtures, "my-information.html");
+  for (const location of ["India", "Remote (US)"]) {
+    const result = planWorkdayFill({ ...info, profile: { ...profile, location, city: undefined } });
+    assert.equal(result.fills.some((fill) => /city/i.test(fill.label)), false, location);
+  }
+
+  const dates = `<main data-automation-id="applyFlowPage"><ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">current step 3 of 6 My Experience</li></ol>`
+    + `<fieldset><legend>Education</legend><label>From*</label><input id="education-1--firstYearAttended" data-automation-id="dateSectionYear-input" aria-required="true" /></fieldset>`
+    + `<label for="workedBefore">Have you worked for this company before?*</label><button type="button" id="workedBefore" aria-haspopup="listbox" data-automation-id="workedBefore">Select One</button>`
+    + `<button data-automation-id="pageFooterNextButton">Save and Continue</button></main>`;
+  const experience = planWorkdayFill({ pageUrl: "https://jobappagent.com/fixtures/workday/my-experience.html", pageHtml: dates, profile: { ...profile, previouslyEmployedHere: undefined } });
+  assert.equal(experience.fills.some((fill) => /2020/.test(String(fill.value))), false);
+  assert.equal(experience.fills.some((fill) => fill.value === "Example Systems"), false);
+  assert.equal(experience.action, "needs_profile");
+  assert.ok(experience.unfilledRequired.some((field) => /From/.test(field.label)));
+  assert.ok(experience.unfilledRequired.some((field) => /worked for this company/.test(field.label)));
+
+  const code = `<main data-automation-id="applyFlowPage"><p>We emailed a 6-digit code to you. Enter it below.</p><label for="c">Code</label><input id="c" autocomplete="one-time-code" /><button>Verify</button></main>`;
+  const verify = planWorkdayFill({ pageUrl: "https://jobappagent.com/fixtures/workday/verify-email.html", pageHtml: code, profile });
+  assert.equal(verify.action, "pause");
+  assert.equal(verify.pauseKind, "email-verification");
+
+  const certify = `<main data-automation-id="applyFlowPage"><ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">current step 4 of 6 Application Questions</li></ol>`
+    + `<label for="cert">I certify that the information above is true*</label><input type="checkbox" id="cert" aria-required="true" /><button data-automation-id="pageFooterNextButton">Save and Continue</button></main>`;
+  const legal = planWorkdayFill({ pageUrl: "https://jobappagent.com/fixtures/workday/application-questions-legal.html", pageHtml: certify, profile });
+  assert.equal(legal.action, "pause");
+  assert.equal(legal.pauseKind, "legal");
+});
+
+test("a CAPTCHA or sign-in dialog outside <main> still pauses", () => {
+  const fixtures = loadWorkdayFixtures();
+  const review = fixturePage(fixtures, "review.html");
+  const fingerprint = workdayReviewFingerprint(review.pageHtml, review.pageUrl);
+  const withCaptcha = review.pageHtml.replace("</body>", `<div class="g-recaptcha" data-sitekey="x"></div></body>`);
+  assert.notEqual(withCaptcha, review.pageHtml);
+  const captcha = planWorkdayFill({ ...review, pageHtml: withCaptcha, profile, job, approval: { reply: "submit", reviewFingerprint: fingerprint } });
+  assert.equal(captcha.action, "pause");
+  assert.equal(captcha.pauseKind, "captcha");
+
+  const info = fixturePage(fixtures, "my-information.html");
+  const withDialog = info.pageHtml.replace("</body>", `<div role="dialog"><label for="pw">Password</label><input type="password" id="pw" /></div></body>`);
+  const signIn = planWorkdayFill({ ...info, pageHtml: withDialog, profile });
+  assert.equal(signIn.action, "pause");
+  assert.equal(signIn.pauseKind, "sign-in");
+  assert.deepEqual(signIn.fills, []);
 });
 
 test("a fixture walk submits only after the reply and records only on visible confirmation", () => {
   const fixtures = loadWorkdayFixtures();
   const review = fixtures.steps.find((step) => step.url.endsWith("/review.html"));
-  const fingerprint = workdayReviewFingerprint(review.html);
+  const fingerprint = workdayReviewFingerprint(review.html, review.url);
   const pages = [...fixtures.steps, fixtures.confirmation];
 
   const unapproved = walkWorkdayFill(pages, profile, { resolvedBlockers: ["demographic"], job });
@@ -937,7 +1094,36 @@ test("ledger add refuses a Workday submission without per-job approval", async (
     assert.equal(refused.code, 1, url);
     assert.match(refused.stderr, /Workday submit refused: Workday is review-each only/, url);
   }
+  // Workday named by any field counts, even on a company careers domain.
+  for (const overrides of [
+    { url: "https://careers.example.com/job/R3", applicationChannel: "company", source: "workday" },
+    { url: "https://acme.myworkdaysite.com/recruiting/acme/External/job/R4" },
+  ]) {
+    const refused = run(entry({ ...overrides, approval: "STANDING AUTHORIZATION" }));
+    assert.equal(refused.code, 1, JSON.stringify(overrides));
+    assert.match(refused.stderr, /Workday submit refused/, JSON.stringify(overrides));
+  }
   await assert.rejects(readFile(join(directory, "applications.ndjson"), "utf8"));
   const allowed = run(entry({ url: "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Role_R2", approval: "APPROVE SUBMIT" }));
   assert.equal(allowed.code, 0, allowed.stderr);
+
+  // cloud intent-confirm applies the same rule before anything reaches the server.
+  let confirm;
+  try {
+    execFileSync(process.execPath, [CLI, "cloud", "intent-confirm", "--stdin"], {
+      env,
+      encoding: "utf8",
+      input: JSON.stringify({
+        intentId: "intent-1",
+        leaseId: "lease-1",
+        application: entry({ url: "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Role_R5", approval: "STANDING AUTHORIZATION" }),
+      }),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    confirm = { code: 0 };
+  } catch (error) {
+    confirm = { code: error.status, stderr: String(error.stderr) };
+  }
+  assert.equal(confirm.code, 1);
+  assert.match(confirm.stderr, /Workday submit refused: Workday is review-each only/);
 });

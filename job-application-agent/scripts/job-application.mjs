@@ -482,7 +482,10 @@ export const WORKDAY_REVIEW_EACH_MESSAGE = 'Workday submit refused: Workday is r
 
 /** A ledger entry for a Workday posting (live tenant, channel, or owned Workday fixture). */
 export function isWorkdayEntry(entry) {
-  if (applicationChannelOf(entry) === 'workday') return true;
+  // Any one field naming Workday is enough: "company" channel with source "workday" still counts.
+  for (const field of [entry?.applicationChannel, entry?.source, entry?.channel, entry?.ats, entry?.atsSource]) {
+    if (typeof field === 'string' && field.trim().toLowerCase() === 'workday') return true;
+  }
   for (const value of [entry?.url, entry?.id]) {
     if (typeof value !== 'string') continue;
     if (inferAtsSourceFromUrl(value) === 'workday') return true;
@@ -4478,6 +4481,10 @@ async function cloudCommand(action, value) {
   }
   if (action === 'intent-confirm' && value === '--stdin') {
     const { reviewBatchId: _reviewBatchId, reviewToken: _reviewToken, ...input } = object(await jsonStdin(), 'intent');
+    // Same Workday rule as ledger add: only a per-job "APPROVE SUBMIT" records a Workday application.
+    if (isWorkdayEntry(input.application) && !isPerJobApproval(input.application)) {
+      throw policyBlockedError(WORKDAY_REVIEW_EACH_MESSAGE);
+    }
     return cloudState.confirmIntent(string(input.intentId, 'intentId', 200), object(input.application, 'application'), string(input.leaseId, 'leaseId', 200), input.idempotencyKey);
   }
   throw usageError(['cloud', action, value]);

@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { WORKDAY_CONFIRMATION_TEXT, detectAbsoluteBlockers } from "./submit-adapters.mjs";
+import { WORKDAY_ALREADY_APPLIED, WORKDAY_CONFIRMATION_TEXT, detectAbsoluteBlockers } from "./submit-adapters.mjs";
 
 export { WORKDAY_CONFIRMATION_TEXT };
 
@@ -117,7 +117,7 @@ const BLOCKER_FROM_HINT = Object.freeze({
 // ("Phone Device Type" before "Phone", "Country Phone Code" before "Country").
 const FILL_RULES = Object.freeze([
   { key: "heardAbout", re: /how did you hear|where did you (?:hear|find)|referral source/i, category: "source" },
-  { key: "previousWorker", re: /previously (?:worked|been employed)|former (?:employee|worker)|ever (?:worked|been employed) (?:for|at|by)/i, category: "history", choice: "previousWorker" },
+  { key: "previousWorker", re: /previously (?:worked|been employed)|former (?:employee|worker)|ever (?:worked|been employed) (?:for|at|by)|(?:have|did) you (?:ever )?(?:worked|work|been employed) (?:for|at|with|by) (?:this|our|the) (?:company|organi[sz]ation|employer)|\bworked (?:for|at) [\w .&'-]{1,60} before\b/i, category: "history", choice: "previousWorker" },
   { key: "firstName", re: /first name|given name/i, category: "contact" },
   { key: "lastName", re: /last name|family name|surname/i, category: "contact" },
   { key: "email", re: /e-?mail/i, category: "contact" },
@@ -138,7 +138,10 @@ const FILL_RULES = Object.freeze([
   { key: "sponsorship", re: /sponsor/i, category: "authorization", choice: "sponsorship" },
   { key: "jobTitle", re: /job title|position title/i, category: "experience" },
   { key: "company", re: /\bcompany\b|\bemployer\b/i, category: "experience" },
-  { key: "startDate", re: /start date|^from$/i, category: "experience" },
+  { key: "startDate", re: /start date/i, category: "experience" },
+  // A bare "From" is a work start date only inside a work-experience group;
+  // Education has its own "From" (year attended) that this must never fill.
+  { key: "startDate", re: /^from$/i, category: "experience", idRe: /work|experience|job/i },
   { key: "school", re: /\bschool\b|\buniversity\b|\binstitution\b/i, category: "experience" },
   { key: "degree", re: /\bdegree\b/i, category: "experience" },
 ]);
@@ -164,7 +167,10 @@ const STEP_FROM_PROGRESS = Object.freeze([
 ]);
 
 /** Email-verification / one-time-code screens. The candidate enters the code. */
-const VERIFY_ACCOUNT = /verify your (?:email|account)|verification (?:code|email|link)|enter the code|one-time (?:code|passcode|password)/i;
+const VERIFY_ACCOUNT = /verify your (?:email|account)|verification (?:code|email|link)|enter the code|one-time (?:code|passcode|password)|(?:emailed|sent|texted) (?:you )?(?:a|an|the) (?:\d+[- ]digit )?(?:code|passcode)|\d+[- ]digit (?:code|passcode)/i;
+
+/** A code box on the page (autocomplete="one-time-code") is also email verification. */
+const CODE_INPUT = /<input\b[^>]*\bautocomplete\s*=\s*["']one-time-code["']/i;
 
 
 /** Page chrome that repeats on every step and must not drive step or blocker detection. */
@@ -484,6 +490,7 @@ function controlFrom(attrs, label, extra) {
     required: extra.required ?? isRequiredAttr(attrs),
     inputType: (extra.kind === "listbox" || extra.kind === "date-parts" ? extra.kind : attrs.type ?? extra.kind).toLowerCase(),
     automationId: attrs["data-automation-id"] ?? "",
+    autocomplete: attrs.autocomplete ?? "",
     options: extra.options ?? [],
     ...(extra.currentValue !== undefined ? { currentValue: extra.currentValue } : {}),
     ...(extra.parts ? { parts: extra.parts } : {}),
@@ -578,19 +585,34 @@ function parseDateParts(scope) {
   while ((match = DATE_PART_RE.exec(scope))) {
     parts.push({ index: match.index, kind: match[2].toLowerCase(), attrs: parseAttrs(match[1]) });
   }
+  const used = new Set();
   for (let i = 0; i < parts.length; i += 1) {
-    if (parts[i].kind !== "month") continue;
-    const group = { month: parts[i] };
-    for (let j = i + 1; j < parts.length && parts[j].kind !== "month"; j += 1) {
-      if (!group[parts[j].kind]) group[parts[j].kind] = parts[j];
-      if (parts[j].kind === "year") break;
+    let group = null;
+    if (parts[i].kind === "month") {
+      group = { month: parts[i] };
+      const members = [i];
+      for (let j = i + 1; j < parts.length && parts[j].kind !== "month"; j += 1) {
+        if (!group[parts[j].kind]) {
+          group[parts[j].kind] = parts[j];
+          members.push(j);
+        }
+        if (parts[j].kind === "year") break;
+      }
+      if (!group.year) continue;
+      for (const member of members) used.add(member);
+    } else if (parts[i].kind === "year" && !used.has(i)) {
+      // Year-only dates (education "From"/"To") are still fields: fill or report them.
+      group = { year: parts[i] };
+      used.add(i);
+    } else {
+      continue;
     }
-    if (!group.year) continue;
-    const { label, starred } = labelBefore(scope, parts[i].index);
+    const first = group.month ?? group.year;
+    const { label, starred } = labelBefore(scope, first.index);
     const selectors = Object.fromEntries(
       Object.entries(group).map(([kind, part]) => [kind, controlSelector({ id: part.attrs.id ?? "", name: part.attrs.name ?? "" })]),
     );
-    controls.push(controlFrom(group.month.attrs, label, {
+    controls.push(controlFrom(first.attrs, label, {
       kind: "date-parts",
       required: starred || Object.values(group).some((part) => isRequiredAttr(part.attrs)),
       parts: selectors,
@@ -814,7 +836,8 @@ function controlPause(control) {
   if (control.kind === "password" || control.inputType === "password") return "authentication";
   const label = String(control.label ?? "");
   if (/gender|race|ethnicity|veteran|disability|hispanic|latino|voluntary disclosure|self-identif/i.test(label)) return "demographic";
-  if (/i agree|terms of use|terms and conditions|privacy policy|\backnowledge\b|\bi consent\b|\bconsent to\b/i.test(label)) return "legal-attestation";
+  if (/i agree|terms of use|terms and conditions|privacy policy|\backnowledge\b|\bi consent\b|\bconsent to\b|\bi certify\b|\bcertify that\b|\battest/i.test(label)) return "legal-attestation";
+  if (/verification code|one-time (?:code|passcode)|\bpasscode\b|^code$/i.test(label) || /one-time-code/i.test(control.autocomplete ?? "")) return "mfa";
   if (/passport|government issued id|driver'?s license/i.test(label)) return "government-id";
   if (/why (?:do )?you (?:want to )?work|in your own words|cover letter/i.test(label)) return "judgment";
   if (/desired (?:salary|compensation)|compensation expectation|pay expectation/i.test(label)) return "ambiguous-compensation";
@@ -872,8 +895,9 @@ function profileValue(profile, key) {
     streetAddress: firstProfileString(profile, ["streetAddress", "addressLine1", "addressLine", "street"]),
     addressLine2: firstProfileString(profile, ["addressLine2"]),
     location: profile?.location ?? profile?.city ?? "",
-    // A city field takes only the city: "Austin, TX" gives "Austin".
-    city: profile?.city ?? String(profile?.location ?? "").split(",")[0].trim(),
+    // A city field takes only the city of a "City, Region" location ("Austin, TX"
+    // gives "Austin"). "India" or "Remote (US)" is not a city, so it asks instead.
+    city: profile?.city ?? (/^\s*([^,()]+?)\s*,\s*[^,]+/.exec(String(profile?.location ?? ""))?.[1] ?? ""),
     country: profile?.country ?? "",
     postalCode: profile?.postalCode ?? "",
     linkedin: profile?.linkedin ?? "",
@@ -970,17 +994,104 @@ function sponsorshipChoice(profile) {
 }
 
 /**
+ * Pick the one option that names the fact exactly (label or value, after
+ * fixed aliases). Never a substring: "MA" must not pick "Alabama", nor "US"
+ * "Australia". No single exact match gives null, and the caller asks.
  * @param {{ kind: string, options?: { value: string, label: string }[] }} control
  * @param {string} desired
+ * @param {{ key?: string, profile?: object }} [context]
  */
-function matchChoice(control, desired) {
-  const want = String(desired).trim().toLowerCase();
-  if (!want) return null;
+function matchChoice(control, desired, context = {}) {
+  const key = context.key ?? "";
+  const profile = context.profile ?? {};
+  const wants = new Set(choiceAliases(key, desired, profile).map(normChoice).filter(Boolean));
+  if (!wants.size) return null;
   const options = (control.options ?? []).filter((option) => String(option.value ?? "").trim());
-  const exact = options.find((option) => option.value.toLowerCase() === want || option.label.toLowerCase() === want);
-  if (exact) return exact.value;
-  const partial = options.find((option) => option.label.toLowerCase().includes(want) || want.includes(option.label.toLowerCase()));
-  return partial?.value ?? null;
+  const exact = options.filter((option) => wants.has(normChoice(option.value)) || wants.has(normChoice(option.label)));
+  if (exact.length === 1) return exact[0].value;
+  if (exact.length > 1) {
+    const byLabel = exact.filter((option) => wants.has(normChoice(option.label)));
+    return byLabel.length === 1 ? byLabel[0].value : null;
+  }
+  // Yes/no questions: "Yes, I am authorized" starts with the word "yes".
+  if (key === "yesno") {
+    const [want] = wants;
+    const lead = options.filter((option) => normChoice(option.label).split(" ")[0] === want);
+    return lead.length === 1 ? lead[0].value : null;
+  }
+  // Country phone code: the one option naming the candidate's country,
+  // e.g. "United States of America (+1)", never the first "+1" in the list.
+  if (key === "countryPhoneCode") {
+    const country = String(profile.country ?? "").trim();
+    if (!country) return null;
+    const names = new Set(choiceAliases("country", country, profile).map(normChoice));
+    const code = normChoice(desired).replace(/^\+/, "");
+    const named = options.filter((option) => {
+      const label = normChoice(option.label);
+      const name = label.replace(/\s*\+?\d[\d ]*$/, "").trim();
+      return names.has(name) && (!code || label.endsWith(code));
+    });
+    return named.length === 1 ? named[0].value : null;
+  }
+  return null;
+}
+
+/** @param {unknown} value */
+function normChoice(value) {
+  return String(value ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[()]/g, " ")
+    .replace(/[.,]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const US_STATES = Object.freeze({
+  AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut",
+  DE: "Delaware", DC: "District of Columbia", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois",
+  IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland",
+  MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri", MT: "Montana",
+  NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York",
+  NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania",
+  PR: "Puerto Rico", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas",
+  UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming",
+});
+
+const CA_PROVINCES = Object.freeze({
+  AB: "Alberta", BC: "British Columbia", MB: "Manitoba", NB: "New Brunswick", NL: "Newfoundland and Labrador",
+  NS: "Nova Scotia", NT: "Northwest Territories", NU: "Nunavut", ON: "Ontario", PE: "Prince Edward Island",
+  QC: "Quebec", SK: "Saskatchewan", YT: "Yukon",
+});
+
+const COUNTRY_ALIASES = Object.freeze([
+  ["us", "usa", "united states", "united states of america", "u s", "u s a"],
+  ["uk", "united kingdom", "great britain", "united kingdom of great britain and northern ireland"],
+  ["uae", "united arab emirates"],
+]);
+
+/**
+ * Spellings of one fact that mean the same option. Nothing here is a guess:
+ * a two-letter code names exactly one US state (or Canadian province when the
+ * profile country is Canada), and the country aliases are fixed.
+ * @param {string} key
+ * @param {string} desired
+ * @param {object} profile
+ */
+function choiceAliases(key, desired, profile) {
+  const value = String(desired ?? "").trim();
+  const out = [value];
+  if (key === "state" && /^[A-Za-z]{2}$/.test(value)) {
+    const code = value.toUpperCase();
+    const canadian = /^(?:ca|can|canada)$/i.test(String(profile?.country ?? "").trim());
+    const name = canadian ? CA_PROVINCES[code] : US_STATES[code];
+    if (name) out.push(name);
+  }
+  if (key === "country") {
+    const group = COUNTRY_ALIASES.find((names) => names.includes(normChoice(value)));
+    if (group) out.push(...group);
+  }
+  return out;
 }
 
 /**
@@ -1071,8 +1182,8 @@ function detectStep(mainAttrs, scope, body) {
   const text = textContent(body);
   const hasFields = /<(?:input|select|textarea)\b/i.test(body);
   const hasSubmit = parseButtons(body).some((button) => buttonRole(button) === "submit");
-  if (WORKDAY_CONFIRMATION_TEXT.test(text) && !hasFields && !hasSubmit) return "confirmation";
-  if (VERIFY_ACCOUNT.test(text)) return "verify-account";
+  if (WORKDAY_CONFIRMATION_TEXT.test(text) && !WORKDAY_ALREADY_APPLIED.test(text) && !hasFields && !hasSubmit) return "confirmation";
+  if (VERIFY_ACCOUNT.test(text) || CODE_INPUT.test(body)) return "verify-account";
   const progress = progressStep(scope);
   if (progress && progress.step !== "unknown") {
     if (progress.step === "sign-in" && /createAccountSubmitButton|verifyPassword|createAccountCheckbox/i.test(scope)) {
@@ -1170,10 +1281,13 @@ export function buildWorkdayApprovalMessage(job = {}) {
  * @returns {"submit" | "skip" | null}
  */
 export function normalizeApprovalReply(reply) {
-  const text = String(reply ?? "")
+  if (typeof reply !== "string") return null;
+  // Only wrapping markup comes off ("**submit**", "submit."); "s*u*b*m*i*t" is not "submit".
+  const text = reply
     .normalize("NFKC")
-    .replace(/[*_`"'“”‘’]/g, "")
-    .replace(/[.!\s]+$/u, "")
+    .trim()
+    .replace(/^[*_`"'“”‘’]+/u, "")
+    .replace(/[*_`"'“”‘’.!]+$/u, "")
     .trim()
     .toLowerCase();
   if (text === "submit") return "submit";
@@ -1182,14 +1296,27 @@ export function normalizeApprovalReply(reply) {
 }
 
 /**
- * Hash of the Review page's visible text. The approval names this hash, so a
- * page that changed after the candidate looked at it needs a fresh reply.
+ * Hash of the Review page: the job title heading, the page path (which names
+ * the requisition) and the visible answers. The approval names this hash, so a
+ * reply for one job never submits another, and a page that changed after the
+ * candidate looked at it needs a fresh reply.
  * @param {string} html
+ * @param {string} [pageUrl]
  */
-export function workdayReviewFingerprint(html) {
-  const main = String(html ?? "").match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
-  const text = textContent(stripChrome(main ? main[1] : html)).toLowerCase();
-  return `wd-review-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+export function workdayReviewFingerprint(html, pageUrl = "") {
+  const source = String(html ?? "");
+  const main = source.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+  const scope = main ? main[1] : source;
+  const heading = scope.match(/<(h1|h2|h3|div|span)\b[^>]*\bdata-automation-id\s*=\s*["']jobTitleHeading["'][^>]*>([\s\S]*?)<\/\1>/i);
+  let path = "";
+  try {
+    path = pageUrl ? new URL(String(pageUrl)).pathname.toLowerCase() : "";
+  } catch {
+    path = String(pageUrl).split(/[?#]/)[0].toLowerCase();
+  }
+  const text = textContent(stripChrome(scope)).toLowerCase();
+  const title = heading ? textContent(heading[2]).toLowerCase() : "";
+  return `wd-review-${createHash("sha256").update(JSON.stringify([title, path, text])).digest("hex").slice(0, 16)}`;
 }
 
 /**
@@ -1198,7 +1325,12 @@ export function workdayReviewFingerprint(html) {
  */
 function approvalStatus(approval, fingerprint) {
   if (!approval || typeof approval !== "object") return "awaiting_reply";
-  if (approval.approval === "STANDING AUTHORIZATION" || approval.mode === "routine-auto") return "review_each_only";
+  // Only a per-job "APPROVE SUBMIT" (or no label) counts. A standing or
+  // routine-auto authorization, in any spelling, never covers Workday.
+  const label = String(approval.approval ?? "").trim();
+  if ((label && label !== "APPROVE SUBMIT") || String(approval.mode ?? "").trim().toLowerCase() === "routine-auto") {
+    return "review_each_only";
+  }
   if (approval.reply == null || String(approval.reply).trim() === "") return "awaiting_reply";
   const reply = normalizeApprovalReply(approval.reply);
   if (reply === "skip") return "skipped";
@@ -1220,8 +1352,22 @@ const APPROVAL_NOTES = Object.freeze({
 /**
  * @param {{ base: object, body: string, buttons: object[], unfilledRequired: object[], input: object }} context
  */
-function reviewPlan({ base, body, buttons, unfilledRequired, input }) {
-  const fingerprint = workdayReviewFingerprint(body);
+function reviewPlan({ base, scope, buttons, unfilledRequired, input }) {
+  const fingerprint = workdayReviewFingerprint(scope, base.pageUrl);
+  // Submit was already clicked and the page did not move on: never click again.
+  if (input.submitClickedAfterApproval === true) {
+    return {
+      ...base,
+      action: "submit_clicked_unconfirmed",
+      fills: [],
+      unfilledRequired,
+      clicks: planClicks(buttons, false),
+      attention: null,
+      reviewFingerprint: fingerprint,
+      approval: { needed: false, status: "submit_clicked" },
+      note: "Submit was already clicked for this job and Workday shows no confirmation. Do not click Submit again. Treat it as sent but unconfirmed (cloud intent-sent), record nothing as confirmed, and tell the candidate to check their email or the Workday candidate home.",
+    };
+  }
   let status = approvalStatus(input.approval, fingerprint);
   const submitIndex = buttons.findIndex((button) => buttonRole(button) === "submit");
   if (status === "approved" && submitIndex === -1) status = "submit_button_missing";
@@ -1351,12 +1497,16 @@ export function planWorkdayFill(input = {}) {
   if (step === "create-account" || step === "sign-in") pauses.push("authentication");
   if (step === "verify-account") pauses.push("mfa");
   if (step === "voluntary-disclosures") pauses.push("demographic");
-  if (hasCaptcha(scope)) pauses.push("captcha");
+  // CAPTCHA and sign-in dialogs can render outside <main>; check the whole page.
+  const captcha = hasCaptcha(html);
+  if (captcha) pauses.push("captcha");
+  const outsideMain = main ? html.replace(main[0], " ") : "";
+  if (/<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(outsideMain)) pauses.push("authentication");
 
   // Review shows earlier answers, so only live challenges (CAPTCHA, sign-in, MFA) pause there.
   const absolute = detectAbsoluteBlockers({
     pageText,
-    matchedBlockerSelectors: hasCaptcha(scope) ? ["captcha"] : [],
+    matchedBlockerSelectors: captcha ? ["captcha"] : [],
   }, { mode: step === "review" ? "resume" : "pause" });
   for (const hint of absolute.blockers) {
     const mapped = BLOCKER_FROM_HINT[hint];
@@ -1377,7 +1527,8 @@ export function planWorkdayFill(input = {}) {
       if (sensitive === "judgment") judgmentControls.push(control);
       continue;
     }
-    let rule = FILL_RULES.find((candidate) => candidate.re.test(control.label));
+    let rule = FILL_RULES.find((candidate) => candidate.re.test(control.label)
+      && (!candidate.idRe || candidate.idRe.test(`${control.id} ${control.name}`)));
     if (!rule && control.kind === "file" && RESUME_TEXT.test(pageText)) rule = RESUME_RULE;
     if (!rule) {
       if (!(control.kind === "listbox" && control.currentValue)) missing(control);
@@ -1444,13 +1595,14 @@ export function planWorkdayFill(input = {}) {
 
     if (control.kind === "listbox") {
       const known = control.options.length > 0;
-      const selected = known ? matchChoice(control, desired) : desired;
+      const selected = known ? matchChoice(control, desired, { key: rule.choice ? "yesno" : rule.key, profile }) : desired;
       if (!selected) {
         if (!control.currentValue) missing(control);
         continue;
       }
       const option = known ? control.options.find((candidate) => candidate.value === selected) : null;
-      const optionText = option?.label ?? (rule.choice ? desired.charAt(0).toUpperCase() + desired.slice(1) : desired);
+      const spelled = rule.key === "state" ? choiceAliases("state", desired, profile).at(-1) : desired;
+      const optionText = option?.label ?? (rule.choice ? desired.charAt(0).toUpperCase() + desired.slice(1) : spelled);
       fills.push({
         name: control.name || control.id,
         id: control.id || null,
@@ -1460,12 +1612,14 @@ export function planWorkdayFill(input = {}) {
         value: known ? selected : optionText,
         optionText,
         selector: controlSelector(control),
-        ...(known ? {} : { verify: "Open the list and pick the option with this text. If no option matches, leave it and ask the candidate." }),
+        ...(known ? {} : { verify: "Open the list and pick the option whose text is exactly this. If none is, leave it and ask the candidate; never pick a near match." }),
       });
       continue;
     }
 
-    let selected = control.kind === "select" || rule.choice ? matchChoice(control, desired) : desired;
+    let selected = control.kind === "select" || rule.choice
+      ? matchChoice(control, desired, { key: rule.choice ? "yesno" : rule.key, profile })
+      : desired;
     if (selected && control.inputType === "date") selected = dateInputValue(selected);
     if (!selected) {
       if (rule.choice && rule.choice !== "previousWorker" && control.required) pauses.push("ambiguous-authorization");
@@ -1530,7 +1684,7 @@ export function planWorkdayFill(input = {}) {
   const submitButtons = buttons.filter((button) => buttonRole(button) === "submit");
   const continueButton = buttons.some((button) => buttonRole(button) === "continue");
   if (step === "review" || (!continueButton && submitButtons.length)) {
-    return reviewPlan({ base, body, buttons, unfilledRequired, input });
+    return reviewPlan({ base, scope, buttons, unfilledRequired, input });
   }
 
   if (unfilledRequired.length) {
@@ -1583,6 +1737,7 @@ const WALK_STOPS = new Map([
   ["skip", "skipped"],
   ["confirmed", "submitted_confirmed"],
   ["confirmation_unverified", "confirmation_unverified"],
+  ["submit_clicked_unconfirmed", "submit_clicked_unconfirmed"],
 ]);
 
 /**

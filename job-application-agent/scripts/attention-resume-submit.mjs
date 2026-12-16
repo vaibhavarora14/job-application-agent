@@ -183,7 +183,7 @@ export function decideResumeSubmit(input) {
         adapterId: adapter.id,
         binding,
         next: [
-          "cloud intent-confirm --stdin (with cloudIntentId + leaseId) OR ledger add with approval \"APPROVE SUBMIT\"",
+          "ledger add with approval \"APPROVE SUBMIT\" (plus cloudIntentId and cloudLeaseId in cloud mode)",
           "attention resolve --stdin",
           "Continue round or release lease per policy",
         ],
