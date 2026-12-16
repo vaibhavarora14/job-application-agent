@@ -33,6 +33,7 @@ import {
   telemetryApplicationPaused,
   telemetryApplicationSkipped,
   telemetryApplicationStarted,
+  formOpen,
   telemetryApplicationSubmitted,
   PROFILE_FIELDS,
   skillErrorProperties,
@@ -1811,6 +1812,27 @@ test('builds started, paused, and skipped application telemetry without PII', as
   assert.equal(paused.properties.stage, 'questions');
   assert.equal(paused.properties.reason, 'legal');
   assert.equal(paused.properties.ats, 'workday');
+});
+
+test('form open reports the canonical ATS for source and channel aliases and falls back to the URL (#239)', async () => {
+  const url = 'https://jobs.ashbyhq.com/example/42';
+  for (const aliases of [
+    { source: 'ashbyhq' },
+    { source: 'ashby', applicationChannel: 'browser' },
+    { source: 'browser' },
+    { source: url },
+    {},
+    { applicationChannel: 'nonsense' },
+    { source: { nested: 'object' } },
+  ]) {
+    const sent = [];
+    const telemetry = { record: async (event) => { sent.push(event); return { sent: true }; } };
+    const result = await formOpen({ url, jobApprovalMode: 'review-each', ...aliases }, telemetry, {});
+    assert.deepEqual(result, { ok: true, started: true, reason: null });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].properties.ats, 'ashby', JSON.stringify(aliases));
+    assert.doesNotMatch(JSON.stringify(sent[0]), /ashbyhq\.com|nonsense|nested/);
+  }
 });
 
 test('form open emits application_started once (score no longer does) and attention add emits application_paused (#239)', async (t) => {

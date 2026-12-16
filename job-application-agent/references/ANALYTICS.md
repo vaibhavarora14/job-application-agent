@@ -32,7 +32,7 @@ node scripts/job-application.mjs telemetry record --stdin
 - `enable` resumes collection with the same installation ID and clears the telemetry opt-out marker.
 - `reset` disables collection and removes the anonymous ID, relay token, and queued events. Enabling later creates a new identity.
 - `preview` validates and shows structured event properties without transmitting them.
-- `record` rejects undocumented events and properties; browser workflows may still use it for step events and as a fallback for lifecycle events. `form open --stdin` emits `application_started` when the employer form opens, and `score` emits `application_skipped` on skip/exclude. `attention add` emits `application_paused`. Confirmed submissions are emitted by `ledger add`. Duplicate started/paused/submitted events for the same job attempt are ignored.
+- `record` rejects undocumented events and properties; browser workflows may still use it for step events and as a fallback for lifecycle events. `form open --stdin` emits `application_started` when the employer form opens (every `application_started` this CLI records, including one sent with `record`, is stamped `startTrigger: "form"`, so record it only when the form is open), and `score` emits `application_skipped` on skip/exclude. `attention add` emits `application_paused`. Confirmed submissions are emitted by `ledger add`. Duplicate started/paused/submitted events for the same job attempt are ignored.
 - `status`, `disable`, `reset`, and `preview` never transmit an event. After `enable`, collection resumes on the next eligible workflow command.
 - Previously collected events remain until the analytics retention period expires. Disabling or resetting does not issue a historical-deletion request.
 

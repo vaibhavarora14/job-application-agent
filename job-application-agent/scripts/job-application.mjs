@@ -1009,7 +1009,10 @@ export async function formOpen(input, telemetry, session) {
   try {
     const { source, applicationChannel } = canonicalJobChannel({ url: entry.url, source: job.source, applicationChannel: job.applicationChannel });
     ats = applicationChannel ?? source ?? 'other';
-  } catch { /* an unknown channel or source is counted as other; this command never blocks the form */ }
+  } catch {
+    // An unknown channel or source falls back to the URL alone, then other; this command never blocks the form.
+    try { ats = canonicalJobChannel({ url: entry.url }).source ?? 'other'; } catch { ats = 'other'; }
+  }
   const jobApprovalMode = ['review-each', 'routine-auto'].includes(job.jobApprovalMode) ? job.jobApprovalMode : null;
   const event = await telemetryApplicationStarted(entry, {
     approvalMode: jobApprovalMode ?? storedSubmissionModeOrNull(),
