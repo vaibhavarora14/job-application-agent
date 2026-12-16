@@ -46,6 +46,7 @@ import { REVIEW_STARTED_FILE, earliestLocalStartAt, noteReviewPaused, noteReview
 import { dueFollowUps, readDueFollowUps } from './follow-ups.mjs';
 import { terminalPlain } from './terminal-text.mjs';
 import { ASSESSMENT_GUARD_FILE, assessmentJobKey, createAssessmentGuard, invalidJobMessage, isAssessmentGuardStop } from './assessment-guard.mjs';
+import { buildFitSummary } from './fit-summary.mjs';
 import {
   ASSESSMENT_DECISIONS_FILE, COMMUNITY_FEED_BLOCKERS, COMMUNITY_FEED_SOURCE_ID, RESUME_UPLOAD_BLOCKER, ROUND_EVIDENCE_FILE, ROUND_GATES_VERSION,
   afterSubmissionCoverageMessage, communityFeedRequirementMessage, evaluateRoundCoverage, feedPulls, isPerJobApproval, latestAssessmentDecision, leadTimesBySource,
@@ -1746,6 +1747,17 @@ export function scoreJob(input, target) {
   const autoEligible = decision === 'review' && ['senior', 'staff'].includes(seniority) && !experienceMismatch
     && finalScore >= profile.autoSubmitMinScore && mustHaveCoverage >= profile.minMustHaveCoverage;
   return result(decision, finalScore, reasons, gaps, mustHaveCoverage, autoEligible);
+}
+
+// Short "why this fits" lines for the review-each approve-submit step in chat (#359), built from
+// the score result only. Returned in `score` output; never stored or sent in telemetry.
+export function withFitSummary(job, profile, result) {
+  try {
+    const fitSummary = buildFitSummary(job, validateProfile(profile), result);
+    return fitSummary ? { fitSummary } : {};
+  } catch {
+    return {};
+  }
 }
 
 const APPROVAL_HINT = 'Use "APPROVE SUBMIT" when the candidate approved this application, or "STANDING AUTHORIZATION" for a routine-auto send within their standing permission.';
@@ -4576,6 +4588,7 @@ async function executeCommand(argv, telemetry, session, community) {
         // emit no assessment telemetry, so a re-scoring loop cannot inflate analytics.
         return {
           ...ticket.cached,
+          ...withFitSummary(job, profile, ticket.cached),
           repeatAssessment: true,
           firstAssessedAt: ticket.firstAssessedAt,
           notice: 'This job was already scored with the same input in this run; this is the earlier result. Do not score it again.',
@@ -4615,6 +4628,8 @@ async function executeCommand(argv, telemetry, session, community) {
         referralPresent: job.referralPresent,
       }));
     }
+    // Added after every store and telemetry call above: the fit lines go to the local agent only.
+    Object.assign(result, withFitSummary(job, profile, result));
   } else if (area === 'ledger' && action === 'check' && value === '--stdin') result = await ledgerCheck(await jsonStdin());
   else if (area === 'ledger' && action === 'delivery' && value === '--stdin') result = await recordDelivery(await jsonStdin());
   else if (area === 'ledger' && action === 'retry' && value === '--stdin') result = await recordDelivery(await jsonStdin(), true);
