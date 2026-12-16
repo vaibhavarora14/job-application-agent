@@ -118,7 +118,7 @@ Exit codes: `0` resume_requested · `10` skipped · `11` aborted · `20` timeout
 
 #### Resume → submit (after exit 0)
 
-**Submit if possible** once blockers are cleared and the candidate approved this application (`review-each`) or `routine-auto` covers it. Record a submission only after visible ATS confirmation. Workday phase 1 is the exception: fill My Information, My Experience, and non-sensitive Application Questions, pause for account creation, sign-in, CAPTCHA, legal questions, and voluntary disclosures, and stop on Review. Do not click Submit and do not record a Workday submission. Greenhouse, Ashby, and Lever submit rules are unchanged.
+**Submit if possible** once blockers are cleared and the candidate approved this application (`review-each`) or `routine-auto` covers it. Record a submission only after visible ATS confirmation. Workday is review-each only, even when `routine-auto` is active: plan each page with `scripts/ats/workday-plan.mjs`, hand account creation, sign-in, email codes, CAPTCHA, legal terms and voluntary disclosures to the candidate, stop on Review with the plan's approval message (role, company, `fitSummary.text`), and click Submit only after an explicit **submit** for that same Review page. Record it with approval `"APPROVE SUBMIT"` only after visible confirmation; `ledger add` refuses a Workday entry under `"STANDING AUTHORIZATION"`. Greenhouse, Ashby, and Lever submit rules are unchanged.
 
 ```text
 node scripts/attention-resume-submit.mjs --checklist

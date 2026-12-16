@@ -60,7 +60,7 @@
     "ats": "workday",
     "kind": "fixture",
     "allowSubmit": false,
-    "title": "Workday fixture (fill only, do not submit)"
+    "title": "Workday fixture (stops on Review; no automated submit)"
   },
   {
     "id": "vendor-ashby-embed-demo",

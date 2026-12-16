@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Create Account (Fixture) — Workday-shaped</title>
+  <style>
+    :root { color-scheme: light; --ink: #1c2833; --muted: #5c6b73; --line: #d5dde3; --accent: #0b6e4f; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; background: #f4f7f6; color: var(--ink); }
+    main { max-width: 42rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+    .badge { font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+    h1 { font-size: 1.6rem; margin: 0.4rem 0; }
+    h2 { font-size: 1rem; margin: 0.6rem 0 0; color: var(--muted); font-weight: 500; }
+    h3 { font-size: 1.05rem; margin: 1.2rem 0 0.2rem; }
+    ol[data-automation-id="progressBar"] { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; list-style: none; padding: 0; margin: 0.8rem 0; font-size: 0.78rem; color: var(--muted); }
+    li[data-automation-id="progressBarActiveStep"] { color: var(--accent); font-weight: 600; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    form, .card { background: #fff; border: 1px solid var(--line); padding: 1.1rem; }
+    label, legend { display: block; font-size: 0.9rem; margin: 0.85rem 0 0.3rem; }
+    fieldset { border: 0; padding: 0; margin: 0; }
+    abbr { text-decoration: none; color: #b42318; }
+    input, select, textarea, button[aria-haspopup="listbox"] { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--line); font: inherit; background: #fff; color: var(--ink); text-align: left; }
+    .choice { display: flex; gap: 1rem; }
+    .choice label, label.check { display: flex; gap: 0.4rem; align-items: center; }
+    .choice input, label.check input { width: auto; }
+    .date { display: flex; gap: 0.5rem; max-width: 12rem; }
+    ul[role="listbox"] { list-style: none; margin: 0; padding: 0.2rem 0; border: 1px solid var(--line); background: #fff; }
+    li[role="option"] { padding: 0.4rem 0.65rem; cursor: pointer; }
+    li[role="option"]:hover { background: #eef4f1; }
+    .footer { display: flex; gap: 0.75rem; justify-content: flex-end; }
+    .footer button, .actions button { margin-top: 1.2rem; background: var(--accent); color: #fff; border: 0; padding: 0.7rem 1.1rem; font: inherit; cursor: pointer; }
+    .footer button[data-automation-id="pageFooterBackButton"] { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+    .note, nav { color: var(--muted); font-size: 0.85rem; }
+    .honeypot { position: absolute; left: -10000px; }
+    nav { max-width: 42rem; margin: 0 auto; padding: 0 1.25rem 2rem; }
+    nav a { margin-right: 0.75rem; }
+    dl { display: grid; grid-template-columns: 12rem 1fr; gap: 0.3rem 0.8rem; margin: 0.4rem 0 0; }
+    dt { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main data-fixture="workday" data-automation-id="applyFlowPage">
+    <div class="badge">JobAppAgent owned fixture · Workday-shaped · nothing is sent</div>
+    <a data-automation-id="backToJobPosting" href="./index.html">Back to Job Posting</a>
+    <h2 data-automation-id="jobTitleHeading">Fixture Platform Engineer, Code Review Tools</h2>
+    <ol data-automation-id="progressBar">
+      <li data-automation-id="progressBarActiveStep"><span class="sr-only">current step 1 of 6</span>Create Account/Sign In</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 2 of 6</span>My Information</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 3 of 6</span>My Experience</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 4 of 6</span>Application Questions</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 5 of 6</span>Voluntary Disclosures</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 6 of 6</span>Review</li>
+    </ol>
+    <h1>Create Account</h1>
+    <p class="note">Local fixture. The agent hands account creation to the candidate and never types a password.</p>
+    <form id="workday-create-account" action="#" method="get" novalidate>
+        <ul data-automation-id="passwordRulesList" class="note"><li>Use at least 8 characters</li><li>Include a number</li></ul>
+        <label for="email">Email Address<abbr title="required">*</abbr></label>
+        <input type="text" id="email" name="email" data-automation-id="email" autocomplete="email" aria-required="true" />
+        <label for="password">Password<abbr title="required">*</abbr></label>
+        <input type="password" id="password" name="password" data-automation-id="password" autocomplete="new-password" aria-required="true" />
+        <label for="verifyPassword">Verify New Password<abbr title="required">*</abbr></label>
+        <input type="password" id="verifyPassword" name="verifyPassword" data-automation-id="verifyPassword" autocomplete="new-password" aria-required="true" />
+        <p class="note">To maintain the integrity of our hiring process, each candidate may keep one account. <button type="button" data-automation-id="createAccountExpandButton">Read More</button></p>
+        <label class="check"><input type="checkbox" id="createAccountCheckbox" data-automation-id="createAccountCheckbox" aria-required="true" /> Yes, I have read and consent to the terms and conditions</label>
+        <input type="text" class="honeypot" name="website" id="fixture-honeypot" data-automation-id="beecatcher" tabindex="-1" autocomplete="off" />
+        <div class="footer"><button type="button" data-automation-id="createAccountSubmitButton">Create Account</button></div>
+        <p class="note">Already have an account? <button type="button" data-automation-id="signInLink" data-next="./sign-in.html">Sign In</button></p>
+    </form>
+  </main>
+  <script>
+    document.querySelectorAll("form").forEach((form) => form.addEventListener("submit", (event) => event.preventDefault()));
+    document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => { location.href = button.getAttribute("data-next"); }));
+    document.querySelectorAll('button[aria-haspopup="listbox"]').forEach((button) => {
+      const list = document.getElementById(button.getAttribute("aria-controls"));
+      if (!list) return;
+      button.addEventListener("click", () => { list.hidden = !list.hidden; button.setAttribute("aria-expanded", String(!list.hidden)); });
+      list.querySelectorAll('[role="option"]').forEach((option) => option.addEventListener("click", () => {
+        button.textContent = option.textContent;
+        list.hidden = true;
+        button.setAttribute("aria-expanded", "false");
+      }));
+    });
+  </script>
+</body>
+</html>

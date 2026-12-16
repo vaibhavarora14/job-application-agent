@@ -8,8 +8,9 @@
  * Prefer submit after resume when the DOM is clear (golden-path submit bias).
  * filled ≠ applied until a visible confirmation surface is observed.
  *
- * Workday is fill-only in phase 1: the adapter is recognized, but confirmation
- * is refused and submit is not clicked. Greenhouse, Ashby, and Lever are unchanged.
+ * Workday is review-each only (#195): Submit is clicked only after the
+ * candidate's explicit "submit" for that Review page, and confirmation counts
+ * only after that click. Greenhouse, Ashby, and Lever are unchanged.
  */
 
 import { FIXTURE_HOSTS } from "./apply-url-gate.mjs";
@@ -96,14 +97,23 @@ export const GENERIC_ADAPTER = Object.freeze({
 });
 
 /**
- * Workday phase 1. Fill is tested in scripts/ats/fill-adapters.mjs.
- * Submit is not tested and must not be recorded. The public compare page
- * stays "listed but not yet submitted to or tested".
- * @type {AtsSubmitAdapter & { fillOnly: true, matchPaths: RegExp[] }}
+ * Visible Workday confirmation wording. Fixture-only: the live confirmation
+ * page was not observed (no real application was sent).
+ */
+export const WORKDAY_CONFIRMATION_TEXT = /application (?:was |has been )?submitted|thank you for applying|successfully submitted|we(?:'|’)?ve received your application|your application has been received/i;
+
+/**
+ * Workday phase 2 (#195). Fill and stop-before-Submit are planned by
+ * scripts/ats/fill-adapters.mjs. Submit is review-each only: the agent clicks
+ * Submit only after the candidate replies "submit" to the approval message for
+ * that exact Review page, never under a standing or routine-auto
+ * authorization. Tested on owned fixtures only. The public compare page stays
+ * "listed but not yet submitted to or tested".
+ * @type {AtsSubmitAdapter & { reviewEachOnly: true, matchPaths: RegExp[] }}
  */
 export const WORKDAY_ADAPTER = Object.freeze({
   id: "workday",
-  fillOnly: true,
+  reviewEachOnly: true,
   matchHosts: [
     /(^|\.)myworkdayjobs\.com$/i,
     /(^|\.)myworkday\.com$/i,
@@ -111,9 +121,8 @@ export const WORKDAY_ADAPTER = Object.freeze({
   ],
   matchPaths: [/^\/fixtures\/workday(?:\/|$)/i],
   submitSelectors: [
+    'button[data-automation-id="pageFooterNextButton"]:has-text("Submit")',
     'button[data-action="submit"]',
-    'button[type="submit"]',
-    'button:has-text("Submit")',
   ],
   confirmationSelectors: [],
   confirmationUrlPatterns: [],
@@ -194,8 +203,14 @@ export function detectAbsoluteBlockers(snapshot = {}, options = {}) {
  */
 export function detectConfirmation(snapshot = {}, adapter) {
   const resolved = adapter ?? resolveAtsAdapter(snapshot.pageUrl ?? "");
-  if (resolved.fillOnly) {
-    return { confirmed: false, reason: "fill_only_phase", adapterId: resolved.id, submitted: false };
+  if (resolved.reviewEachOnly) {
+    // Workday confirmation counts only after a Submit click that followed the
+    // candidate's explicit "submit" reply for this Review page.
+    const text = String(snapshot.pageText ?? "");
+    if (snapshot.submitClickedAfterApproval === true && WORKDAY_CONFIRMATION_TEXT.test(text)) {
+      return { confirmed: true, reason: "confirmation_text", adapterId: resolved.id, approval: "APPROVE SUBMIT" };
+    }
+    return { confirmed: false, reason: "awaiting_review_each_submit", adapterId: resolved.id, submitted: false };
   }
   const url = String(snapshot.pageUrl ?? "");
   if (resolved.confirmationUrlPatterns.some((re) => re.test(url))) {
@@ -222,7 +237,7 @@ export function detectConfirmation(snapshot = {}, adapter) {
  */
 export function buildSubmitProbePlan(pageUrl) {
   const adapter = resolveAtsAdapter(pageUrl);
-  if (adapter.fillOnly) {
+  if (adapter.reviewEachOnly) {
     return {
       adapterId: adapter.id,
       submitSelectors: [...adapter.submitSelectors],
@@ -231,11 +246,13 @@ export function buildSubmitProbePlan(pageUrl) {
       confirmationUrlPatterns: adapter.confirmationUrlPatterns.map((re) => re.source),
       clickSubmit: false,
       submitted: false,
+      reviewEachOnly: true,
       notes: [
-        "Workday phase 1: fill is fixture-tested. Stop at Review.",
-        "Do not click Submit. Record nothing as submitted.",
-        "Pause for account creation, sign-in, CAPTCHA, legal, and voluntary disclosures.",
-        "The public compare page still says Workday is not yet submitted to or tested.",
+        "Workday: fill each step with workday-plan and stop on Review.",
+        "Send the review-each message (role, company, fit reasons) and wait for an explicit reply: submit or skip.",
+        "Click Submit only after \"submit\" for this exact Review page. Standing or routine-auto authorization never covers Workday.",
+        "Hand sign-in, account creation, email codes, CAPTCHA, legal, and voluntary disclosures to the candidate.",
+        "Record only after visible confirmation, with approval \"APPROVE SUBMIT\".",
       ],
     };
   }

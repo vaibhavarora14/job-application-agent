@@ -10,13 +10,18 @@ import { loadApplyAllowlist } from "../scripts/ats/apply-url-gate.mjs";
 import {
   WORKDAY_FILL_COVERAGE,
   assertNotLiveWorkdayTenant,
+  buildWorkdayApprovalMessage,
   loadWorkdayFixtures,
   htmlToVisibleText,
+  normalizeApprovalReply,
   planWorkdayFill,
   runWorkdayFixtureFill,
   toAttentionItem,
+  walkWorkdayFill,
+  workdayReviewFingerprint,
 } from "../scripts/ats/fill-adapters.mjs";
-import { detectConfirmation, resolveAtsAdapter } from "../scripts/ats/submit-adapters.mjs";
+import { buildSubmitProbePlan, detectConfirmation, resolveAtsAdapter } from "../scripts/ats/submit-adapters.mjs";
+import { runWorkdayPlanCli } from "../scripts/ats/workday-plan.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const FIXTURE_DIR = join(ROOT, "job-application-agent/fixtures/workday");
@@ -24,12 +29,16 @@ const SITE_FIXTURE_DIR = join(ROOT, "site/public/fixtures/workday");
 const CLI = join(ROOT, "job-application-agent/scripts/job-application.mjs");
 const PROVE = join(ROOT, "job-application-agent/scripts/prove-apply.mjs");
 const FILL_SOURCE = fileURLToPath(new URL("../scripts/ats/fill-adapters.mjs", import.meta.url));
+const PLAN_CLI = join(ROOT, "job-application-agent/scripts/ats/workday-plan.mjs");
 
 const profile = {
   firstName: "Avery",
   lastName: "Quinn",
   email: "avery.quinn@example.com",
   phone: "+1-555-0100",
+  phoneType: "Mobile",
+  heardAbout: "Company Website",
+  previouslyEmployedHere: false,
   location: "Austin, TX",
   streetAddress: "100 Congress Ave",
   country: "United States",
@@ -45,11 +54,33 @@ function valueOf(plan, name) {
   return plan.fills.find((fill) => fill.name === name);
 }
 
-test("workday fill coverage is code-level only and does not claim submit", () => {
+const job = {
+  company: "Fixture Co",
+  role: "Platform Engineer",
+  decision: "apply",
+  fitSummary: {
+    headline: "Strong fit",
+    matched: ["Node.js"],
+    gaps: [],
+    cantCheck: [],
+    text: "**Strong fit**\n- Matches: Node.js, 5+ years backend\n- Gaps: none found",
+  },
+};
+
+function fixturePage(fixtures, file) {
+  const page = fixtures.steps.find((step) => step.url.endsWith(`/${file}`));
+  return { pageUrl: page.url, pageHtml: page.html };
+}
+
+test("workday coverage claims review-each submit on fixtures only", () => {
   assert.equal(WORKDAY_FILL_COVERAGE.fillTested, true);
-  assert.equal(WORKDAY_FILL_COVERAGE.submitTested, false);
+  assert.equal(WORKDAY_FILL_COVERAGE.submitTested, "fixture-only");
+  assert.equal(WORKDAY_FILL_COVERAGE.submitBehindReviewEach, true);
+  assert.equal(WORKDAY_FILL_COVERAGE.routineAutoSubmit, false);
   assert.equal(WORKDAY_FILL_COVERAGE.stopsBeforeSubmit, true);
-  assert.equal(WORKDAY_FILL_COVERAGE.recordsSubmission, false);
+  assert.equal(WORKDAY_FILL_COVERAGE.recordsSubmission, "after-visible-confirmation");
+  assert.ok(WORKDAY_FILL_COVERAGE.fixtureOnly.includes("confirmation"));
+  assert.ok(WORKDAY_FILL_COVERAGE.liveVerified.includes("sign-in-form"));
   assert.equal(WORKDAY_FILL_COVERAGE.publicCompareStatus, "listed-not-submitted-or-tested");
   assert.deepEqual(WORKDAY_FILL_COVERAGE.steps, [
     "my-information",
@@ -83,6 +114,7 @@ test("workday fill tests do not request a live tenant", async () => {
     });
     assert.equal(planned.action, "stop_before_submit");
     assert.equal(planned.submitted, false);
+    assert.equal(planned.clicks.some((click) => click.click), false);
     assert.throws(
       () => runWorkdayFixtureFill(profile, {
         pages: [{ url: "https://vendor.myworkday.com/apply", html: review.html }],
@@ -102,11 +134,14 @@ test("owned workday fixtures stay local and match the site copy", async () => {
     "application-questions-legal.html",
     "application-questions.html",
     "captcha.html",
+    "confirmation.html",
+    "create-account.html",
     "index.html",
     "my-experience.html",
     "my-information.html",
     "review.html",
     "sign-in.html",
+    "verify-email.html",
     "voluntary-disclosures.html",
   ]);
   for (const name of names) {
@@ -115,11 +150,13 @@ test("owned workday fixtures stay local and match the site copy", async () => {
     assert.equal(hosted, html, name);
     assert.equal(/myworkdayjobs\.com|myworkdaysite\.com|myworkday\.com/i.test(html), false, name);
     assert.match(html, /data-fixture="workday"/);
+    assert.match(html, /name="robots" content="noindex"/, name);
+    assert.doesNotMatch(html, /\bfetch\s*\(|XMLHttpRequest|sendBeacon|<form[^>]*action="http/i, name);
   }
 });
 
-test("phase 1 fill walks every Workday step and stops on Review without a submission", () => {
-  const result = runWorkdayFixtureFill(profile, { resolvedBlockers: ["demographic"] });
+test("fill walks every Workday step and stops on Review with the approve-submit message", () => {
+  const result = runWorkdayFixtureFill(profile, { resolvedBlockers: ["demographic"], job });
   assert.equal(result.status, "stopped_before_submit");
   assert.equal(result.submitted, false);
   assert.equal(result.recordSubmission, false);
@@ -136,34 +173,54 @@ test("phase 1 fill walks every Workday step and stops on Review without a submis
   ]);
 
   const info = result.steps[0];
-  assert.equal(valueOf(info, "firstName").value, "Avery");
-  assert.equal(valueOf(info, "lastName").value, "Quinn");
-  assert.equal(valueOf(info, "email").value, profile.email);
-  assert.equal(valueOf(info, "phone").value, profile.phone);
-  assert.equal(valueOf(info, "address").value, "100 Congress Ave");
-  assert.equal(valueOf(info, "city").value, "Austin, TX");
-  assert.equal(valueOf(info, "country").value, "US");
-  assert.equal(valueOf(info, "postalCode").value, "78701");
-  assert.equal(valueOf(info, "linkedin").value, profile.linkedin);
+  assert.equal(valueOf(info, "legalNameSection_firstName").value, "Avery");
+  assert.equal(valueOf(info, "legalNameSection_lastName").value, "Quinn");
+  assert.equal(valueOf(info, "phone-number").value, profile.phone);
+  assert.equal(valueOf(info, "addressSection_addressLine1").value, "100 Congress Ave");
+  assert.equal(valueOf(info, "addressSection_city").value, "Austin");
+  assert.equal(valueOf(info, "addressSection_postalCode").value, "78701");
+  assert.deepEqual(
+    { value: valueOf(info, "country--country").value, action: valueOf(info, "country--country").action, text: valueOf(info, "country--country").optionText },
+    { value: "US", action: "select", text: "United States of America" },
+  );
+  assert.equal(valueOf(info, "addressSection_countryRegion").value, "TX");
+  assert.equal(valueOf(info, "phone-device-type").value, "mobile");
+  assert.equal(valueOf(info, "source--source").value, "company-website");
+  assert.equal(valueOf(info, "previousWorker").value, "no");
+  // Prefilled country phone code and the optional extension are left alone.
+  assert.equal(valueOf(info, "phone-country-code"), undefined);
+  assert.equal(valueOf(info, "phone-extension"), undefined);
 
   const experience = result.steps[1];
   assert.equal(valueOf(experience, "jobTitle").value, "Staff Engineer");
   assert.equal(valueOf(experience, "company").value, "Example Systems");
-  assert.equal(valueOf(experience, "startDate").value, "2020-01-01");
+  assert.equal(experience.fills.find((fill) => fill.selector === "#workExperience-startDate-month").value, "01");
+  assert.equal(experience.fills.find((fill) => fill.selector === "#workExperience-startDate-year").value, "2020");
   assert.equal(valueOf(experience, "school").value, "State University");
-  assert.equal(valueOf(experience, "degree").value, "B.S. Computer Science");
-  assert.equal(valueOf(experience, "resume").action, "upload_canonical_resume");
-  assert.equal("value" in valueOf(experience, "resume"), false);
+  assert.equal(valueOf(experience, "degree").value, "bs");
+  assert.equal(valueOf(experience, "linkedinQuestion").value, profile.linkedin);
+  const resume = experience.fills.find((fill) => fill.action === "upload_canonical_resume");
+  assert.equal(resume.selector, "#resumeUpload");
+  assert.equal(resume.label, "Resume/CV");
+  assert.equal("value" in resume, false);
+  assert.equal(experience.fills.some((fill) => fill.name === "currentlyWorkHere"), false);
 
   const questions = result.steps[2];
-  assert.equal(valueOf(questions, "workAuthorization").value, "yes");
-  assert.equal(valueOf(questions, "sponsorship").value, "no");
-  assert.equal(questions.fills.some((fill) => fill.name === "source"), false);
+  assert.equal(valueOf(questions, "authorizedToWork").value, "yes");
+  assert.equal(valueOf(questions, "requireSponsorship").value, "no");
 
   assert.deepEqual(result.steps[3].fills, []);
-  assert.equal(result.steps[4].action, "stop_before_submit");
+  const review = result.steps[4];
+  assert.equal(review.approval.needed, true);
+  assert.equal(review.approval.status, "awaiting_reply");
+  assert.deepEqual(review.approval.replyOptions, ["submit", "skip"]);
+  assert.match(review.approval.reviewFingerprint, /^wd-review-[0-9a-f]{16}$/);
+  assert.ok(review.approval.message.includes(job.fitSummary.text));
+  assert.match(review.approval.message, /Platform Engineer at Fixture Co/);
   assert.equal(result.clicks.some((click) => click.role === "submit" && click.click), false);
   assert.equal(result.clicks.filter((click) => click.role === "continue" && click.click).length, 3);
+  // Footer buttons are never mistaken for Submit.
+  assert.equal(result.clicks.some((click) => click.role === "submit" && /select files|add another|back/i.test(click.text)), false);
   assert.equal(JSON.stringify(result).includes("Woman"), false);
   assert.equal(JSON.stringify(result).includes("application_submitted"), false);
 });
@@ -199,6 +256,7 @@ test("account creation, sign-in, CAPTCHA, and legal questions use the existing a
   assert.deepEqual(account.fills, []);
   assert.equal(account.clicks.every((click) => click.click === false), true);
   assert.equal(JSON.stringify(account.fills).includes("password"), false);
+  assert.equal(account.step, "create-account");
 
   const stillPaused = planWorkdayFill({
     ...fixtures.createAccount,
@@ -230,6 +288,21 @@ test("account creation, sign-in, CAPTCHA, and legal questions use the existing a
   assert.equal(valueOf(legal, "workAuthorization").value, "yes");
   assert.equal(legal.fills.some((fill) => fill.name === "terms"), false);
   assert.equal(legal.clicks.every((click) => click.click === false), true);
+
+  const verify = planWorkdayFill({ ...fixtures.verifyEmail, pageHtml: fixtures.verifyEmail.html, profile });
+  assert.equal(verify.step, "verify-account");
+  assert.equal(verify.action, "pause");
+  assert.equal(verify.pauseKind, "email-verification");
+  assert.equal(verify.attention.blocker, "mfa");
+  assert.deepEqual(verify.fills, []);
+  assert.equal(verify.clicks.every((click) => click.click === false), true);
+  const verifyResolved = planWorkdayFill({
+    ...fixtures.verifyEmail,
+    pageHtml: fixtures.verifyEmail.html,
+    profile,
+    resolvedBlockers: ["mfa"],
+  });
+  assert.equal(verifyResolved.action, "pause");
 
   const judgment = planWorkdayFill({ ...fixtures.judgment, pageHtml: fixtures.judgment.html, profile });
   assert.equal(judgment.attention.blocker, "judgment");
@@ -267,9 +340,9 @@ test("street address is not copied from a coarse location", () => {
     profile: { ...profile, streetAddress: "", addressLine1: "", location: "Austin, TX" },
   });
   assert.equal(coarse.action, "needs_profile");
-  assert.equal(coarse.fills.some((fill) => fill.name === "address"), false);
-  assert.equal(valueOf(coarse, "city").value, "Austin, TX");
-  assert.ok(coarse.unfilledRequired.some((field) => field.name === "address"));
+  assert.equal(coarse.fills.some((fill) => fill.name === "addressSection_addressLine1"), false);
+  assert.equal(valueOf(coarse, "addressSection_city").value, "Austin");
+  assert.ok(coarse.unfilledRequired.some((field) => field.name === "addressSection_addressLine1"));
   assert.equal(coarse.clicks.every((click) => click.click === false), true);
 
   const line = planWorkdayFill({
@@ -277,8 +350,8 @@ test("street address is not copied from a coarse location", () => {
     pageHtml: info.html,
     profile: { ...profile, streetAddress: "", addressLine1: "100 Congress Ave" },
   });
-  assert.equal(valueOf(line, "address").value, "100 Congress Ave");
-  assert.equal(valueOf(line, "city").value, "Austin, TX");
+  assert.equal(valueOf(line, "addressSection_addressLine1").value, "100 Congress Ave");
+  assert.equal(valueOf(line, "addressSection_city").value, "Austin");
 });
 
 test("negated or sponsorship-only authorization never selects yes", () => {
@@ -358,7 +431,7 @@ test("unclear work authorization pauses instead of guessing", () => {
   assert.equal(plan.action, "pause");
   assert.equal(plan.attention.blocker, "ambiguous-authorization");
   assert.deepEqual(plan.attention.requiredActions, ["provide-authorization"]);
-  assert.equal(plan.fills.some((fill) => fill.name === "workAuthorization"), false);
+  assert.equal(plan.fills.some((fill) => fill.name === "authorizedToWork"), false);
 });
 
 test("visible text strips script and style tags and decodes entities once", () => {
@@ -420,7 +493,7 @@ test("a heading is enough to classify a Workday step", () => {
   assert.equal(plan.submitted, false);
 });
 
-test("workday confirmation text is not a submission and other ATS adapters are unchanged", () => {
+test("workday confirmation counts only after an approved Submit; other ATS adapters are unchanged", () => {
   assert.equal(resolveAtsAdapter("https://acme.wd5.myworkdayjobs.com/en-US/job/Role_R1/apply").id, "workday");
   assert.equal(resolveAtsAdapter("https://jobappagent.com/fixtures/workday/review.html").id, "workday");
   assert.equal(resolveAtsAdapter("https://boards.greenhouse.io/acme/jobs/1").id, "generic");
@@ -432,6 +505,23 @@ test("workday confirmation text is not a submission and other ATS adapters are u
   });
   assert.equal(workday.confirmed, false);
   assert.equal(workday.submitted, false);
+  assert.equal(workday.reason, "awaiting_review_each_submit");
+  const approved = detectConfirmation({
+    pageUrl: "https://jobappagent.com/fixtures/workday/confirmation.html",
+    pageText: "Application Submitted. Thank you for applying.",
+    submitClickedAfterApproval: true,
+  });
+  assert.equal(approved.confirmed, true);
+  assert.equal(approved.approval, "APPROVE SUBMIT");
+  assert.equal(detectConfirmation({
+    pageUrl: "https://jobappagent.com/fixtures/workday/review.html",
+    pageText: "Review",
+    submitClickedAfterApproval: true,
+  }).confirmed, false);
+  const probe = buildSubmitProbePlan("https://jobappagent.com/fixtures/workday/review.html");
+  assert.equal(probe.clickSubmit, false);
+  assert.equal(probe.reviewEachOnly, true);
+  assert.ok(probe.submitSelectors.every((selector) => !/type="submit"/.test(selector)));
   assert.equal(detectConfirmation({
     pageUrl: "https://jobs.ashbyhq.com/x/application-submitted",
   }).confirmed, true);
@@ -471,6 +561,7 @@ test("workday pauses are accepted by attention add and record nothing submitted"
     JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(directory, "cloud-config.json"),
     JOB_APPLICATION_AGENT_SOURCE_COMMUNITY_URL: "http://127.0.0.1:9",
     JOB_APPLICATION_AGENT_TELEMETRY_URL: "http://127.0.0.1:9",
+    JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE: `com.vaibhavarora.job-application-agent.test-${process.pid}-workday-attention`,
   };
   const started = JSON.parse(execFileSync(process.execPath, [CLI, "round", "start", "--stdin"], {
     env,
@@ -478,7 +569,7 @@ test("workday pauses are accepted by attention add and record nothing submitted"
     input: JSON.stringify({ requestedCount: 1 }),
   }));
   const fixtures = loadWorkdayFixtures();
-  const pages = [fixtures.createAccount, fixtures.signIn, fixtures.captcha, fixtures.legal, fixtures.steps[3]];
+  const pages = [fixtures.createAccount, fixtures.signIn, fixtures.verifyEmail, fixtures.captcha, fixtures.legal, fixtures.steps[3]];
   for (const [index, page] of pages.entries()) {
     const plan = planWorkdayFill({ ...page, pageHtml: page.html, profile });
     const item = toAttentionItem(plan, {
@@ -498,4 +589,344 @@ test("workday pauses are accepted by attention add and record nothing submitted"
   const listed = JSON.parse(execFileSync(process.execPath, [CLI, "attention", "list"], { env, encoding: "utf8" }));
   assert.equal(listed.count, pages.length);
   await assert.rejects(readFile(join(directory, "applications.ndjson"), "utf8"));
+});
+
+test("the Start Your Application chooser picks Apply Manually only", () => {
+  const fixtures = loadWorkdayFixtures();
+  const plan = planWorkdayFill({ pageUrl: fixtures.start.url, pageHtml: fixtures.start.html, profile });
+  assert.equal(plan.step, "start-application");
+  assert.equal(plan.action, "start_application");
+  const clicked = plan.clicks.filter((click) => click.click);
+  assert.deepEqual(clicked.map((click) => click.selector), ['[data-automation-id="applyManually"]']);
+  for (const id of ["autofillWithResume", "useMyLastApplication", "applyWithLinkedIn"]) {
+    assert.equal(plan.clicks.find((click) => click.selector.includes(id)).click, false, id);
+  }
+  assert.deepEqual(plan.fills, []);
+});
+
+test("the progress bar names the step and page chrome never drives a pause", () => {
+  const fixtures = loadWorkdayFixtures();
+  for (const page of fixtures.steps) {
+    assert.doesNotMatch(page.html, /data-step=/, page.url);
+  }
+  const info = planWorkdayFill({ ...fixturePage(fixtures, "my-information.html"), profile });
+  // The progress bar says "Create Account/Sign In" and the job title says "Code Review Tools".
+  assert.equal(info.step, "my-information");
+  assert.equal(info.action, "fill");
+  assert.equal(info.attention, null);
+
+  const progressOnly = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/x.html",
+    pageHtml: `<main data-automation-id="applyFlowPage">
+      <h2 data-automation-id="jobTitleHeading">Sign In Experience Engineer</h2>
+      <ol data-automation-id="progressBar">
+        <li data-automation-id="progressBarCompletedStep">Create Account/Sign In</li>
+        <li data-automation-id="progressBarActiveStep"><span>current step 3 of 6</span>My Experience</li>
+        <li data-automation-id="progressBarInactiveStep">Review</li>
+      </ol>
+      <label for="jobTitle">Job Title<abbr title="required">*</abbr></label>
+      <input id="jobTitle" aria-required="true" />
+      <button type="button" data-automation-id="pageFooterNextButton">Save and Continue</button>
+    </main>`,
+    profile,
+  });
+  assert.equal(progressOnly.step, "my-experience");
+  assert.equal(progressOnly.action, "fill");
+  assert.equal(valueOf(progressOnly, "jobTitle").value, "Staff Engineer");
+});
+
+test("the Workday honeypot field is never filled", () => {
+  const fixtures = loadWorkdayFixtures();
+  for (const page of [fixtures.createAccount, fixtures.signIn]) {
+    assert.match(page.html, /data-automation-id="beecatcher"/);
+    const plan = planWorkdayFill({ pageUrl: page.url, pageHtml: page.html, profile, resolvedBlockers: ["authentication"] });
+    assert.equal(plan.fills.some((fill) => /website|beecatcher/i.test(`${fill.name} ${fill.selector}`)), false);
+  }
+  const plan = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html",
+    pageHtml: `<main><h1>My Information</h1>
+      <input data-automation-id="beecatcher" name="website" tabindex="-1" aria-label="Website" />
+      <label for="firstName">First Name *</label><input id="firstName" required />
+      <button type="button" data-automation-id="pageFooterNextButton">Save and Continue</button></main>`,
+    profile: { ...profile, website: "https://example.com" },
+  });
+  assert.equal(plan.action, "fill");
+  assert.deepEqual(plan.fills.map((fill) => fill.selector), ["#firstName"]);
+});
+
+test("listboxes with unseen options ask for the option text, never a guessed value", () => {
+  const html = (button) => `<main><h1>My Information</h1>
+    <label for="country">Country<abbr title="required">*</abbr></label>
+    ${button}
+    <button type="button" data-automation-id="pageFooterNextButton">Save and Continue</button></main>`;
+  const unseen = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html",
+    pageHtml: html('<button type="button" id="country" aria-haspopup="listbox" aria-required="true">Select One</button>'),
+    profile,
+  });
+  assert.equal(unseen.action, "fill");
+  const fill = valueOf(unseen, "country");
+  assert.equal(fill.action, "choose_option");
+  assert.equal(fill.optionText, "United States");
+  assert.match(fill.verify, /no option matches/i);
+
+  const prefilled = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html",
+    pageHtml: html('<button type="button" id="country" aria-haspopup="listbox" aria-required="true">India</button>'),
+    profile: { firstName: "Avery" },
+  });
+  assert.equal(prefilled.action, "fill");
+  assert.deepEqual(prefilled.fills, []);
+
+  const empty = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html",
+    pageHtml: html('<button type="button" id="country" aria-haspopup="listbox" aria-required="true">Select One</button>'),
+    profile: { firstName: "Avery" },
+  });
+  assert.equal(empty.action, "needs_profile");
+  assert.ok(empty.unfilledRequired.some((field) => field.label === "Country"));
+});
+
+test("missing previous-employer, phone type, and source facts pause for the candidate", () => {
+  const fixtures = loadWorkdayFixtures();
+  const plan = planWorkdayFill({
+    ...fixturePage(fixtures, "my-information.html"),
+    profile: { ...profile, previouslyEmployedHere: undefined, phoneType: "", heardAbout: "" },
+  });
+  assert.equal(plan.action, "needs_profile");
+  const labels = plan.unfilledRequired.map((field) => field.label).join(" | ");
+  assert.match(labels, /previously worked/i);
+  assert.match(labels, /phone device type/i);
+  assert.match(labels, /how did you hear/i);
+  assert.equal(plan.fills.some((fill) => fill.name === "previousWorker"), false);
+  assert.equal(plan.clicks.every((click) => click.click === false), true);
+});
+
+test("split month and year dates are filled separately or left for the candidate", () => {
+  const fixtures = loadWorkdayFixtures();
+  for (const start of ["2020-13", "January 2020", ""]) {
+    const plan = planWorkdayFill({
+      ...fixturePage(fixtures, "my-experience.html"),
+      profile: { ...profile, experience: [{ ...profile.experience[0], start }] },
+    });
+    assert.equal(plan.action, "needs_profile", start);
+    assert.equal(plan.fills.some((fill) => /startDate/.test(fill.selector)), false, start);
+  }
+  const full = planWorkdayFill({
+    ...fixturePage(fixtures, "my-experience.html"),
+    profile: { ...profile, experience: [{ ...profile.experience[0], start: "2019-07-15" }] },
+  });
+  assert.equal(full.fills.find((fill) => fill.selector === "#workExperience-startDate-month").value, "07");
+  assert.equal(full.fills.find((fill) => fill.selector === "#workExperience-startDate-year").value, "2019");
+});
+
+test("Workday errors on a page are fixed before moving on", () => {
+  const plan = planWorkdayFill({
+    pageUrl: "https://jobappagent.com/fixtures/workday/my-information.html",
+    pageHtml: `<main><h1>My Information</h1>
+      <div data-automation-id="errorMessage">Postal Code: enter a valid postal code</div>
+      <label for="firstName">First Name *</label><input id="firstName" required />
+      <button type="button" data-automation-id="pageFooterNextButton">Save and Continue</button></main>`,
+    profile,
+  });
+  assert.equal(plan.action, "fix_errors");
+  assert.deepEqual(plan.errors, ["Postal Code: enter a valid postal code"]);
+  assert.equal(plan.clicks.every((click) => click.click === false), true);
+});
+
+test("approval replies count only as exact submit or skip", () => {
+  for (const reply of ["submit", "Submit", " SUBMIT ", "**submit**", "submit.", "`submit`", "“submit”"]) {
+    assert.equal(normalizeApprovalReply(reply), "submit", reply);
+  }
+  for (const reply of ["skip", "Skip!", "**skip**"]) assert.equal(normalizeApprovalReply(reply), "skip", reply);
+  for (const reply of ["yes", "ok", "go ahead", "submit all", "submit it", "sure, submit", "don't submit", "", null, undefined, 1]) {
+    assert.equal(normalizeApprovalReply(reply), null, String(reply));
+  }
+});
+
+test("Review submits only on an explicit submit for the same page", () => {
+  const fixtures = loadWorkdayFixtures();
+  const review = fixturePage(fixtures, "review.html");
+  const fingerprint = workdayReviewFingerprint(review.pageHtml);
+  const plan = (approval, extra = {}) => planWorkdayFill({ ...review, profile, job, approval, ...extra });
+
+  const waiting = plan(undefined);
+  assert.equal(waiting.action, "stop_before_submit");
+  assert.equal(waiting.approval.status, "awaiting_reply");
+  assert.equal(waiting.approval.reviewFingerprint, fingerprint);
+  assert.equal(waiting.clicks.some((click) => click.click), false);
+
+  for (const reply of ["yes", "ok", "looks good", "submit all"]) {
+    const vague = plan({ reply, reviewFingerprint: fingerprint });
+    assert.equal(vague.action, "stop_before_submit", reply);
+    assert.equal(vague.approval.status, "not_explicit", reply);
+    assert.equal(vague.approval.message, "**Platform Engineer at Fixture Co** is not submitted yet. Reply **submit** to send it or **skip** to pass.", reply);
+    assert.equal(vague.clicks.some((click) => click.click), false, reply);
+  }
+
+  const stale = plan({ reply: "submit", reviewFingerprint: "wd-review-0000000000000000" });
+  assert.equal(stale.action, "stop_before_submit");
+  assert.equal(stale.approval.status, "page_changed");
+  assert.match(stale.approval.message, /changed after you looked at it/);
+  assert.equal(plan({ reply: "submit" }).approval.status, "page_changed");
+
+  for (const approval of [
+    { approval: "STANDING AUTHORIZATION", reply: "submit", reviewFingerprint: fingerprint },
+    { mode: "routine-auto", reply: "submit", reviewFingerprint: fingerprint },
+  ]) {
+    const routine = plan(approval);
+    assert.equal(routine.action, "stop_before_submit");
+    assert.equal(routine.approval.status, "review_each_only");
+    assert.equal(routine.clicks.some((click) => click.click), false);
+  }
+
+  const skipped = plan({ reply: "skip", reviewFingerprint: fingerprint });
+  assert.equal(skipped.action, "skip");
+  assert.equal(skipped.clicks.some((click) => click.click), false);
+  assert.equal(skipped.submitted, false);
+
+  const approved = plan({ reply: "submit", reviewFingerprint: fingerprint });
+  assert.equal(approved.action, "submit");
+  assert.equal(approved.submitted, false);
+  assert.equal(approved.recordSubmission, false);
+  const clicked = approved.clicks.filter((click) => click.click);
+  assert.equal(clicked.length, 1);
+  assert.equal(clicked[0].role, "submit");
+  assert.equal(clicked[0].text, "Submit");
+
+  const edited = review.pageHtml.replace("Fixture Engineer</dd>", "Fixture Lead</dd>");
+  assert.notEqual(edited, review.pageHtml);
+  assert.notEqual(workdayReviewFingerprint(edited), fingerprint);
+});
+
+test("a fixture walk submits only after the reply and records only on visible confirmation", () => {
+  const fixtures = loadWorkdayFixtures();
+  const review = fixtures.steps.find((step) => step.url.endsWith("/review.html"));
+  const fingerprint = workdayReviewFingerprint(review.html);
+  const pages = [...fixtures.steps, fixtures.confirmation];
+
+  const unapproved = walkWorkdayFill(pages, profile, { resolvedBlockers: ["demographic"], job });
+  assert.equal(unapproved.status, "stopped_before_submit");
+  assert.equal(unapproved.steps.some((step) => step.step === "confirmation"), false);
+
+  const approved = walkWorkdayFill(pages, profile, {
+    resolvedBlockers: ["demographic"],
+    job,
+    approval: { reply: "submit", reviewFingerprint: fingerprint },
+  });
+  assert.equal(approved.status, "submitted_confirmed");
+  assert.equal(approved.submitted, true);
+  assert.equal(approved.recordSubmission, true);
+  assert.equal(approved.ledgerApproval, "APPROVE SUBMIT");
+  assert.deepEqual(approved.steps.slice(-2).map((step) => step.action), ["submit", "confirmed"]);
+  assert.equal(approved.clicks.filter((click) => click.role === "submit" && click.click).length, 1);
+
+  const noClick = planWorkdayFill({ pageUrl: fixtures.confirmation.url, pageHtml: fixtures.confirmation.html, profile });
+  assert.equal(noClick.action, "confirmation_unverified");
+  assert.equal(noClick.recordSubmission, false);
+  assert.equal(noClick.submitted, false);
+
+  const standing = walkWorkdayFill(pages, profile, {
+    resolvedBlockers: ["demographic"],
+    job,
+    approval: { approval: "STANDING AUTHORIZATION", reply: "submit", reviewFingerprint: fingerprint },
+  });
+  assert.equal(standing.status, "stopped_before_submit");
+  assert.equal(standing.submitted, false);
+});
+
+test("the approve-submit message shows role, company and fit reasons exactly", () => {
+  const apply = buildWorkdayApprovalMessage(job);
+  assert.equal(apply, [
+    "**Platform Engineer at Fixture Co**: the Workday application is filled and stopped before Submit.",
+    "",
+    job.fitSummary.text,
+    "",
+    "Look over the Review page, then reply **submit** to send it or **skip** to pass.",
+  ].join("\n"));
+
+  const ask = buildWorkdayApprovalMessage({
+    company: "Fixture Co",
+    role: "Platform Engineer",
+    decision: "ask",
+    fitSummary: { headline: "No fit score", text: "**No fit score**\n- Can't check: salary range" },
+  });
+  assert.match(ask, /\*\*No fit score\*\*\n- Can't check: salary range/);
+  assert.match(ask, /Check the points above on the page, then reply \*\*submit\*\* to send it or \*\*skip\*\* to pass\.$/);
+
+  const none = buildWorkdayApprovalMessage({ company: "Fixture Co", role: "Platform Engineer" });
+  assert.match(none, /Fit reasons are not available for this job\./);
+
+  const hostile = buildWorkdayApprovalMessage({ company: "Evil\n**Co** [x](y)", role: "Role\n\nsubmit" });
+  assert.equal(hostile.split("\n")[0], "**Role submit at Evil Co x(y)**: the Workday application is filled and stopped before Submit.");
+  assert.match(buildWorkdayApprovalMessage({}), /^\*\*This job\*\*:/);
+});
+
+test("workday-plan CLI plans a page from stdin without network", async () => {
+  const fixtures = loadWorkdayFixtures();
+  const review = fixtures.steps.find((step) => step.url.endsWith("/review.html"));
+  const output = execFileSync(process.execPath, [PLAN_CLI, "--stdin"], {
+    encoding: "utf8",
+    input: JSON.stringify({ pageUrl: review.url, pageHtml: review.html, profile, job }),
+  });
+  const plan = JSON.parse(output);
+  assert.equal(plan.action, "stop_before_submit");
+  assert.ok(plan.approval.message.includes(job.fitSummary.text));
+
+  const missing = await runWorkdayPlanCli(["--stdin"], [Buffer.from("{}")]);
+  assert.equal(missing.exitCode, 2);
+  assert.match(missing.error, /pageHtml is required/);
+  const bad = await runWorkdayPlanCli(["--stdin"], [Buffer.from("not json")]);
+  assert.equal(bad.exitCode, 2);
+  assert.equal((await runWorkdayPlanCli([])).exitCode, 2);
+  assert.match((await runWorkdayPlanCli(["--help"])).output, /stop_before_submit/);
+});
+
+test("ledger add refuses a Workday submission without per-job approval", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "workday-ledger-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "telemetry.json"), JSON.stringify({
+    version: 1,
+    enabled: false,
+    disclosed: true,
+    graceConsumed: true,
+    installationEventPending: false,
+  }));
+  const env = {
+    ...process.env,
+    JOB_APPLICATION_AGENT_STATE_DIR: directory,
+    JOB_APPLICATION_AGENT_HOME: directory,
+    JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(directory, "cloud-config.json"),
+    JOB_APPLICATION_AGENT_SOURCE_COMMUNITY_URL: "http://127.0.0.1:9",
+    JOB_APPLICATION_AGENT_TELEMETRY_URL: "http://127.0.0.1:9",
+    JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE: `com.vaibhavarora.job-application-agent.test-${process.pid}-workday-ledger`,
+  };
+  const entry = (overrides) => ({
+    company: "Fixture Co",
+    role: "Platform Engineer",
+    score: 82,
+    status: "submitted",
+    submittedAt: "2026-12-17T10:00:00Z",
+    answers: {},
+    telemetry: { fieldsFilled: 21, resumeUploaded: true, resumeFieldPresent: true, durationBucket: "2-5m" },
+    ...overrides,
+  });
+  const run = (payload) => {
+    try {
+      return { code: 0, stdout: execFileSync(process.execPath, [CLI, "ledger", "add", "--stdin"], { env, encoding: "utf8", input: JSON.stringify(payload), stdio: ["pipe", "pipe", "pipe"] }) };
+    } catch (error) {
+      return { code: error.status, stderr: String(error.stderr) };
+    }
+  };
+  for (const url of [
+    "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Role_R1",
+    "https://jobappagent.com/fixtures/workday/review.html",
+  ]) {
+    const refused = run(entry({ url, approval: "STANDING AUTHORIZATION" }));
+    assert.equal(refused.code, 1, url);
+    assert.match(refused.stderr, /Workday submit refused: Workday is review-each only/, url);
+  }
+  await assert.rejects(readFile(join(directory, "applications.ndjson"), "utf8"));
+  const allowed = run(entry({ url: "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Role_R2", approval: "APPROVE SUBMIT" }));
+  assert.equal(allowed.code, 0, allowed.stderr);
 });

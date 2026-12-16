@@ -3,53 +3,135 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
   <title>My Information (Fixture) — Workday-shaped</title>
   <style>
     :root { color-scheme: light; --ink: #1c2833; --muted: #5c6b73; --line: #d5dde3; --accent: #0b6e4f; }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; background: #f4f7f6; color: var(--ink); }
-    main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+    main { max-width: 42rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
     .badge { font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
     h1 { font-size: 1.6rem; margin: 0.4rem 0; }
-    form { background: #fff; border: 1px solid var(--line); padding: 1.1rem; }
-    label { display: block; font-size: 0.9rem; margin: 0.85rem 0 0.3rem; }
-    input, select { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--line); font: inherit; }
-    button { margin-top: 1.2rem; background: var(--accent); color: #fff; border: 0; padding: 0.7rem 1.1rem; font: inherit; cursor: pointer; }
-    .note { color: var(--muted); font-size: 0.85rem; }
+    h2 { font-size: 1rem; margin: 0.6rem 0 0; color: var(--muted); font-weight: 500; }
+    h3 { font-size: 1.05rem; margin: 1.2rem 0 0.2rem; }
+    ol[data-automation-id="progressBar"] { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; list-style: none; padding: 0; margin: 0.8rem 0; font-size: 0.78rem; color: var(--muted); }
+    li[data-automation-id="progressBarActiveStep"] { color: var(--accent); font-weight: 600; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    form, .card { background: #fff; border: 1px solid var(--line); padding: 1.1rem; }
+    label, legend { display: block; font-size: 0.9rem; margin: 0.85rem 0 0.3rem; }
+    fieldset { border: 0; padding: 0; margin: 0; }
+    abbr { text-decoration: none; color: #b42318; }
+    input, select, textarea, button[aria-haspopup="listbox"] { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--line); font: inherit; background: #fff; color: var(--ink); text-align: left; }
+    .choice { display: flex; gap: 1rem; }
+    .choice label, label.check { display: flex; gap: 0.4rem; align-items: center; }
+    .choice input, label.check input { width: auto; }
+    .date { display: flex; gap: 0.5rem; max-width: 12rem; }
+    ul[role="listbox"] { list-style: none; margin: 0; padding: 0.2rem 0; border: 1px solid var(--line); background: #fff; }
+    li[role="option"] { padding: 0.4rem 0.65rem; cursor: pointer; }
+    li[role="option"]:hover { background: #eef4f1; }
+    .footer { display: flex; gap: 0.75rem; justify-content: flex-end; }
+    .footer button, .actions button { margin-top: 1.2rem; background: var(--accent); color: #fff; border: 0; padding: 0.7rem 1.1rem; font: inherit; cursor: pointer; }
+    .footer button[data-automation-id="pageFooterBackButton"] { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+    .note, nav { color: var(--muted); font-size: 0.85rem; }
+    .honeypot { position: absolute; left: -10000px; }
+    nav { max-width: 42rem; margin: 0 auto; padding: 0 1.25rem 2rem; }
+    nav a { margin-right: 0.75rem; }
+    dl { display: grid; grid-template-columns: 12rem 1fr; gap: 0.3rem 0.8rem; margin: 0.4rem 0 0; }
+    dt { color: var(--muted); }
   </style>
 </head>
 <body>
-  <main data-step="my-information" data-fixture="workday">
-    <div class="badge">JobAppAgent owned fixture · Workday-shaped · fill only</div>
+  <main data-fixture="workday" data-automation-id="applyFlowPage">
+    <div class="badge">JobAppAgent owned fixture · Workday-shaped · nothing is sent</div>
+    <a data-automation-id="backToJobPosting" href="./index.html">Back to Job Posting</a>
+    <h2 data-automation-id="jobTitleHeading">Fixture Platform Engineer, Code Review Tools</h2>
+    <ol data-automation-id="progressBar">
+      <li data-automation-id="progressBarCompletedStep"><span class="sr-only">step 1 of 6</span>Create Account/Sign In</li>
+      <li data-automation-id="progressBarActiveStep"><span class="sr-only">current step 2 of 6</span>My Information</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 3 of 6</span>My Experience</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 4 of 6</span>Application Questions</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 5 of 6</span>Voluntary Disclosures</li>
+      <li data-automation-id="progressBarInactiveStep"><span class="sr-only">step 6 of 6</span>Review</li>
+    </ol>
     <h1>My Information</h1>
-    <p class="note">Step 1 of 5. Local fixture for profile contact fields.</p>
-    <form id="workday-my-information" action="./my-experience.html" method="get">
-      <label for="firstName">First Name *</label>
-      <input id="firstName" name="firstName" autocomplete="given-name" required />
-      <label for="lastName">Last Name *</label>
-      <input id="lastName" name="lastName" autocomplete="family-name" required />
-      <label for="email">Email *</label>
-      <input id="email" name="email" type="email" autocomplete="email" required />
-      <label for="phone">Phone *</label>
-      <input id="phone" name="phone" type="tel" autocomplete="tel" required />
-      <label for="address">Address Line 1 *</label>
-      <input id="address" name="address" autocomplete="address-line1" required />
-      <label for="city">City *</label>
-      <input id="city" name="city" autocomplete="address-level2" required />
-      <label for="country">Country *</label>
-      <select id="country" name="country" required>
-        <option value="">Select</option>
-        <option value="US">United States</option>
-        <option value="CA">Canada</option>
-        <option value="IN">India</option>
-        <option value="GB">United Kingdom</option>
-      </select>
-      <label for="postalCode">Postal Code *</label>
-      <input id="postalCode" name="postalCode" autocomplete="postal-code" required />
-      <label for="linkedin">LinkedIn</label>
-      <input id="linkedin" name="linkedin" type="url" />
-      <button type="button" data-action="continue" data-automation-id="pageFooterNextButton">Save and Continue</button>
+    <p class="note">Contact details from the candidate's profile.</p>
+    <form id="workday-my-information" action="#" method="get" novalidate>
+        <label for="source--source">How Did You Hear About Us?<abbr title="required">*</abbr></label>
+        <button type="button" id="source--source" aria-haspopup="listbox" aria-expanded="false" aria-controls="source--source--list" aria-required="true" data-automation-id="source--source">Select One</button>
+        <ul id="source--source--list" role="listbox" hidden>
+          <li role="option" data-value="company-website">Company Website</li>
+          <li role="option" data-value="job-board">Job Board</li>
+          <li role="option" data-value="linkedin">LinkedIn</li>
+          <li role="option" data-value="referral">Referral</li>
+        </ul>
+        <fieldset data-automation-id="formField-previousWorker">
+          <legend>Have you previously worked for Fixture Co?<abbr title="required">*</abbr></legend>
+          <div class="choice">
+            <label><input type="radio" name="previousWorker" value="yes" required /> Yes</label>
+            <label><input type="radio" name="previousWorker" value="no" /> No</label>
+          </div>
+        </fieldset>
+        <label for="country--country">Country<abbr title="required">*</abbr></label>
+        <button type="button" id="country--country" aria-haspopup="listbox" aria-expanded="false" aria-controls="country--country--list" aria-required="true" data-automation-id="country--country">Select One</button>
+        <ul id="country--country--list" role="listbox" hidden>
+          <li role="option" data-value="US">United States of America</li>
+          <li role="option" data-value="CA">Canada</li>
+          <li role="option" data-value="IN">India</li>
+          <li role="option" data-value="GB">United Kingdom</li>
+        </ul>
+        <label for="legalNameSection_firstName">First Name<abbr title="required">*</abbr></label>
+        <input type="text" id="legalNameSection_firstName" name="legalNameSection_firstName" data-automation-id="legalNameSection_firstName" autocomplete="given-name" aria-required="true" />
+        <label for="legalNameSection_lastName">Last Name<abbr title="required">*</abbr></label>
+        <input type="text" id="legalNameSection_lastName" name="legalNameSection_lastName" data-automation-id="legalNameSection_lastName" autocomplete="family-name" aria-required="true" />
+        <label for="addressSection_addressLine1">Address Line 1<abbr title="required">*</abbr></label>
+        <input type="text" id="addressSection_addressLine1" name="addressSection_addressLine1" data-automation-id="addressSection_addressLine1" autocomplete="address-line1" aria-required="true" />
+        <label for="addressSection_city">City<abbr title="required">*</abbr></label>
+        <input type="text" id="addressSection_city" name="addressSection_city" data-automation-id="addressSection_city" autocomplete="address-level2" aria-required="true" />
+        <label for="addressSection_countryRegion">State<abbr title="required">*</abbr></label>
+        <button type="button" id="addressSection_countryRegion" aria-haspopup="listbox" aria-expanded="false" aria-controls="addressSection_countryRegion--list" aria-required="true" data-automation-id="addressSection_countryRegion">Select One</button>
+        <ul id="addressSection_countryRegion--list" role="listbox" hidden>
+          <li role="option" data-value="TX">Texas</li>
+          <li role="option" data-value="CA">California</li>
+          <li role="option" data-value="NY">New York</li>
+        </ul>
+        <label for="addressSection_postalCode">Postal Code<abbr title="required">*</abbr></label>
+        <input type="text" id="addressSection_postalCode" name="addressSection_postalCode" data-automation-id="addressSection_postalCode" autocomplete="postal-code" aria-required="true" />
+        <label for="phone-device-type">Phone Device Type<abbr title="required">*</abbr></label>
+        <button type="button" id="phone-device-type" aria-haspopup="listbox" aria-expanded="false" aria-controls="phone-device-type--list" aria-required="true" data-automation-id="phone-device-type">Select One</button>
+        <ul id="phone-device-type--list" role="listbox" hidden>
+          <li role="option" data-value="mobile">Mobile</li>
+          <li role="option" data-value="home">Home</li>
+          <li role="option" data-value="work">Work</li>
+        </ul>
+        <label for="phone-country-code">Country Phone Code<abbr title="required">*</abbr></label>
+        <button type="button" id="phone-country-code" aria-haspopup="listbox" aria-expanded="false" aria-controls="phone-country-code--list" aria-required="true" data-automation-id="phone-country-code">United States of America (+1)</button>
+        <ul id="phone-country-code--list" role="listbox" hidden>
+          <li role="option" data-value="us">United States of America (+1)</li>
+          <li role="option" data-value="in">India (+91)</li>
+        </ul>
+        <label for="phone-number">Phone Number<abbr title="required">*</abbr></label>
+        <input type="tel" id="phone-number" name="phone-number" data-automation-id="phone-number" autocomplete="tel-national" aria-required="true" />
+        <label for="phone-extension">Phone Extension</label>
+        <input type="text" id="phone-extension" name="phone-extension" data-automation-id="phone-extension" />
+        <div class="footer">
+          <button type="button" data-automation-id="pageFooterBackButton" data-next="./create-account.html">Back</button>
+          <button type="button" data-automation-id="pageFooterNextButton" data-next="./my-experience.html">Save and Continue</button>
+        </div>
     </form>
   </main>
+  <script>
+    document.querySelectorAll("form").forEach((form) => form.addEventListener("submit", (event) => event.preventDefault()));
+    document.querySelectorAll("[data-next]").forEach((button) => button.addEventListener("click", () => { location.href = button.getAttribute("data-next"); }));
+    document.querySelectorAll('button[aria-haspopup="listbox"]').forEach((button) => {
+      const list = document.getElementById(button.getAttribute("aria-controls"));
+      if (!list) return;
+      button.addEventListener("click", () => { list.hidden = !list.hidden; button.setAttribute("aria-expanded", String(!list.hidden)); });
+      list.querySelectorAll('[role="option"]').forEach((option) => option.addEventListener("click", () => {
+        button.textContent = option.textContent;
+        list.hidden = true;
+        button.setAttribute("aria-expanded", "false");
+      }));
+    });
+  </script>
 </body>
 </html>
