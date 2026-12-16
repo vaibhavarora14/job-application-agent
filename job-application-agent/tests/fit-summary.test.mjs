@@ -128,7 +128,9 @@ test('ask jobs say what needs checking; skip and exclude jobs get no fit lines',
   const ask = summaryFor({ eligibility: 'unclear' });
   assert.equal(ask.headline, 'Not scored yet');
   assert.deepEqual(ask.matched, []);
-  assert.equal(ask.text, '**Not scored yet**\nNeeds your check\n- Work eligibility or authorization needs candidate confirmation');
+  assert.equal(ask.text, '**Not scored yet**\nNeeds your check\n- Work authorization: confirm you can take this job');
+  assert.deepEqual(summaryFor({ postingStatus: 'unclear' }).gaps, ['Posting: check it is still open']);
+  assert.deepEqual(summaryFor({ mustHaves: [{ requirement: 'Go', status: 'unclear' }] }).gaps, ['Some must-haves still need checking against your résumé']);
   assert.equal(summaryFor({ seniority: 'junior' }), undefined);
   assert.equal(summaryFor({ postingStatus: 'closed' }), undefined);
   assert.equal(buildFitSummary(job, target, null), null);

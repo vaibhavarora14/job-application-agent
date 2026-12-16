@@ -52,6 +52,21 @@ function mustHaveRows(job) {
     .filter((item) => item.name);
 }
 
+// `ask` gaps from `score`, said to the candidate. Unknown wording passes through as one short line.
+const ASK_LINES = [
+  [/^Work eligibility or authorization/i, 'Work authorization: confirm you can take this job'],
+  [/^Posting status or application channel/i, 'Posting: check it is still open'],
+  [/^Work mode or location/i, 'Work mode or location is not stated'],
+  [/^Seniority is outside the candidate target: unspecified/i, 'Level is not stated in the posting'],
+  [/^Structured must-have evidence is missing/i, 'Must-haves were not compared with your résumé'],
+  [/^One or more must-have requirements need evidence/i, 'Some must-haves still need checking against your résumé'],
+];
+
+function askLine(gap) {
+  const known = ASK_LINES.find(([pattern]) => pattern.test(gap));
+  return known ? known[1] : fragment(gap, 120);
+}
+
 /**
  * Returns { headline, matched, gaps, cantCheck, text } for a `review` or `ask` decision (the only
  * decisions that can reach an approve-submit step), or null for anything else.
@@ -66,7 +81,7 @@ export function buildFitSummary(job, profile, result) {
 
   if (result.decision === 'ask') {
     // An `ask` job has no score yet: say what still needs the candidate, nothing more.
-    for (const gap of resultGaps) gaps.push(fragment(gap, 120));
+    for (const gap of resultGaps) gaps.push(askLine(gap));
     return finish({ headline: 'Not scored yet', matched, gaps, cantCheck, gapsTitle: 'Needs your check' });
   }
 
