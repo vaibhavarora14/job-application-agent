@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.8.18 — 17 Dec 2026
+
 - **Skill/CLI: the review-each approve-submit message shows why the job fits (#359).** `score` returns `fitSummary` for `review` and `ask` jobs: a few short lines (*Why it fits*, *Gaps*, and *Can't check* when your pay minimum can't be compared) built only from the existing score result, with `text` ready to show. Role, location and experience gaps are never folded away, and posting text can't add links or formatting. SKILL.md (all three copies) tells the agent to show it unchanged when asking the candidate to submit or skip. No model call, no new telemetry, nothing stored; résumé evidence is never included.
 
 ## 3.8.17 — 12 Dec 2026
