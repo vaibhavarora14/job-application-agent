@@ -267,7 +267,6 @@ button, input { font: inherit; }
 .dashboard-metrics strong { font-size: clamp(3rem, 6vw, 4.75rem); line-height: .9; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
 .dashboard-metrics span { color: var(--text); font-size: .9rem; }
 .dashboard-grid { margin-top: .8rem; display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
-.dashboard-grid-execution { grid-template-columns: minmax(0, 1.55fr) minmax(18rem, .7fr); }
 .dashboard-panel { min-width: 0; padding: 1.6rem; border: 1px solid var(--hair); border-radius: .75rem; background: var(--surface); }
 .panel-heading { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
 .panel-heading h2, .panel-heading h3 { margin: 0 0 .3rem; color: var(--ink); font: 600 1.125rem/1.3 var(--font-body), sans-serif; }
@@ -290,12 +289,6 @@ button, input { font: inherit; }
 .period-toggle button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-deep); }
 .backfill-note { margin: 1rem 0 0; color: var(--muted); font-size: .8rem; }
 .backfill-note strong { color: var(--ink); }
-.outcome-panel { display: flex; flex-direction: column; }
-.outcome-number { margin: 2.5rem 0 .3rem; font-size: 4rem; line-height: 1; letter-spacing: -.055em; }
-.outcome-panel > p { color: var(--text); }
-.outcome-list { margin-top: auto; display: flex; flex-wrap: wrap; gap: .6rem 1rem; color: var(--muted); font-size: .78rem; }
-.outcome-list span { display: flex; align-items: center; gap: .4rem; }
-.outcome-list i { width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent); }
 .leaderboard { min-height: 14rem; margin-top: 1.4rem; }
 .leaderboard-row { padding: .65rem 0; display: grid; grid-template-columns: minmax(6rem, .8fr) minmax(5rem, 1.6fr) auto; align-items: center; gap: .7rem; }
 .leaderboard-label { overflow: hidden; font-size: .82rem; font-weight: 650; text-transform: capitalize; text-overflow: ellipsis; white-space: nowrap; }
@@ -358,7 +351,6 @@ footer a:hover { color: var(--ink); }
   .dashboard-hero { grid-template-columns: 1fr; gap: 1.5rem; }
   .dashboard-hero-meta { justify-items: start; }
   .dashboard-section-heading { grid-template-columns: 1fr; gap: 1rem; }
-  .dashboard-grid-execution { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 48rem) {

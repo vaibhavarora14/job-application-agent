@@ -319,7 +319,7 @@ test("server-renders the branded community dashboard", async () => {
   assert.doesNotMatch(html, /Evidence at a glance|Current adoption and verified execution|lifetime cumulative totals/i);
   assert.doesNotMatch(html, /Live feed resting|is resting|of — verified/);
   assert.doesNotMatch(html, /Active installations · last 30 days|Active installation.*last 30 days/i);
-  assert.doesNotMatch(html, /Activity over time, with outcomes kept in context|Verified submissions by day|Outcome coverage/);
+  assert.doesNotMatch(html, /Verified activity over time|Verified submissions by day|Outcome coverage|reported outcome/i);
   assert.doesNotMatch(html, /Where the work is concentrated|Role levels discovered|Waiting for enough privacy-safe data/);
   assert.ok((html.match(/Waiting for verified activity\./g) ?? []).length <= 1);
   assert.match(html, /How the evidence is counted/);
