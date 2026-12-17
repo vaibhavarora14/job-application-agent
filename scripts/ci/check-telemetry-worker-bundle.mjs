@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const WORKER_ENTRY = join(ROOT, 'telemetry-worker/src/worker.mjs');
-const WRANGLER_VERSION = '4.151.3';
+const WRANGLER_VERSION = '4.171.0';
 export const WRANGLER_MIN_NODE_MAJOR = 22;
 const STATIC_NODE_CRYPTO = /\b(?:from|import)\s*(?:\(\s*)?['"]node:crypto['"]/;
 const RELATIVE_IMPORT = /\bimport\s+(?:[^'"\n]+from\s*)?['"](\.[^'"]+)['"]/g;
@@ -95,7 +95,7 @@ async function main() {
   const graphOnly = process.argv.includes('--graph-only');
   await assertWorkerGraphHasNoStaticNodeCrypto();
   if (graphOnly) return;
-  // wrangler@4.151.3 (and miniflare / kv-asset-handler) require Node >= 22. Do not
+  // wrangler@4.171.0 (and miniflare / kv-asset-handler) require Node >= 22. Do not
   // invoke it from `npm run check`, which the CLI high-risk matrix runs on Node 20.
   if (!wranglerDryRunSupported()) {
     process.stderr.write(`Skipping wrangler deploy --dry-run: Node ${process.version} < ${WRANGLER_MIN_NODE_MAJOR} (wrangler@${WRANGLER_VERSION} requires Node >= ${WRANGLER_MIN_NODE_MAJOR}).\n`);

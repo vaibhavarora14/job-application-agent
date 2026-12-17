@@ -22,8 +22,8 @@ ORDER BY unique_contributing_systems DESC, sources.last_contributed_at DESC;
 Execute a reviewed statement with the pinned Wrangler version:
 
 ```text
-npx --yes wrangler@4.122.0 d1 execute job-application-agent-public-stats-staging --remote --config telemetry-worker/wrangler.jsonc --env staging --command "<SQL>"
-npx --yes wrangler@4.122.0 d1 execute job-application-agent-public-stats --remote --config telemetry-worker/wrangler.jsonc --command "<SQL>"
+npx --yes wrangler@4.171.0 d1 execute job-application-agent-public-stats-staging --remote --config telemetry-worker/wrangler.jsonc --env staging --command "<SQL>"
+npx --yes wrangler@4.171.0 d1 execute job-application-agent-public-stats --remote --config telemetry-worker/wrangler.jsonc --command "<SQL>"
 ```
 
 ## Publish a pending source
