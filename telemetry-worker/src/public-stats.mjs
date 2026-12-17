@@ -23,26 +23,30 @@ const LIFETIME_COLUMNS = new Set([
 const STALE_SECONDS = 3600;
 
 /** Seconds until the next UTC week (Monday) or calendar-month start, whichever comes first. */
-export function secondsUntilPeriodRollover(now = new Date()) {
+function nextPeriodRollover(now) {
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
   while (next.getUTCDay() !== 1 && next.getUTCDate() !== 1) next.setUTCDate(next.getUTCDate() + 1);
-  return Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 1000));
+  return next;
+}
+
+export function secondsUntilPeriodRollover(now = new Date()) {
+  return Math.max(1, Math.ceil((nextPeriodRollover(now).getTime() - now.getTime()) / 1000));
 }
 
 /**
  * Shared-cache lifetime that never crosses a week or month rollover, so a cached payload
  * cannot keep showing the previous period as the current one after the boundary.
  */
-export function publicStatsCacheControl(now = new Date()) {
+export function publicStatsCacheControl(now = new Date(), maxFreshSeconds = CACHE_SECONDS) {
   const untilRollover = secondsUntilPeriodRollover(now);
-  const fresh = Math.min(CACHE_SECONDS, untilRollover);
+  const fresh = Math.max(1, Math.min(CACHE_SECONDS, maxFreshSeconds, untilRollover));
   const stale = Math.max(0, Math.min(STALE_SECONDS, untilRollover - fresh));
   return `public, max-age=${Math.min(60, fresh)}, s-maxage=${fresh}, stale-while-revalidate=${stale}`;
 }
 
-function responseHeaders(now = new Date()) {
+function responseHeaders(now = new Date(), maxFreshSeconds = CACHE_SECONDS) {
   return {
-    'cache-control': publicStatsCacheControl(now),
+    'cache-control': publicStatsCacheControl(now, maxFreshSeconds),
     'content-type': 'application/json; charset=utf-8',
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
@@ -336,6 +340,40 @@ export async function buildPublicStats(db, now = new Date()) {
   };
 }
 
+/** The cron rewrites the snapshot every 30 minutes; allow one missed tick before rebuilding from D1. */
+export const SNAPSHOT_MAX_AGE_SECONDS = 45 * 60;
+
+/**
+ * True when a snapshot built at `generatedAt` can still be served at `now`: it is recent and
+ * no week or month rollover has happened since, so its "current period" is still current.
+ */
+export function isSnapshotServable(generatedAt, now = new Date()) {
+  const built = new Date(generatedAt);
+  if (!Number.isFinite(built.getTime())) return false;
+  const ageMs = now.getTime() - built.getTime();
+  if (ageMs < 0 || ageMs > SNAPSHOT_MAX_AGE_SECONDS * 1000) return false;
+  return now.getTime() < nextPeriodRollover(built).getTime();
+}
+
+/**
+ * Serve the cron-built KV snapshot when it is fresh, so a cache miss costs one KV read
+ * instead of a full set of D1 aggregate queries (hosted #73: stay inside the D1 free tier).
+ */
+async function freshSnapshotResponse(env, now = new Date()) {
+  if (!env.LIVE_JOBS_SNAPSHOT?.get) return null;
+  try {
+    const snapshot = await env.LIVE_JOBS_SNAPSHOT.get(PUBLIC_STATS_SNAPSHOT_KEY);
+    if (!snapshot) return null;
+    const { generatedAt } = JSON.parse(snapshot);
+    if (!isSnapshotServable(generatedAt, now)) return null;
+    // Cache only for what is left of the 45-minute window, so served data is never older than that.
+    const remaining = Math.floor(SNAPSHOT_MAX_AGE_SECONDS - (now.getTime() - new Date(generatedAt).getTime()) / 1000);
+    return new Response(snapshot, { status: 200, headers: { ...responseHeaders(now, remaining), 'x-public-stats-source': 'snapshot' } });
+  } catch {
+    return null; /* Fall through to D1 on any KV or parse problem. */
+  }
+}
+
 export async function publicStatsResponse(request, env) {
   if (request.method !== 'GET') return new Response(JSON.stringify({ error: 'method_not_allowed' }), { status: 405, headers: responseHeaders() });
   if (!env.PUBLIC_STATS_DB?.prepare) {
@@ -345,11 +383,17 @@ export async function publicStatsResponse(request, env) {
   const cacheKey = new Request(request.url, { method: 'GET' });
   const cached = cache ? await cache.match(cacheKey) : null;
   if (cached) return cached;
+  const fresh = await freshSnapshotResponse(env);
+  if (fresh) {
+    rememberLastGood(cacheKey.url, fresh);
+    if (cache) await cache.put(cacheKey, fresh.clone());
+    return fresh;
+  }
   try {
     if (!env.PUBLIC_STATS_DB?.prepare) throw new Error('Public aggregate store is not configured.');
     const now = new Date();
     const stats = await buildPublicStats(env.PUBLIC_STATS_DB, now);
-    const result = new Response(JSON.stringify(stats), { status: 200, headers: responseHeaders(now) });
+    const result = new Response(JSON.stringify(stats), { status: 200, headers: { ...responseHeaders(now), 'x-public-stats-source': 'd1' } });
     rememberLastGood(cacheKey.url, result);
     if (cache) await cache.put(cacheKey, result.clone());
     return result;
