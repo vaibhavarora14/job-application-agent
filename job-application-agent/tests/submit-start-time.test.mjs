@@ -3,14 +3,14 @@
 // job. The fallback is read-only (no start is emitted or recorded) and adds no telemetry property.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assessmentJobKey } from '../scripts/assessment-guard.mjs';
-import { earliestLocalStartAt, noteReviewStarted } from '../scripts/started-without-outcome.mjs';
+import { earliestLocalStartAt, jobNameKey, noteReviewStarted } from '../scripts/started-without-outcome.mjs';
 import { telemetryApplicationSubmitted } from '../scripts/job-application.mjs';
 import { jobIdentity } from '../scripts/telemetry-schema.mjs';
 
@@ -194,4 +194,61 @@ test('score, form open, then ledger add counts the job as started exactly once, 
   await ledgerAdd(env);
   assert.notEqual(events(captured, 'application_submitted')[0].properties.durationBucket, 'unknown');
   assert.equal(events(captured, 'application_started').length, 1);
+});
+
+// #390: a company-site job scored on its careers listing URL and submitted on a different apply
+// URL had no record under the submit URL, so the bucket was "unknown".
+const LISTING = 'https://careers.acme.example.com/jobs/390-engineer';
+const APPLY = 'https://careers.acme.example.com/apply/390';
+
+test('earliestLocalStartAt matches a job scored on another URL by company + role (#390)', () => {
+  const nameKey = jobNameKey('Acme', 'Engineer');
+  // A decision on the listing URL (an `ask` decision writes no review record), with its name key.
+  const decisions = { version: 1, jobs: { [assessmentJobKey({ url: LISTING })]: { decision: 'ask', score: 74, at: at(4), nameKey } } };
+  assert.equal(earliestLocalStartAt({ decisions, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), at(4));
+  // Case and spacing follow the score identity.
+  assert.equal(earliestLocalStartAt({ decisions, url: APPLY, company: ' acme ', role: 'ENGINEER', endedAt: at(20) }), at(4));
+  // A review record on the listing URL carries company + title, so older state works too.
+  const started = noteReviewStarted({ version: 1, jobs: {} }, { url: LISTING, company: 'Acme', title: 'Engineer' }, at(2));
+  assert.equal(earliestLocalStartAt({ started, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), at(2));
+  // A different role, a missing role, or a decision recorded before #390 (no nameKey) never matches.
+  assert.equal(earliestLocalStartAt({ decisions, url: APPLY, company: 'Acme', role: 'Designer', endedAt: at(20) }), null);
+  assert.equal(earliestLocalStartAt({ decisions, url: APPLY, company: 'Acme', role: '', endedAt: at(20) }), null);
+  const legacy = { version: 1, jobs: { [assessmentJobKey({ url: LISTING })]: { decision: 'ask', score: 74, at: at(4) } } };
+  assert.equal(earliestLocalStartAt({ decisions: legacy, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), null);
+  // Times after the submit are ignored.
+  assert.equal(earliestLocalStartAt({ decisions, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(3) }), null);
+});
+
+test('the #390 fallback keeps the old order and prefers the most recent same-name job', () => {
+  const nameKey = jobNameKey('Acme', 'Engineer');
+  const older = 'https://careers.acme.example.com/jobs/100-engineer';
+  const decisions = { version: 1, jobs: {
+    [assessmentJobKey({ url: older })]: { decision: 'review', score: 80, at: at(-600), nameKey },
+    [assessmentJobKey({ url: LISTING })]: { decision: 'ask', score: 74, at: at(5), nameKey },
+  } };
+  // An older posting with the same company + role must not stretch this submit's duration.
+  assert.equal(earliestLocalStartAt({ decisions, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), at(5));
+  // The submit URL's own record still wins, even when another URL matches by name.
+  const own = { version: 1, jobs: { ...decisions.jobs, [assessmentJobKey({ url: APPLY })]: { decision: 'review', score: 80, at: at(9), nameKey } } };
+  assert.equal(earliestLocalStartAt({ decisions: own, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), at(9));
+  // A job scored without a URL (the plain company + role key) still comes first.
+  const byName = noteReviewStarted({ version: 1, jobs: {} }, { company: 'Acme', title: 'Engineer' }, at(1));
+  assert.equal(earliestLocalStartAt({ started: byName, decisions, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), at(1));
+});
+
+test('score on a listing URL, then ledger add on a different apply URL, gets a real duration (#390)', async (t) => {
+  const { directory, captured, env } = await telemetryEnv(t);
+  const scored = await runCli(['score', '--stdin'], { ...posting, source: 'company', url: LISTING }, env);
+  assert.equal(scored.code, 0, scored.stderr);
+  const stored = JSON.parse(await readFile(join(directory, 'assessment-decisions.json'), 'utf8'));
+  const record = stored.jobs[assessmentJobKey({ url: LISTING })];
+  assert.equal(record.nameKey, jobNameKey('Acme', 'Engineer'));
+  assert.doesNotMatch(JSON.stringify(stored), /Acme|Engineer/i, 'only key hashes are stored, never the company or title text');
+  const added = await runCli(['ledger', 'add', '--stdin'], { ...entry, id: 'acme-engineer-390', url: APPLY, source: 'company', telemetry: fill }, env);
+  assert.equal(added.code, 0, added.stderr);
+  const [submitted] = events(captured, 'application_submitted');
+  assert.equal(submitted.properties.ats, 'company');
+  assert.notEqual(submitted.properties.durationBucket, 'unknown');
+  assert.equal(events(captured, 'application_started').length, 0, 'the fallback never emits a start');
 });

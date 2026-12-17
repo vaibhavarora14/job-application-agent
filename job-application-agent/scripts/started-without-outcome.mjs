@@ -97,6 +97,12 @@ export function startedWithoutOutcomeWarning(summary) {
  * score decision time (assessment-decisions.json, written for every decision), whichever is earliest
  * and not after `endedAt`. When the job's URL has a record, only that record is used; company + role
  * is only a fallback for a job scored without a URL (the same identity `score` uses).
+ * #390: a job is often scored on one URL (a careers listing, or another board) and submitted on
+ * another (the company site's apply page), so the submit URL has no record. Then, after a job
+ * scored without a URL, a job scored on another URL with the same company + role counts (both must
+ * be set): review records carry their company and title, decision records a `nameKey` (the
+ * company + title key hash; only decisions recorded from this fix on carry it). When several match,
+ * the most recently started one is used, so an older same-title posting can't inflate the duration.
  * A review batch's staging time is deliberately not used: it comes after the form is filled, so it
  * would understate the duration. Returns null when no local time exists, so the bucket stays
  * `unknown` (never a made-up `under-1s`).
@@ -122,6 +128,39 @@ export function earliestLocalStartAt({ started = null, decisions = null, url = n
   // without a URL, so a same-title requisition scored earlier can't inflate this job's duration.
   const urlKey = assessmentJobKey({ url });
   const hasUrlRecord = Boolean(urlKey && (started?.jobs?.[urlKey] || decisions?.jobs?.[urlKey]));
-  const earliest = hasUrlRecord ? earliestFor(urlKey) : earliestFor(assessmentJobKey({ company, title: role }));
+  let earliest;
+  if (hasUrlRecord) earliest = earliestFor(urlKey);
+  else {
+    earliest = earliestFor(assessmentJobKey({ company, title: role }));
+    if (earliest == null) earliest = sameNameOtherUrlStart({ started, decisions, company, role, earliestFor });
+  }
   return earliest == null ? null : new Date(earliest).toISOString();
+}
+
+const hasText = (value) => typeof value === 'string' && value.trim() !== '';
+
+/** Key hash of a job's company + title, or null unless both are set (#390). */
+export function jobNameKey(company, title) {
+  return hasText(company) && hasText(title) ? assessmentJobKey({ company, title }) : null;
+}
+
+// #390: the start of the most recently started job scored on another URL with the same company +
+// role, or null. Only records scored with a URL are looked at (a job scored without one is the
+// plain company + role key above).
+function sameNameOtherUrlStart({ started, decisions, company, role, earliestFor }) {
+  const nameKey = jobNameKey(company, role);
+  if (!nameKey) return null;
+  const keys = new Set();
+  for (const [key, record] of Object.entries(started?.jobs && typeof started.jobs === 'object' ? started.jobs : {})) {
+    if (key !== nameKey && hasText(record?.url) && jobNameKey(record.company, record.title) === nameKey) keys.add(key);
+  }
+  for (const [key, record] of Object.entries(decisions?.jobs && typeof decisions.jobs === 'object' ? decisions.jobs : {})) {
+    if (key !== nameKey && record?.nameKey === nameKey) keys.add(key);
+  }
+  let latest = null;
+  for (const key of keys) {
+    const start = earliestFor(key);
+    if (start != null && (latest == null || start > latest)) latest = start;
+  }
+  return latest;
 }
