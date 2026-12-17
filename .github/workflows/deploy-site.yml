@@ -81,12 +81,12 @@ jobs:
           printf '%s' "$sitemap_xml" | grep -Fq 'https://jobappagent.com/jobs'
           community_html="$(curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 2 --retry-max-time 30 "$SITE_WORKER_URL/community-view")"
           home_html="$(curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 2 --retry-max-time 30 "$SITE_WORKER_URL/")"
-          # Post-#98 founding-reservation CTA (community-view nav + homepage offer).
-          printf '%s' "$community_html" | grep -Fq 'Reserve for $49'
-          printf '%s' "$home_html" | grep -Fq 'Founding reservation · $49'
+          # #414: free Cloud waitlist first, $49 founding offer credited as 3 months of Pro.
+          printf '%s' "$community_html" | grep -Fq 'Join waitlist'
+          printf '%s' "$home_html" | grep -Fq 'Join the free Cloud waitlist'
+          printf '%s' "$home_html" | grep -Fq '$49 = 3 months of Pro'
           printf '%s' "$home_html" | grep -Fq 'Reserve for $49'
-          printf '%s' "$home_html" | grep -Fq 'Reserve founding access'
-          printf '%s' "$home_html" | grep -Fq 'Founding reservation open'
+          printf '%s' "$home_html" | grep -Fq 'Free Cloud waitlist live; founding offer available'
           printf '%s' "$home_html" | grep -Fq 'COMING SOON'
           printf '%s' "$home_html" | grep -Fq 'Cloud access'
           printf '%s' "$home_html" | grep -Fq 'Smarter agent on cloud:'

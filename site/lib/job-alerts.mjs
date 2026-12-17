@@ -185,7 +185,7 @@ function cleanLabel(value, fallback) {
   return trimmed || fallback;
 }
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -214,7 +214,7 @@ function listUnsubscribeHeaders(oneClickUrl) {
 const SANS = "'DM Sans', system-ui, sans-serif";
 const WORDMARK = "'Libre Baskerville', 'DM Sans', system-ui, sans-serif";
 
-function emailDocument(body) {
+export function emailDocument(body) {
   return [
     "<!DOCTYPE html>",
     '<html lang="en"><head><meta charset="utf-8">',

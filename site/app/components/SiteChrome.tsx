@@ -1,6 +1,5 @@
 import Link from "./SiteLink";
 import type { ReactNode } from "react";
-import { FoundingCheckout } from "./FoundingCheckout";
 
 function primaryNavLinks(community: boolean): ReactNode {
   if (community) {
@@ -22,7 +21,7 @@ export function SiteHeader({
   foundingCta = true,
 }: {
   community?: boolean;
-  /** When false, omit Reserve for $49 (+ GST note). Used on /jobs* surfaces. */
+  /** When false, omit the Join waitlist button. Used on /jobs* and legal surfaces. */
   foundingCta?: boolean;
 }) {
   return <>
@@ -37,7 +36,7 @@ export function SiteHeader({
         </Link>
         <div className="nav-links">
           {primaryNavLinks(community)}
-          {foundingCta ? <FoundingCheckout compact /> : null}
+          {foundingCta ? <Link className="button button-small button-secondary nav-cta" href={community ? "https://jobappagent.com/#waitlist" : "/#waitlist"}>Join waitlist</Link> : null}
         </div>
         {/* Menu disclosure on every page below 64rem (nav links are hidden there). */}
         <details className="site-mobile-menu">

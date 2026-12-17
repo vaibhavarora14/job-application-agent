@@ -32,6 +32,26 @@ const DISTINCT_ID_KEY = "jaa_ph_distinct_id";
 let pageleaveSentKey = null;
 
 /**
+ * `$current_url` without secrets: drops the hash and any query parameter whose
+ * name contains "token" (waitlist confirm and unsubscribe links). UTMs stay.
+ *
+ * @param {string} href
+ */
+export function landingCaptureHref(href) {
+  if (typeof href !== "string" || !href) return href;
+  try {
+    const url = new URL(href);
+    for (const key of [...url.searchParams.keys()]) {
+      if (/token/i.test(key)) url.searchParams.delete(key);
+    }
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return href.split(/[?#]/)[0];
+  }
+}
+
+/**
  * @returns {string}
  */
 export function getOrCreateAnonymousDistinctId() {
@@ -191,8 +211,8 @@ export function captureLandingPageview(input) {
   const utm = readUtmFromLocation(input.search);
   const pathname = input.pathname
     ?? (typeof window !== "undefined" ? window.location.pathname : "/");
-  const href = input.href
-    ?? (typeof window !== "undefined" ? window.location.href : pathname);
+  const href = landingCaptureHref(input.href
+    ?? (typeof window !== "undefined" ? window.location.href : pathname));
   return captureLandingEvent({
     apiKey: input.apiKey,
     host: input.host,
@@ -240,8 +260,8 @@ export function resetLandingPageleaveGuard() {
 export function captureLandingPageleave(input) {
   const pathname = input.pathname
     ?? (typeof window !== "undefined" ? window.location.pathname : "/");
-  const href = input.href
-    ?? (typeof window !== "undefined" ? window.location.href : pathname);
+  const href = landingCaptureHref(input.href
+    ?? (typeof window !== "undefined" ? window.location.href : pathname));
   const sessionId = input.sessionId
     ?? getOrCreateLandingSessionId({ sessionStore: input.sessionStore, now: input.now });
   const key = pageleaveKey(href, sessionId);

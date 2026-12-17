@@ -10,6 +10,7 @@ import {
   captureLandingPageleave,
   captureLandingPageview,
   getOrCreateLandingSessionId,
+  landingCaptureHref,
   isUuidV7,
   resetLandingAnalyticsStateForTests,
   uuidv7,
@@ -101,6 +102,29 @@ test("every landing event carries a UUIDv7 $session_id, $host, and /ingest custo
     assert.equal(row.body.properties.$process_person_profile, false);
   }
   assert.equal(captured[0].body.properties.$session_id, captured[1].body.properties.$session_id);
+});
+
+test("waitlist tokens never reach analytics URLs; UTMs stay", async () => {
+  resetLandingAnalyticsStateForTests();
+  const { captured, fetchFn } = captureSink();
+  const sessionStore = memoryStore();
+  const common = { apiKey: "phc_public", host: "/ingest", pageHost: "jobappagent.com", sessionStore, fetchFn };
+  await captureLandingPageview({
+    ...common,
+    pathname: "/waitlist/confirm",
+    href: "https://jobappagent.com/waitlist/confirm?token=secret123&utm_source=x#frag",
+  });
+  await captureLandingPageleave({
+    ...common,
+    pathname: "/waitlist/unsubscribe",
+    href: "https://jobappagent.com/waitlist/unsubscribe?Token=secret456",
+  });
+  assert.equal(captured.length, 2);
+  for (const row of captured) {
+    assert.doesNotMatch(JSON.stringify(row.body), /secret|token=/i);
+  }
+  assert.equal(captured[0].body.properties.$current_url, "https://jobappagent.com/waitlist/confirm?utm_source=x");
+  assert.equal(landingCaptureHref("not a url?token=abc"), "not a url");
 });
 
 test("capture responses are drained so the page's network can go idle (#317)", async () => {

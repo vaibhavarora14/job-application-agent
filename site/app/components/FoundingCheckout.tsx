@@ -7,7 +7,7 @@ import { trackFoundingCtaClicked, useLandingAnalytics } from "./LandingAnalytics
 
 type CheckoutResult = { checkoutUrl?: string; error?: string };
 
-export function FoundingCheckout({ compact = false }: { compact?: boolean }) {
+export function FoundingCheckout({ compact = false, secondary = false }: { compact?: boolean; secondary?: boolean }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
   const analytics = useLandingAnalytics();
@@ -35,7 +35,7 @@ export function FoundingCheckout({ compact = false }: { compact?: boolean }) {
   return <div className={`checkout-action${compact ? " checkout-action-compact" : ""}`}>
     {/* Header (compact) CTA is the outline style with no regional note; the note sits under the offer-panel button. */}
     <button
-      className={`button${compact ? " button-small button-secondary" : ""}`}
+      className={`button${compact ? " button-small button-secondary" : secondary ? " button-secondary" : ""}`}
       type="button"
       onClick={startCheckout}
       disabled={opening}

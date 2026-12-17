@@ -1,5 +1,7 @@
 import { handleJobAlertsAction, tokensMatch } from "../../../../lib/job-alerts.mjs";
 import { jobAlertRuntime } from "../../../../lib/job-alerts-runtime.mjs";
+import { purgeExpiredWaitlist } from "../../../../lib/cloud-waitlist.mjs";
+import { waitlistRuntime } from "../../../../lib/cloud-waitlist-runtime.mjs";
 import { readJsonRequest } from "../../../../lib/public-boundary.mjs";
 
 const noStore = { "cache-control": "no-store" };
@@ -31,10 +33,26 @@ export async function POST(request: Request) {
   try {
     await runtime.ready;
     switch (action) {
+      case "purge": {
+        const result = await handleJobAlertsAction(runtime.store, runtime.mailer, { ...body.data, action }, {
+          origin: runtime.origin,
+          now: Date.now(),
+        });
+        // The same daily purge keeps the Cloud waitlist promise: unconfirmed sign-ups go after 7 days.
+        // Kept separate so a waitlist problem never blocks the job-alert digest.
+        let waitlistPurge: { removed: number } | { error: string };
+        try {
+          const waitlist = waitlistRuntime();
+          await waitlist.ready;
+          waitlistPurge = await purgeExpiredWaitlist(waitlist.store, Date.now());
+        } catch {
+          waitlistPurge = { error: "purge_failed" };
+        }
+        return Response.json({ ...result, waitlist: waitlistPurge }, { headers: noStore });
+      }
       case "due":
       case "deliver":
       case "advance":
-      case "purge":
         return Response.json(
           await handleJobAlertsAction(runtime.store, runtime.mailer, { ...body.data, action }, {
             origin: runtime.origin,

@@ -3,6 +3,7 @@ import Link from "./components/SiteLink";
 import { CommunityProof } from "./components/CommunityProof";
 import { CopyCode } from "./components/CopyCode";
 import { FoundingCheckout } from "./components/FoundingCheckout";
+import { WaitlistForm } from "./components/WaitlistForm";
 import { SiteFooter, SiteHeader } from "./components/SiteChrome";
 
 export const metadata: Metadata = {
@@ -14,11 +15,11 @@ export const metadata: Metadata = {
 const REPO = "https://github.com/vaibhavarora14/job-application-agent";
 const INSTALL = "npx job-application-agent@latest install --source=site";
 
-/* One free-first path: run the agent, browse /jobs, then reserve Cloud. */
+/* One free-first path: run the agent, browse /jobs, then join the free Cloud waitlist (#414). */
 const path = [
   { id: "agent", step: "1", name: "Run the open-source agent", tag: "Free · MIT", body: "Install it into Cursor, Claude Code, Codex or another coding agent on your computer.", href: "/#agent", cta: "Install the agent" },
   { id: "jobs", step: "2", name: "Browse the job board", tag: "Free", body: "Reviewed open roles, checked daily. Copy a role’s prompt and your agent applies.", href: "/jobs", cta: "Browse open roles" },
-  { id: "cloud", step: "3", name: "Reserve Cloud", tag: "Founding reservation · $49", body: "Smarter agent on cloud: it runs the search for you.", href: "/#cloud", cta: "Reserve founding access" },
+  { id: "cloud", step: "3", name: "Join the Cloud waitlist", tag: "Free waitlist", body: "Smarter agent on cloud: it runs the search for you.", href: "/#waitlist", cta: "Join the free waitlist" },
 ] as const;
 
 const steps = [
@@ -31,7 +32,7 @@ const steps = [
 const progress = [
   ["done", "Open-source agent released on npm and GitHub"],
   ["done", "Job board live at /jobs"],
-  ["done", "Founding reservation open, with checkout by Dodo Payments"],
+  ["done", "Free Cloud waitlist live; founding offer available"],
   ["done", "Optional private cloud state to keep one person’s application history together"],
   ["progress", "Hosted review flow: answer an employer’s question from a secure link"],
   ["next", "Scheduled job discovery"],
@@ -47,7 +48,7 @@ export default function Home() {
       <header className="hero page-width">
         <div className="hero-copy">
           <h1>Find the role.<span>Let your agent apply.</span></h1>
-          <p className="hero-summary">Start free: run the open-source agent and browse reviewed open roles. When you want it running for you, reserve Cloud.</p>
+          <p className="hero-summary">Start free: run the open-source agent and browse reviewed open roles. When you want it running for you, join the free Cloud waitlist.</p>
           <div className="hero-actions"><Link className="button" href="/#agent">Run the agent free</Link><Link className="button button-secondary" href="/jobs">Browse open roles</Link></div>
           <ul className="hero-proof"><li>Verified facts only</li><li>You set the boundaries</li><li>Every action recorded</li></ul>
         </div>
@@ -96,12 +97,29 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="section page-width cloud-section" id="cloud" aria-label="Cloud founding reservation">
-        <div className="founding-card" id="founding">
-          <div><p className="eyebrow">Cloud · Coming soon</p><h2>Reserve founding access</h2><p>Pay $49 to lock the founding price. We email a confirmation. Cloud access opens later; no launch date is set.</p><p className="founding-limits">You stay in the loop. Some applications pause for a CAPTCHA or an employer question, and the agent waits for a quick step from you before it carries on.</p></div>
-          <div className="offer-panel"><div><span>FOUNDING RESERVATION</span><strong>$49</strong></div><ul><li>Scheduled job discovery</li><li>Persistent, resumable runs</li><li>Decision notifications</li><li>Secure checkout by Dodo Payments</li></ul><FoundingCheckout /><p className="offer-terms">Reserves founding pricing for when Cloud launches. Not instant access. Not sure yet? <Link href="/#agent">Try the free agent first</Link>.</p></div>
+      <section className="section page-width cloud-section" id="cloud" aria-label="Cloud waitlist and pricing">
+        <div className="founding-card" id="waitlist">
+          <div>
+            <p className="eyebrow">Cloud · Coming soon</p>
+            <h2>Join the free Cloud waitlist</h2>
+            <p>Cloud runs the search for you. Leave your email, confirm it, and we write when Cloud launches. Nothing to pay, and no launch date is set yet.</p>
+            <p className="founding-limits">You stay in the loop. Some applications pause for a CAPTCHA or an employer question, and the agent waits for a quick step from you before it carries on.</p>
+            <WaitlistForm />
+            <p className="waitlist-note">We keep only your email address and whether you confirmed it. One email to confirm, one when Cloud launches. Leave any time. Not ready for Cloud? <Link href="/#agent">Try the free agent first</Link>.</p>
+          </div>
+          <div className="offer-panel" aria-label="Planned Cloud pricing">
+            <div><span>CLOUD PRO · PLANNED PRICE</span><strong>$29</strong><small>a month, or $69 a quarter · ₹999 a month in India</small></div>
+            <ul><li>Up to 300 reviewed applications a month</li><li>Your first 10 cloud applications are free</li><li>Scheduled job discovery</li><li>The agent on your own computer stays free</li></ul>
+            <p className="offer-terms">Nothing to pay now. Pro billing starts only after Cloud launches and you choose a plan.</p>
+          </div>
         </div>
-        <div className="cloud-grid cloud-grid-single">
+        <div className="cloud-grid">
+          <div className="cloud-card founding-offer" id="founding">
+            <div className="cloud-card-head"><h3>Founding offer</h3><span className="founding-credit">$49 = 3 months of Pro</span></div>
+            <p>Pay $49 once now and get 3 months of Cloud Pro when it launches. We email a confirmation after payment. Secure checkout by Dodo Payments.</p>
+            <FoundingCheckout secondary />
+            <p className="offer-terms">A one-time payment, credited as 3 months of Pro when Cloud launches. Not instant access. Not sure yet? <Link href="/#waitlist">Join the free waitlist</Link>.</p>
+          </div>
           <div className="cloud-card">
             <div className="cloud-card-head"><h3>Cloud progress</h3><span className="launch-state"><i aria-hidden="true" />COMING SOON</span></div>
             <ul className="progress-list">{progress.map(([state, label]) => <li key={label} className={`progress-${state}`}><span className="progress-state">{progressLabel[state]}</span><span>{label}</span></li>)}</ul>
@@ -113,11 +131,12 @@ export default function Home() {
         <div className="section-heading"><p className="eyebrow">Straight answers</p><h2>Before you start.</h2></div>
         <details><summary>Is the job board free?</summary><p>Yes. Browsing roles and copying a role’s prompt costs nothing and needs no account.</p></details>
         <details><summary>Do I need Cloud to use the agent?</summary><p>No. The open-source agent runs on your computer today under the MIT licence. Your coding agent’s subscription or model usage may cost extra.</p></details>
-        <details><summary>When does Cloud launch?</summary><p>Cloud access is coming soon. $49 reserves founding pricing; we email when access opens.</p></details>
+        <details><summary>When does Cloud launch?</summary><p>Cloud access is coming soon. Join the free waitlist and we email you when it launches. No launch date is set yet.</p></details>
+        <details><summary>How much will Cloud cost?</summary><p>Cloud Pro is planned at $29 a month or $69 a quarter (₹999 a month in India) for up to 300 reviewed applications a month, and your first 10 cloud applications are free. The open-source agent on your own computer stays free.</p></details>
         <details><summary>Is it fully hands-off?</summary><p>Not completely. Some applications stop at a CAPTCHA or a question only you can answer. The agent pauses there until you take a quick step, then keeps going.</p></details>
         <details><summary>Is this a mass-application bot?</summary><p>No. It filters aggressively and applies only inside rules you set. Unclear or sensitive decisions pause for you.</p></details>
-        <details><summary>What am I paying for?</summary><p>A founding-price reservation for cloud access when it launches. Not instant access.</p></details>
-        <details><summary>How do I get access after paying?</summary><p>After payment we confirm your reservation by email. There is no instant self-serve dashboard yet.</p></details>
+        <details><summary>Do I have to pay to join?</summary><p>No. The waitlist is free. The founding offer is optional: $49 now is credited as 3 months of Cloud Pro when it launches. It is not instant access.</p></details>
+        <details><summary>How do I get access after paying?</summary><p>After payment we email you a confirmation, and your 3 months of Pro are credited when Cloud launches. There is no instant self-serve dashboard yet.</p></details>
         <details><summary>Does it guarantee a job?</summary><p>No. It reduces repetitive search and application work. Employers make every hiring decision.</p></details>
       </section>
     </main>
