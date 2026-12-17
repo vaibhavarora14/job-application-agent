@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 3.8.20 — 17 Dec 2026
 
-- **Telemetry: company-site submits get a real duration bucket when the apply URL differs from the scored URL (#390).** A job scored on one URL (a careers listing or another board) and submitted on another (the company site's apply page) had no local start under the submit URL, so `application_submitted` sent `durationBucket: "unknown"`. `ledger add` now falls back to a job scored on another URL with the same company + role in the 7 days before the submit (the one scored most recently), after the existing URL and company + role matches; an older same-title posting never counts. `score` keeps a company + title key hash (no text) on its private local decision record for this. Local only: no new telemetry property, nothing new is sent, no start is emitted, and events already sent are unchanged.
+- **Telemetry: company-site submits get a real duration bucket when the apply URL differs from the scored URL (#390).** A job scored on one URL (a careers listing or another board) and submitted on another (the company site's apply page) had no local start under the submit URL, so `application_submitted` sent `durationBucket: "unknown"`. `ledger add` now falls back to a job scored on another URL with the same company + role in the 7 days before the submit (the one scored most recently), after the existing URL and company + role matches; a match scored more than 7 days before the submit never counts. `score` keeps a company + title key hash (no text) on its private local decision record for this. Local only: no new telemetry property, nothing new is sent, no start is emitted, and events already sent are unchanged.
 
 ## 3.8.19 — 17 Dec 2026
 
