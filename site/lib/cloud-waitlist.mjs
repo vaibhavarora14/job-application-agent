@@ -74,10 +74,11 @@ export function createSqlWaitlistStore(db) {
         row.confirmExpiresAt, row.createdAt, row.confirmedAt, row.updatedAt,
       ]);
     },
-    async replacePending(row) {
-      await changes("UPDATE cloud_waitlist SET status = 'pending', confirm_token_hash = ?, confirm_expires_at = ?, created_at = ?, confirmed_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending'", [
-        row.confirmTokenHash, row.confirmExpiresAt, row.createdAt, row.updatedAt, row.id,
-      ]);
+    /** Compare-and-set on the current confirm hash, so only one of several simultaneous requests wins. */
+    async replacePending(row, expectedHash) {
+      return await changes("UPDATE cloud_waitlist SET status = 'pending', confirm_token_hash = ?, confirm_expires_at = ?, created_at = ?, confirmed_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND confirm_token_hash = ?", [
+        row.confirmTokenHash, row.confirmExpiresAt, row.createdAt, row.updatedAt, row.id, expectedHash,
+      ]) === 1;
     },
     async activate(id, confirmTokenHash, confirmedAt) {
       return await changes("UPDATE cloud_waitlist SET status = 'active', confirmed_at = ?, confirm_token_hash = NULL, confirm_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND confirm_token_hash = ?", [confirmedAt, confirmedAt, id, confirmTokenHash]) === 1;
@@ -100,10 +101,11 @@ export function createMemoryWaitlistStore() {
       if (list().some((existing) => existing.email === row.email)) throw new Error("UNIQUE constraint failed: cloud_waitlist.email");
       rows.set(row.id, { ...row });
     },
-    async replacePending(row) {
+    async replacePending(row, expectedHash) {
       const existing = rows.get(row.id);
-      if (!existing || existing.status !== "pending") return;
+      if (!existing || existing.status !== "pending" || existing.confirmTokenHash !== expectedHash) return false;
       rows.set(row.id, { ...existing, ...row, status: "pending", confirmedAt: null });
+      return true;
     },
     async activate(id, confirmTokenHash, confirmedAt) {
       const row = rows.get(id);
@@ -189,8 +191,10 @@ export async function joinWaitlist(store, mailer, input) {
     confirmedAt: null,
     updatedAt: nowIso,
   };
-  if (existing) await store.replacePending(row);
-  else {
+  if (existing) {
+    // Another simultaneous request already replaced this row and owns the email.
+    if (!(await store.replacePending(row, existing.confirmTokenHash))) return { ok: true, state: "pending" };
+  } else {
     try {
       await store.insert(row);
     } catch (error) {
@@ -203,7 +207,8 @@ export async function joinWaitlist(store, mailer, input) {
   const message = renderWaitlistConfirmEmail({ origin: input.origin, confirmToken, unsubscribeToken: row.unsubscribeToken });
   const sent = await mailer.send({ ...message, to: email });
   if (!sent.ok) {
-    if (existing) await store.replacePending(existing);
+    // Roll back only our own write; a newer request's row stays untouched.
+    if (existing) await store.replacePending(existing, row.confirmTokenHash);
     else await store.deleteById(row.id);
     return { ok: false, error: sent.error === "disabled" ? "waitlist_disabled" : "mail_failed" };
   }

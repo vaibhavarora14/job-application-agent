@@ -714,6 +714,7 @@ footer a:hover { color: var(--ink); }
 .founding-card > div:first-child > p.waitlist-note { margin: .75rem 0 0; font-size: .875rem; line-height: 1.5; }
 .founding-offer > p { margin: 0 0 1rem; color: var(--text); font-size: .9375rem; line-height: 1.6; }
 .founding-offer .offer-terms { margin-top: .9rem; }
+.cloud-grid > .founding-offer { align-self: start; }
 .founding-credit { flex: 0 0 auto; padding: .45rem .75rem; border: 1px solid var(--ok-line); border-radius: 999px; background: var(--ok-soft); color: var(--ok); font: 700 .8125rem/1.2 var(--font-body), sans-serif; }
 @media (max-width: 40rem) {
   .waitlist-form .button { width: 100%; }

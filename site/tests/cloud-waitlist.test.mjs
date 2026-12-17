@@ -114,6 +114,28 @@ for (const [kind, open] of await openStores()) {
     assert.equal(mail.sent.length, 1);
   });
 
+  test(`${kind}: simultaneous rejoins after the cooldown send one email, not one each`, async () => {
+    const store = await open();
+    const mail = box();
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    const slow = { enabled: true, sent: mail.sent, async send(message) { await new Promise((done) => setTimeout(done, 20)); mail.sent.push(message); return { ok: true }; } };
+    const later = NOW + RESEND_COOLDOWN_MS + 1;
+    const answers = await Promise.all(Array.from({ length: 8 }, () => joinWaitlist(store, slow, { email: EMAIL, origin: ORIGIN, now: later })));
+    assert.ok(answers.every((answer) => answer.ok && answer.state === "pending"));
+    assert.equal(mail.sent.length, 2);
+    // The one email that went out carries the link that works.
+    assert.equal(await waitlistConfirmState(store, token(mail.sent[1], "confirm"), later + 1000), "ready");
+  });
+
+  test(`${kind}: a failed resend restores the earlier link`, async () => {
+    const store = await open();
+    const mail = box();
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    const later = NOW + RESEND_COOLDOWN_MS + 1;
+    assert.deepEqual(await joinWaitlist(store, box({ ok: false }), { email: EMAIL, origin: ORIGIN, now: later }), { ok: false, error: "mail_failed" });
+    assert.equal(await waitlistConfirmState(store, token(mail.sent[0], "confirm"), later + 1000), "ready");
+  });
+
   test(`${kind}: expired confirmations and week-old pending rows are deleted`, async () => {
     const store = await open();
     const mail = box();

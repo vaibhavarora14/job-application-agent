@@ -45,6 +45,7 @@ export function WaitlistForm() {
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) {
         setError(typeof data.error === "string" ? data.error : "Couldn't join the waitlist. Try again.");
+        requestAnimationFrame(() => inputRef.current?.focus());
         return;
       }
       // Never send the email itself to analytics: only that a request went through.
@@ -53,6 +54,8 @@ export function WaitlistForm() {
       setPhase("sent");
     } catch {
       setError("Couldn't join the waitlist. Try again.");
+      // The button was disabled while sending; put focus back where the user can retry.
+      requestAnimationFrame(() => inputRef.current?.focus());
     } finally {
       setBusy(false);
     }

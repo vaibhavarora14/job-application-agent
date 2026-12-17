@@ -37,7 +37,7 @@ export default async function ConfirmWaitlistPage({ searchParams }: Props) {
         {retry ? (
           <>
             <h1>Something went wrong.</h1>
-            <p>Your place is not confirmed yet. Open the link in your email again to retry.</p>
+            <p>Your place is not confirmed yet. Open the link in your email again to retry. <Link href="/">Back to JobAppAgent</Link></p>
           </>
         ) : ready ? (
           <>

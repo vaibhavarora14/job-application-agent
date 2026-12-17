@@ -39,9 +39,15 @@ export async function POST(request: Request) {
           now: Date.now(),
         });
         // The same daily purge keeps the Cloud waitlist promise: unconfirmed sign-ups go after 7 days.
-        const waitlist = waitlistRuntime();
-        await waitlist.ready;
-        const waitlistPurge = await purgeExpiredWaitlist(waitlist.store, Date.now());
+        // Kept separate so a waitlist problem never blocks the job-alert digest.
+        let waitlistPurge: { removed: number } | { error: string };
+        try {
+          const waitlist = waitlistRuntime();
+          await waitlist.ready;
+          waitlistPurge = await purgeExpiredWaitlist(waitlist.store, Date.now());
+        } catch {
+          waitlistPurge = { error: "purge_failed" };
+        }
         return Response.json({ ...result, waitlist: waitlistPurge }, { headers: noStore });
       }
       case "due":
