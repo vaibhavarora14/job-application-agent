@@ -207,7 +207,47 @@ export function redactForwardedProperties(properties) {
   return out;
 }
 
-async function events(request, env) {
+// Idempotency (#395): the client sends one random eventId per recorded event and reuses it when a
+// request times out and is resent. Claims outlive the client's 7-day queue by a day.
+export const EVENT_ID_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
+
+/**
+ * Claims an eventId once. Returns 'claimed', 'duplicate', or 'unavailable' (no store, or D1 failed).
+ * 'unavailable' fails open: the event is forwarded and PostHog still de-duplicates by uuid.
+ */
+export async function claimEventId(database, eventId, now = new Date()) {
+  if (!eventId || !database?.prepare) return 'unavailable';
+  try {
+    const result = await database.prepare(`
+      INSERT OR IGNORE INTO telemetry_event_ids (event_id, claimed_at) VALUES (?, ?)
+    `).bind(eventId, now.toISOString()).run();
+    const changes = Number(result?.meta?.changes);
+    // Only a definite 0 is a repeat. A result without a change count fails open rather than drop the event.
+    if (!Number.isFinite(changes)) return 'unavailable';
+    return changes > 0 ? 'claimed' : 'duplicate';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/** Gives a claim back when the event was not delivered, so the client's retry is still counted. */
+async function releaseEventId(database, eventId) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try { await database.prepare('DELETE FROM telemetry_event_ids WHERE event_id = ?').bind(eventId).run(); return; } catch { /* one retry */ }
+  }
+}
+
+/** A hung forward must fail inside the waitUntil window (about 30 s), so its claim is released. */
+export const POSTHOG_FORWARD_TIMEOUT_MS = 10_000;
+
+export async function pruneEventIds(database, now = new Date()) {
+  if (!database?.prepare) return 0;
+  const cutoff = new Date(now.getTime() - EVENT_ID_RETENTION_MS).toISOString();
+  const result = await database.prepare('DELETE FROM telemetry_event_ids WHERE claimed_at < ?').bind(cutoff).run();
+  return Number(result?.meta?.changes ?? 0);
+}
+
+async function events(request, env, ctx) {
   const input = await readJson(request, TELEMETRY_MAX_BYTES);
   const outdated = outdatedClientResponse(input, env);
   if (outdated) return outdated;
@@ -219,7 +259,28 @@ async function events(request, env) {
   if (identity.installationId !== envelope.installationId) return response({ error: 'invalid_token' }, 401);
   if (!await allowed(env.EVENT_RATE_LIMITER, envelope.installationId)) return response({ error: 'rate_limited' }, 429);
 
-  const eventId = crypto.randomUUID();
+  // Claim, forward, release and count run as one job registered with waitUntil (#395). Cloudflare
+  // stops a request's own work when the client disconnects, and the CLI gives up after 3 s: without
+  // waitUntil a slow request could claim its eventId and stop before forwarding, and every resend
+  // would then be answered as a duplicate and the event lost. The reply still waits for the forward.
+  const delivery = deliverEvent(envelope, env);
+  const work = delivery.then(async (outcome) => {
+    if (!outcome.forwarded) return;
+    // Public aggregates are best effort and do not hold the reply: slow D1 writes used to keep the
+    // response past the client's timeout, and the client then resent an event already forwarded.
+    await recordPublicAggregate(env.PUBLIC_STATS_DB, { event: envelope.event, properties: envelope.properties, installationId: envelope.installationId }, env.SIGNING_SECRET);
+  }).catch(() => { /* best effort */ });
+  if (ctx?.waitUntil) ctx.waitUntil(work);
+  const outcome = await delivery;
+  if (!ctx?.waitUntil) await work;
+  return response(outcome.body, outcome.status);
+}
+
+async function deliverEvent(envelope, env) {
+  const claim = await claimEventId(env.PUBLIC_STATS_DB, envelope.eventId);
+  if (claim === 'duplicate') return { forwarded: false, status: 202, body: { accepted: true, eventId: envelope.eventId, duplicate: true } };
+  // A client eventId is also the PostHog uuid, so PostHog merges any copy that got past the claim.
+  const eventId = envelope.eventId ?? crypto.randomUUID();
   const posthog = {
     api_key: env.POSTHOG_PROJECT_TOKEN,
     event: envelope.event,
@@ -240,15 +301,16 @@ async function events(request, env) {
   const fetchFn = env.POSTHOG_FETCH ?? fetch;
   let upstream;
   try {
-    upstream = await fetchFn(`${env.POSTHOG_HOST ?? 'https://us.i.posthog.com'}/i/v0/e/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(posthog) });
+    upstream = await fetchFn(`${env.POSTHOG_HOST ?? 'https://us.i.posthog.com'}/i/v0/e/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(posthog), signal: AbortSignal.timeout(POSTHOG_FORWARD_TIMEOUT_MS) });
   } catch {
-    return response({ error: 'upstream_unavailable' }, 503);
+    upstream = null;
   }
-  if (!upstream.ok) return response({ error: 'upstream_unavailable' }, 503);
-  try {
-    await recordPublicAggregate(env.PUBLIC_STATS_DB, { event: envelope.event, properties: envelope.properties, installationId: envelope.installationId }, env.SIGNING_SECRET);
-  } catch { /* Public aggregates are best effort. */ }
-  return response({ accepted: true, eventId }, 202);
+  if (!upstream?.ok) {
+    // Also after a fail-open claim: its INSERT may have committed even though D1 reported an error.
+    if (claim !== 'duplicate' && envelope.eventId && env.PUBLIC_STATS_DB?.prepare) await releaseEventId(env.PUBLIC_STATS_DB, envelope.eventId);
+    return { forwarded: false, status: 503, body: { error: 'upstream_unavailable' } };
+  }
+  return { forwarded: true, status: 202, body: { accepted: true, eventId } };
 }
 
 const CONTACT_MAX_BYTES = 2048;
@@ -778,6 +840,13 @@ async function adminLivenessSweep(request, env) {
   return response({ ok: true, ...summary }, 200);
 }
 
+/** Hourly (minute 0) prune of expired idempotency keys; every tick when the time is unknown. */
+export function shouldPruneEventIds(scheduledTime) {
+  if (scheduledTime == null) return true;
+  const minutes = new Date(scheduledTime).getUTCMinutes();
+  return !Number.isFinite(minutes) || minutes === 0;
+}
+
 export function shouldRefreshActiveInstallations(scheduledTime) {
   if (scheduledTime == null) return true;
   const minutes = new Date(scheduledTime).getUTCMinutes();
@@ -852,7 +921,7 @@ export async function handleRequest(request, env, ctx) {
   if (request.method === 'GET' && pathname === '/healthz') return response({ ok: true, schemaVersion: TELEMETRY_SCHEMA_VERSION });
   if (pathname === '/api/public-stats') return publicStatsResponse(request, env);
   if (request.method === 'POST' && pathname === '/v1/install') return install(request, env);
-  if (request.method === 'POST' && pathname === '/v1/events') return events(request, env);
+  if (request.method === 'POST' && pathname === '/v1/events') return events(request, env, ctx);
   if (request.method === 'POST' && pathname === '/v1/contact') return contact(request, env);
   // Intentionally no GET /v1/contact — private contacts are owner-only via D1.
   if (request.method === 'POST' && pathname === '/v1/sources') return contributeSource(request, env);
@@ -882,6 +951,10 @@ export default {
     }
     if (env.LIVE_JOBS_SNAPSHOT && env.PUBLIC_STATS_DB?.prepare) {
       try { await maybeWritePublicStatsSnapshot(env, controller?.scheduledTime); } catch { /* Keep cron alive for liveness work. */ }
+    }
+    // Idempotency keys (#395): hourly, before the liveness work so a failed sweep never skips it.
+    if (env.PUBLIC_STATS_DB?.prepare && shouldPruneEventIds(controller?.scheduledTime)) {
+      try { await pruneEventIds(env.PUBLIC_STATS_DB, new Date(controller?.scheduledTime ?? Date.now())); } catch { /* retried next hour */ }
     }
     // Live-jobs KV snapshot (every 30 min, or when missing). On a tick that writes the
     // snapshot, skip the 5-job liveness batch so the tick stays inside the Free-plan

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { restrictMode } from './file-mode.mjs';
 import { join } from 'node:path';
@@ -92,6 +92,16 @@ const QUARANTINE_MAX_ITEMS = 50;
 const RETRYABLE_CLIENT_STATUSES = new Set([401, 408, 425, 429]);
 const DEDUPE_MAX_KEYS = 500;
 const RETRY_DELAYS_MS = [50, 150];
+const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Idempotency key for one recorded event (#395). A relay request can time out after the relay
+ * already forwarded the event, so the in-band retry and the queued resend carry the same random
+ * ID and the relay counts the event once. The ID is random: it carries no job, install, or user data.
+ */
+export function eventIdOrNew(value) {
+  return typeof value === 'string' && EVENT_ID.test(value) ? value.toLowerCase() : randomUUID();
+}
 
 /**
  * True when the relay refused this specific payload (malformed, unknown property, too large).
@@ -469,8 +479,8 @@ export class TelemetryClient {
     this.debugLog(`queued type=${queued.type} reason=${reason}`);
   }
 
-  async enqueueEvent(event, reason) {
-    await this.enqueue({ type: 'event', event }, reason);
+  async enqueueEvent(event, reason, eventId) {
+    await this.enqueue({ type: 'event', event, ...(eventId ? { eventId } : {}) }, reason);
   }
 
   async enqueueContact(contact, reason) {
@@ -525,10 +535,13 @@ export class TelemetryClient {
     for (let index = 0; index < items.length; index += 1) {
       const item = items[index];
       let result;
+      let pending = item;
       if (item.type === 'contact') {
         result = await this.sendContact(item.contact, session, current, { queueOnFailure: false });
       } else {
-        result = await this.sendValidated(item.event, session, current, { queueOnFailure: false });
+        // Items queued before 3.8.21 have no ID; give them one now and keep it on the next retry.
+        pending = { ...item, eventId: eventIdOrNew(item.eventId) };
+        result = await this.sendValidated(item.event, session, current, { queueOnFailure: false, eventId: pending.eventId });
       }
       if (result.sent) {
         current = result.config ?? current;
@@ -539,7 +552,7 @@ export class TelemetryClient {
         current = result.config ?? current;
         continue;
       }
-      remaining.push(item);
+      remaining.push(pending);
       this.debugLog(`queue retry deferred type=${item.type} reason=${result.reason}`);
       if (result.reason === 'unavailable') {
         // Relay unreachable: stop for now but keep every item not yet attempted.
@@ -750,7 +763,8 @@ export class TelemetryClient {
     return this.installOrigin;
   }
 
-  postEvent(credentials, event, origin) {
+  postEvent(credentials, event, origin, eventId) {
+    // fetchWithRetry resends these exact bytes, eventId included, when an attempt times out.
     return this.fetchWithRetry(`${this.endpoint}/v1/events`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -760,12 +774,14 @@ export class TelemetryClient {
         event,
         skillVersion: SKILL_VERSION,
         ...origin,
+        ...(eventId ? { eventId } : {}),
       })),
     });
   }
 
-  async sendValidated(rawEvent, session, config, { queueOnFailure = true } = {}) {
+  async sendValidated(rawEvent, session, config, { queueOnFailure = true, eventId: requestedEventId } = {}) {
     let event = relayCompatibleEvent(rawEvent);
+    const eventId = eventIdOrNew(requestedEventId);
     try {
       if (!session.enabled || !session.allowSend) {
         const reason = session.enabled ? 'grace' : 'disabled';
@@ -789,20 +805,19 @@ export class TelemetryClient {
 
       let next = await this.credentials(config);
       const origin = await this.resolveInstallOrigin();
-      let response = await this.postEvent(next, event, origin);
+      let response = await this.postEvent(next, event, origin, eventId);
       if (response.status === 401) {
         next = { ...next, tokenExpiresAt: null };
         next = await this.credentials(next);
-        response = await this.postEvent(next, event, origin);
+        response = await this.postEvent(next, event, origin, eventId);
       }
       if (response.status === 400 && (await relayErrorCode(response)) === 'invalid_event') {
         const legacy = withoutProfileOneClick(event) ?? withoutStartTrigger(event) ?? legacyPolicySkillError(event);
-        // A relay that predates installSource/installCache (or profileOneClick / startTrigger / policy_blocked)
-        // rejects the whole event. Resend once in legacy form so the event is still counted.
-        if (legacy || Object.keys(origin).length > 0) {
-          event = legacy ?? event;
-          response = await this.postEvent(next, event, {});
-        }
+        // A relay that predates installSource/installCache/eventId (or profileOneClick / startTrigger /
+        // policy_blocked) rejects the whole event before forwarding it. Resend once in legacy form,
+        // without the envelope extras, so the event is still counted.
+        event = legacy ?? event;
+        response = await this.postEvent(next, event, {});
       }
       if (!response.ok) {
         if (isPermanentRejection(response.status)) {
@@ -813,7 +828,7 @@ export class TelemetryClient {
           this.warnRejected('event', `${event.event} event`, { status: response.status, error });
           return { sent: false, reason: 'rejected', status: response.status, config: next };
         }
-        if (queueOnFailure) await this.enqueueEvent(event, `http_${response.status}`);
+        if (queueOnFailure) await this.enqueueEvent(event, `http_${response.status}`, eventId);
         this.debugLog(`send failed event=${event.event} status=${response.status}`);
         return { sent: false, reason: 'unavailable', config: next };
       }
@@ -824,7 +839,7 @@ export class TelemetryClient {
       }
       return { sent: true, config: next };
     } catch (error) {
-      if (queueOnFailure) await this.enqueueEvent(event, error.message ?? 'unavailable');
+      if (queueOnFailure) await this.enqueueEvent(event, error.message ?? 'unavailable', eventId);
       this.debugLog(`send error event=${event.event} reason=${error.message ?? 'unavailable'}`);
       return { sent: false, reason: 'unavailable', config };
     }

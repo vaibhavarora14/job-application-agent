@@ -247,3 +247,21 @@ test('accepts policy_blocked skill_error events with policy category (#318)', ()
   assert.equal(event.properties.errorCategory, 'policy');
   assert.equal(event.properties.recoverable, true);
 });
+
+test('an envelope may carry one random eventId as its idempotency key (#395)', () => {
+  const base = {
+    installationId: '11111111-1111-4111-8111-111111111111',
+    token: 'signed-token',
+    event: { event: 'command_completed', properties: { command: 'search', result: 'success', durationBucket: '1-5s' } },
+    skillVersion: '3.8.21',
+  };
+  const envelope = createTelemetryEnvelope({ ...base, eventId: 'A1B2C3D4-E5F6-4789-8ABC-DEF012345678' });
+  assert.equal(envelope.eventId, 'a1b2c3d4-e5f6-4789-8abc-def012345678');
+  assert.equal(envelope.properties.eventId, undefined, 'never an analytics property');
+  assert.deepEqual(validateTelemetryEnvelope(envelope).eventId, envelope.eventId);
+  assert.equal('eventId' in createTelemetryEnvelope(base), false, 'omitted when the caller has none');
+  for (const eventId of ['', 'not-a-uuid', '11111111-1111-1111-1111-111111111111', 42, null]) {
+    assert.throws(() => createTelemetryEnvelope({ ...base, eventId }), /eventId/, String(eventId));
+    assert.throws(() => validateTelemetryEnvelope({ ...createTelemetryEnvelope(base), eventId }), /eventId/, String(eventId));
+  }
+});
