@@ -451,3 +451,17 @@ sqliteTest('a forward that never answers is cut off and its claim released, so t
   assert.equal(relay.forwarded.length, 1);
   assert.equal(relay.submitted(), 1);
 });
+
+test('a fail-open claim is still released when the forward fails, in case its insert committed', async () => {
+  const statements = [];
+  const db = { prepare: (sql) => ({ bind: (...args) => ({ run: async () => { statements.push(sql.trim().split(/\s+/)[0]); return { meta: {} }; } }) }) };
+  const installationId = '88888888-8888-4888-8888-888888888888';
+  const token = await createToken(installationId, secret);
+  const env = { SIGNING_SECRET: secret, POSTHOG_PROJECT_TOKEN: 'phc_test', POSTHOG_FETCH: async () => new Response('{}', { status: 502 }), PUBLIC_STATS_DB: db };
+  const response = await worker.fetch(new Request('https://relay.example.com/v1/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.21', installationId, token, eventId: 'a6b2c3d4-e5f6-4789-8abc-def012345678', event: 'application_submitted', properties: SUBMITTED_FIXTURE }),
+  }), env);
+  assert.equal(response.status, 503);
+  assert.deepEqual(statements, ['INSERT', 'DELETE']);
+});

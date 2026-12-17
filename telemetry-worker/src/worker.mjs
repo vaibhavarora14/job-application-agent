@@ -306,7 +306,8 @@ async function deliverEvent(envelope, env) {
     upstream = null;
   }
   if (!upstream?.ok) {
-    if (claim === 'claimed') await releaseEventId(env.PUBLIC_STATS_DB, envelope.eventId);
+    // Also after a fail-open claim: its INSERT may have committed even though D1 reported an error.
+    if (claim !== 'duplicate' && envelope.eventId && env.PUBLIC_STATS_DB?.prepare) await releaseEventId(env.PUBLIC_STATS_DB, envelope.eventId);
     return { forwarded: false, status: 503, body: { error: 'upstream_unavailable' } };
   }
   return { forwarded: true, status: 202, body: { accepted: true, eventId } };
