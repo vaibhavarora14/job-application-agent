@@ -42,7 +42,7 @@ import {
 } from './attention-questions.mjs';
 import { confirmOutreachTowardRound, loadOutreachRoundView, loadSentVerifiedOutreach, outreachConfirmationEvents, projectOutreachRoundCounts, resolveOutreachRoundId, noRoundStartedError, roundNotFoundError } from './outreach-round.mjs';
 import { isFixtureOrSandboxApply, resolveApplyKind } from './ats/apply-url-gate.mjs';
-import { REVIEW_STARTED_FILE, earliestLocalStartAt, noteReviewPaused, noteReviewStarted, startedWithoutOutcome, startedWithoutOutcomeWarning } from './started-without-outcome.mjs';
+import { REVIEW_STARTED_FILE, earliestLocalStartAt, jobNameKey, noteReviewPaused, noteReviewStarted, startedWithoutOutcome, startedWithoutOutcomeWarning } from './started-without-outcome.mjs';
 import { dueFollowUps, readDueFollowUps } from './follow-ups.mjs';
 import { terminalPlain } from './terminal-text.mjs';
 import { ASSESSMENT_GUARD_FILE, assessmentJobKey, createAssessmentGuard, invalidJobMessage, isAssessmentGuardStop } from './assessment-guard.mjs';
@@ -2773,6 +2773,10 @@ async function recordAssessmentDecision(job, result) {
     const state = await readPrivateJson(file, { version: 1, jobs: {} }).catch(() => ({ version: 1, jobs: {} }));
     const jobs = state?.jobs && typeof state.jobs === 'object' && !Array.isArray(state.jobs) ? state.jobs : {};
     const record = { decision: result.decision, autoEligible: result.autoEligible === true, score: result.score, at: new Date().toISOString() };
+    // #390: a job scored on one URL is often submitted on another (the company site's apply
+    // page). The company + title key hash (no text) lets `ledger add` find this score time then.
+    const nameKey = jobNameKey(job.company, job.title ?? job.role);
+    if (nameKey && nameKey !== key) record.nameKey = nameKey;
     jobs[key] = record;
     await writePrivateJson(file, { version: 1, jobs });
   });
