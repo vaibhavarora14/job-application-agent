@@ -133,6 +133,26 @@ test('ledger add accepts title/jobUrl, rounds score, and defaults omitted submit
   assert.throws(() => validateLedgerEntry({ ...ledgerBase, score: 100.4 }), /entry\.score must be an integer from 0 to 100/);
   assert.throws(() => coerceScore(-0.4, 'entry.score'), /entry\.score must be an integer from 0 to 100/);
   assert.equal(coerceScore('86', 'entry.score'), 86);
+  assert.equal(coerceScore('86%', 'entry.score'), 86);
+  assert.equal(coerceScore('86 %', 'entry.score'), 86);
+  assert.equal(coerceScore('100%', 'entry.score'), 100);
+  // An explicit percent is never read as a 0–1 fraction.
+  assert.equal(coerceScore('0.5%', 'entry.score'), 1);
+  assert.equal(coerceScore('1%', 'entry.score'), 1);
+  for (const bad of ['%', ' %', '-5%', '100.4%', '86%%', '%86']) {
+    assert.throws(() => coerceScore(bad, 'entry.score'), /entry\.score must be an integer from 0 to 100/, bad);
+  }
+  assert.throws(() => coerceScore(undefined, 'entry.score'), /entry\.score must be an integer from 0 to 100\. It is missing/);
+  assert.throws(() => coerceScore('   ', 'entry.score'), /entry\.score must be an integer from 0 to 100\. It is missing/);
+  assert.throws(() => coerceScore('high', 'entry.score'), /entry\.score must be an integer from 0 to 100\. Pass a number/);
+});
+
+test('an invalid telemetry durationBucket error lists the allowed buckets', () => {
+  assert.throws(
+    () => validateSubmissionTelemetry({ durationBucket: '3m' }),
+    /entry\.telemetry\.durationBucket is invalid\. Allowed: under-1s, .*15m-plus, unknown\. Or omit it and pass durationMs/,
+  );
+  assert.equal(validateSubmissionTelemetry({ durationBucket: '2-5m' }).durationBucket, '2-5m');
 });
 
 test('profile score and coverage fields convert 0–1 fractions to percentages without reinterpreting 0 or 1', () => {

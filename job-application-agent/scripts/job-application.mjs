@@ -1212,10 +1212,19 @@ export function coerceScore(value, label) {
     return Math.round(value);
   }
   if (typeof value === 'string' && value.trim()) {
+    // Agents sometimes send "85%". An explicit percent is already 0–100, so skip the 0–1 fraction rule.
+    const percent = value.trim().match(/^(\d+(?:\.\d+)?)\s*%$/);
+    if (percent) {
+      const parsed = Number(percent[1]);
+      if (parsed > 100) throw new Error(`${label} must be an integer from 0 to 100.`);
+      return Math.round(parsed);
+    }
     const parsed = Number(value.trim());
     if (Number.isFinite(parsed)) return coerceScore(parsed, label);
   }
-  throw new Error(`${label} must be an integer from 0 to 100.`);
+  const missing = value == null || (typeof value === 'string' && !value.trim());
+  const hint = missing ? ' It is missing; set it to the fit score, e.g. 82.' : ' Pass a number, e.g. 82.';
+  throw new Error(`${label} must be an integer from 0 to 100.${hint}`);
 }
 
 const ELIGIBILITY_ALIASES = Object.freeze({
@@ -1965,7 +1974,9 @@ export function validateSubmissionTelemetry(input) {
     );
   }
   const cleaned = Object.fromEntries(Object.entries(value).filter(([key]) => SUBMISSION_TELEMETRY_ALLOWED.has(key)));
-  if (cleaned.durationBucket != null && !TELEMETRY_DURATIONS.has(cleaned.durationBucket)) throw new Error('entry.telemetry.durationBucket is invalid.');
+  if (cleaned.durationBucket != null && !TELEMETRY_DURATIONS.has(cleaned.durationBucket)) {
+    throw invalidChoice('entry.telemetry.durationBucket is invalid.', TELEMETRY_DURATIONS, 'Or omit it and pass durationMs or startedAt/endedAt.');
+  }
   if (cleaned.durationMs != null && (!Number.isInteger(cleaned.durationMs) || cleaned.durationMs < 0 || cleaned.durationMs > 86_400_000)) {
     throw new Error('entry.telemetry.durationMs must be an integer from 0 to 86400000.');
   }
