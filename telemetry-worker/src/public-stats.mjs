@@ -336,6 +336,38 @@ export async function buildPublicStats(db, now = new Date()) {
   };
 }
 
+/** The cron rewrites the snapshot every 30 minutes; allow one missed tick before rebuilding from D1. */
+export const SNAPSHOT_MAX_AGE_SECONDS = 45 * 60;
+
+/**
+ * True when a snapshot built at `generatedAt` can still be served at `now`: it is recent and
+ * no week or month rollover has happened since, so its "current period" is still current.
+ */
+export function isSnapshotServable(generatedAt, now = new Date()) {
+  const built = new Date(generatedAt);
+  if (!Number.isFinite(built.getTime())) return false;
+  const ageSeconds = (now.getTime() - built.getTime()) / 1000;
+  if (ageSeconds < 0 || ageSeconds > SNAPSHOT_MAX_AGE_SECONDS) return false;
+  return ageSeconds < secondsUntilPeriodRollover(built);
+}
+
+/**
+ * Serve the cron-built KV snapshot when it is fresh, so a cache miss costs one KV read
+ * instead of a full set of D1 aggregate queries (hosted #73: stay inside the D1 free tier).
+ */
+async function freshSnapshotResponse(env, now = new Date()) {
+  if (!env.LIVE_JOBS_SNAPSHOT?.get) return null;
+  try {
+    const snapshot = await env.LIVE_JOBS_SNAPSHOT.get(PUBLIC_STATS_SNAPSHOT_KEY);
+    if (!snapshot) return null;
+    const { generatedAt } = JSON.parse(snapshot);
+    if (!isSnapshotServable(generatedAt, now)) return null;
+    return new Response(snapshot, { status: 200, headers: responseHeaders(now) });
+  } catch {
+    return null; /* Fall through to D1 on any KV or parse problem. */
+  }
+}
+
 export async function publicStatsResponse(request, env) {
   if (request.method !== 'GET') return new Response(JSON.stringify({ error: 'method_not_allowed' }), { status: 405, headers: responseHeaders() });
   if (!env.PUBLIC_STATS_DB?.prepare) {
@@ -345,6 +377,11 @@ export async function publicStatsResponse(request, env) {
   const cacheKey = new Request(request.url, { method: 'GET' });
   const cached = cache ? await cache.match(cacheKey) : null;
   if (cached) return cached;
+  const fresh = await freshSnapshotResponse(env);
+  if (fresh) {
+    if (cache) await cache.put(cacheKey, fresh.clone());
+    return fresh;
+  }
   try {
     if (!env.PUBLIC_STATS_DB?.prepare) throw new Error('Public aggregate store is not configured.');
     const now = new Date();
