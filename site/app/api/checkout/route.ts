@@ -1,12 +1,8 @@
 import { env } from "cloudflare:workers";
 import { buildCheckoutRequest, isAllowedCheckoutUrl, validatePurchaseId } from "../../../lib/payment-core.mjs";
 import { createDodoClient, getPaymentConfig } from "../../../lib/dodo";
-import {
-  FOUNDING_EVENTS,
-  captureSitePostHogEvent,
-  extractUtmParams,
-  foundingEventProperties,
-} from "../../../lib/posthog.mjs";
+import { FOUNDING_EVENTS, extractUtmParams } from "../../../lib/posthog.mjs";
+import { trackFoundingServerEvent } from "../../../lib/founding-server-events.mjs";
 import { createPurchase, findReusablePurchase, savePurchaseCheckout } from "../../../lib/registration-store";
 import { enforcePublicRateLimit } from "../../../lib/rate-limit";
 import { captureRouteError } from "../../../lib/sentry.mjs";
@@ -36,15 +32,12 @@ async function readCheckoutUtm(request: Request) {
   }
 }
 
-async function trackCheckoutCreated(purchaseId: string, extra: Record<string, unknown>) {
-  const properties = await foundingEventProperties(purchaseId, {
-    status: "checkout_created",
-    ...extra,
-  });
-  await captureSitePostHogEvent(env, {
+// Not awaited: the capture runs under waitUntil so it survives the response (hosted#56).
+function trackCheckoutCreated(purchaseId: string, extra: Record<string, unknown>) {
+  trackFoundingServerEvent(env, {
     event: FOUNDING_EVENTS.CHECKOUT_CREATED,
-    distinctId: String(properties.purchaseIdHash),
-    properties,
+    purchaseId,
+    properties: { status: "checkout_created", ...extra },
   });
 }
 
@@ -58,7 +51,7 @@ export async function POST(request: Request) {
     const existingId = purchaseCookie(request);
     const reusable = existingId ? await findReusablePurchase(existingId) : null;
     if (reusable && isAllowedCheckoutUrl(reusable.checkoutUrl)) {
-      void trackCheckoutCreated(reusable.id, { reused: true, ...utm });
+      trackCheckoutCreated(reusable.id, { reused: true, ...utm });
       return Response.json({ purchaseId: reusable.id, checkoutUrl: reusable.checkoutUrl }, { headers: { "set-cookie": cookieHeader(reusable.id) } });
     }
     const purchaseId = await createPurchase(configured.config.productId);
@@ -71,7 +64,7 @@ export async function POST(request: Request) {
     if (!session.checkout_url || !isAllowedCheckoutUrl(session.checkout_url)) throw new Error("Invalid checkout URL");
     const saved = await savePurchaseCheckout({ purchaseId, checkoutSessionId: session.session_id, checkoutUrl: session.checkout_url });
     if (!saved) throw new Error("Checkout could not be persisted");
-    void trackCheckoutCreated(purchaseId, { reused: false, ...utm });
+    trackCheckoutCreated(purchaseId, { reused: false, ...utm });
     return Response.json({ purchaseId, checkoutUrl: session.checkout_url }, {
       status: 201,
       headers: { "set-cookie": cookieHeader(purchaseId) },

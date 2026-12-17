@@ -10,3 +10,15 @@ export function setCloudflareTestEnv(bindings) {
     else globalThis[KEY] = previous;
   };
 }
+
+const WAIT_UNTIL_KEY = Symbol.for('jobappagent.test.cloudflareWaitUntil');
+
+/** Install the function behind `import { waitUntil } from "cloudflare:workers"`; returns a restore function. */
+export function setCloudflareTestWaitUntil(fn) {
+  const previous = globalThis[WAIT_UNTIL_KEY];
+  globalThis[WAIT_UNTIL_KEY] = fn;
+  return () => {
+    if (previous === undefined) delete globalThis[WAIT_UNTIL_KEY];
+    else globalThis[WAIT_UNTIL_KEY] = previous;
+  };
+}

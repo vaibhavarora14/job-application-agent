@@ -52,6 +52,10 @@ Cookies and `Referer` are stripped; `Set-Cookie` from PostHog is dropped. Server
 
 `purchaseIdHash` is SHA-256 of `purchase:{uuid}` — never the raw purchase id or buyer email.
 
+### Server capture must outlive the response
+
+Both server events go through `trackFoundingServerEvent` (`lib/founding-server-events.mjs`), which hands the capture to `waitUntil` from `cloudflare:workers`. Do not call `captureSitePostHogEvent` as `void …` from a route: Workers cancel I/O still pending when the response is sent, which is why both events stayed at 0 until hosted#56. The helper never throws into the money path. When a capture is skipped (no `POSTHOG_PROJECT_API_KEY`) or PostHog rejects it, it logs one `posthog_server_capture_failed` line per isolate with `event`, `reason` (`missing_project_api_key`, `http_status`, `network_error`) and `status` only, no key and no ids; look for it in Workers Logs.
+
 ## Verify ingest
 
 1. Set `POSTHOG_PROJECT_API_KEY` (and optionally `PUBLIC_POSTHOG_KEY`) on the Worker; redeploy.
