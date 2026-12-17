@@ -15,6 +15,8 @@ import {
 } from "./job-alerts.mjs";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** A pending sign-up gets at most one confirmation email per window. */
+export const RESEND_COOLDOWN_MS = 10 * 60 * 1000;
 const SANS = "'DM Sans', system-ui, sans-serif";
 
 export const WAITLIST_SCHEMA = Object.freeze([
@@ -77,8 +79,8 @@ export function createSqlWaitlistStore(db) {
         row.confirmTokenHash, row.confirmExpiresAt, row.createdAt, row.updatedAt, row.id,
       ]);
     },
-    async activate(id, confirmedAt) {
-      return await changes("UPDATE cloud_waitlist SET status = 'active', confirmed_at = ?, confirm_token_hash = NULL, confirm_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending'", [confirmedAt, confirmedAt, id]) === 1;
+    async activate(id, confirmTokenHash, confirmedAt) {
+      return await changes("UPDATE cloud_waitlist SET status = 'active', confirmed_at = ?, confirm_token_hash = NULL, confirm_expires_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND confirm_token_hash = ?", [confirmedAt, confirmedAt, id, confirmTokenHash]) === 1;
     },
     deleteById: async (id) => await changes("DELETE FROM cloud_waitlist WHERE id = ?", [id]) === 1,
     deleteByUnsubscribeToken: async (token) => await changes("DELETE FROM cloud_waitlist WHERE unsubscribe_token = ?", [token]) === 1,
@@ -103,9 +105,9 @@ export function createMemoryWaitlistStore() {
       if (!existing || existing.status !== "pending") return;
       rows.set(row.id, { ...existing, ...row, status: "pending", confirmedAt: null });
     },
-    async activate(id, confirmedAt) {
+    async activate(id, confirmTokenHash, confirmedAt) {
       const row = rows.get(id);
-      if (!row || row.status !== "pending") return false;
+      if (!row || row.status !== "pending" || row.confirmTokenHash !== confirmTokenHash) return false;
       rows.set(id, { ...row, status: "active", confirmedAt, confirmTokenHash: null, confirmExpiresAt: null, updatedAt: confirmedAt });
       return true;
     },
@@ -155,19 +157,24 @@ export function renderWaitlistConfirmEmail(input) {
 /**
  * @param {ReturnType<typeof createSqlWaitlistStore>} store
  * @param {{ enabled: boolean, send: Function }} mailer
- * @param {{ email: unknown, company?: unknown, origin: string, now: number }} input
- * @returns {Promise<{ ok: true, state: "pending" | "active" } | { ok: false, error: "invalid_email" | "waitlist_disabled" | "mail_failed" }>}
+ * @param {{ email: unknown, trap?: unknown, origin: string, now: number }} input
+ * Every accepted address gets the same answer ("pending"), whether it is new,
+ * pending or already confirmed, so the form cannot reveal who is on the list.
+ *
+ * @returns {Promise<{ ok: true, state: "pending" } | { ok: false, error: "invalid_email" | "waitlist_disabled" | "mail_failed" }>}
  */
 export async function joinWaitlist(store, mailer, input) {
   // Honeypot: a filled hidden field looks like success to a bot and stores nothing.
-  if (typeof input.company === "string" && input.company.trim()) return { ok: true, state: "pending" };
+  if (typeof input.trap === "string" && input.trap.trim()) return { ok: true, state: "pending" };
   const email = normalizeAlertEmail(input.email);
   if (!email) return { ok: false, error: "invalid_email" };
   await store.deleteExpiredPending(new Date(input.now - PENDING_RETENTION_MS).toISOString());
   const existing = await store.getByEmail(email);
-  // Already confirmed: answer the same way and send nothing, so the form cannot spam an inbox.
-  if (existing?.status === "active") return { ok: true, state: "active" };
   if (!mailer.enabled) return { ok: false, error: "waitlist_disabled" };
+  // Already confirmed: same answer, no email.
+  if (existing?.status === "active") return { ok: true, state: "pending" };
+  // Pending and emailed recently: same answer, no new email, so the form cannot flood an inbox.
+  if (existing && input.now - Date.parse(existing.updatedAt) < RESEND_COOLDOWN_MS) return { ok: true, state: "pending" };
 
   const nowIso = new Date(input.now).toISOString();
   const confirmToken = newAlertToken();
@@ -183,7 +190,15 @@ export async function joinWaitlist(store, mailer, input) {
     updatedAt: nowIso,
   };
   if (existing) await store.replacePending(row);
-  else await store.insert(row);
+  else {
+    try {
+      await store.insert(row);
+    } catch (error) {
+      // Two joins for the same new address at once: the other request owns the email.
+      if (/UNIQUE/i.test(String(error?.message ?? error))) return { ok: true, state: "pending" };
+      throw error;
+    }
+  }
 
   const message = renderWaitlistConfirmEmail({ origin: input.origin, confirmToken, unsubscribeToken: row.unsubscribeToken });
   const sent = await mailer.send({ ...message, to: email });
@@ -210,14 +225,20 @@ export async function waitlistConfirmState(store, token, now) {
 export async function confirmWaitlist(store, token, now) {
   const state = await waitlistConfirmState(store, token, now);
   if (state !== "ready") return { ok: false, error: state };
-  const row = await store.getByConfirmHash(await hashAlertToken(token));
-  if (!row || !(await store.activate(row.id, new Date(now).toISOString()))) return { ok: false, error: "invalid" };
+  const hash = await hashAlertToken(token);
+  const row = await store.getByConfirmHash(hash);
+  if (!row || !(await store.activate(row.id, hash, new Date(now).toISOString()))) return { ok: false, error: "invalid" };
   return { ok: true };
 }
 
 export async function leaveWaitlist(store, token) {
   if (!TOKEN_PATTERN.test(token || "")) return { ok: true, removed: false };
   return { ok: true, removed: await store.deleteByUnsubscribeToken(token) };
+}
+
+/** Daily purge (job-alerts cron): drop unconfirmed sign-ups older than 7 days. */
+export async function purgeExpiredWaitlist(store, now) {
+  return { removed: await store.deleteExpiredPending(new Date(now - PENDING_RETENTION_MS).toISOString()) };
 }
 
 export function isWaitlistToken(token) {

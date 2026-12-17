@@ -32,7 +32,7 @@ const steps = [
 const progress = [
   ["done", "Open-source agent released on npm and GitHub"],
   ["done", "Job board live at /jobs"],
-  ["done", "Free Cloud waitlist and founding offer open"],
+  ["done", "Free Cloud waitlist live; founding offer available"],
   ["done", "Optional private cloud state to keep one person’s application history together"],
   ["progress", "Hosted review flow: answer an employer’s question from a secure link"],
   ["next", "Scheduled job discovery"],
@@ -105,7 +105,7 @@ export default function Home() {
             <p>Cloud runs the search for you. Leave your email, confirm it, and we write when Cloud launches. Nothing to pay, and no launch date is set yet.</p>
             <p className="founding-limits">You stay in the loop. Some applications pause for a CAPTCHA or an employer question, and the agent waits for a quick step from you before it carries on.</p>
             <WaitlistForm />
-            <p className="waitlist-note">We store only your email. One email to confirm, one when Cloud launches. Leave any time. Not ready for Cloud? <Link href="/#agent">Try the free agent first</Link>.</p>
+            <p className="waitlist-note">We keep only your email address and whether you confirmed it. One email to confirm, one when Cloud launches. Leave any time. Not ready for Cloud? <Link href="/#agent">Try the free agent first</Link>.</p>
           </div>
           <div className="offer-panel" aria-label="Planned Cloud pricing">
             <div><span>CLOUD PRO · PLANNED PRICE</span><strong>$29</strong><small>a month, or $69 a quarter · ₹999 a month in India</small></div>
@@ -116,8 +116,8 @@ export default function Home() {
         <div className="cloud-grid">
           <div className="cloud-card founding-offer" id="founding">
             <div className="cloud-card-head"><h3>Founding offer</h3><span className="founding-credit">$49 = 3 months of Pro</span></div>
-            <p>Pay $49 once now and get 3 months of Cloud Pro when it launches, worth $87 at the monthly price. We email a confirmation after payment. Secure checkout by Dodo Payments.</p>
-            <FoundingCheckout />
+            <p>Pay $49 once now and get 3 months of Cloud Pro when it launches. We email a confirmation after payment. Secure checkout by Dodo Payments.</p>
+            <FoundingCheckout secondary />
             <p className="offer-terms">A one-time payment, credited as 3 months of Pro when Cloud launches. Not instant access. Not sure yet? <Link href="/#waitlist">Join the free waitlist</Link>.</p>
           </div>
           <div className="cloud-card">
@@ -136,7 +136,7 @@ export default function Home() {
         <details><summary>Is it fully hands-off?</summary><p>Not completely. Some applications stop at a CAPTCHA or a question only you can answer. The agent pauses there until you take a quick step, then keeps going.</p></details>
         <details><summary>Is this a mass-application bot?</summary><p>No. It filters aggressively and applies only inside rules you set. Unclear or sensitive decisions pause for you.</p></details>
         <details><summary>Do I have to pay to join?</summary><p>No. The waitlist is free. The founding offer is optional: $49 now is credited as 3 months of Cloud Pro when it launches. It is not instant access.</p></details>
-        <details><summary>How do I get access after paying?</summary><p>After payment we confirm your reservation by email. There is no instant self-serve dashboard yet.</p></details>
+        <details><summary>How do I get access after paying?</summary><p>After payment we email you a confirmation, and your 3 months of Pro are credited when Cloud launches. There is no instant self-serve dashboard yet.</p></details>
         <details><summary>Does it guarantee a job?</summary><p>No. It reduces repetitive search and application work. Employers make every hiring decision.</p></details>
       </section>
     </main>

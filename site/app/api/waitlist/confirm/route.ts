@@ -12,20 +12,18 @@ async function tokenFrom(request: Request) {
 }
 
 /** The emailed link opens a page with a button; only this POST confirms, so a mailbox prefetch cannot. */
+const redirect = (location: string) => new Response(null, { status: 303, headers: { ...noStore, location } });
+
 export async function POST(request: Request) {
-  const limited = await enforcePublicRateLimit(request, "cloud-waitlist-confirm", 30, 900);
-  if (limited) return limited;
+  // A busy or failing server is not a dead link: send people to a retry message instead of raw JSON.
+  if (await enforcePublicRateLimit(request, "cloud-waitlist-confirm", 30, 900)) return redirect("/waitlist/confirm?error=retry");
   const token = await tokenFrom(request);
   const runtime = waitlistRuntime();
-  let confirmed = false;
   try {
     await runtime.ready;
-    confirmed = (await confirmWaitlist(runtime.store, token, Date.now())).ok;
+    const confirmed = (await confirmWaitlist(runtime.store, token, Date.now())).ok;
+    return redirect(confirmed ? "/waitlist/confirmed" : "/waitlist/confirm?error=1");
   } catch {
-    confirmed = false;
+    return redirect("/waitlist/confirm?error=retry");
   }
-  return new Response(null, {
-    status: 303,
-    headers: { ...noStore, location: confirmed ? "/waitlist/confirmed" : "/waitlist/confirm?error=1" },
-  });
 }

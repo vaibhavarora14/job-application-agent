@@ -4,7 +4,7 @@
  * does not install site dependencies).
  */
 
-import { captureLandingEvent } from "./landing-analytics.mjs";
+import { captureLandingEvent, landingCaptureHref } from "./landing-analytics.mjs";
 
 export const WEB_VITALS_FLUSH_MS = 5000;
 export const WEB_VITALS_MAX_MS = 15 * 60 * 1000;
@@ -86,8 +86,8 @@ export function bindLandingWebVitals(input, observers = {}) {
     }
     const pathname = input.pathname
       ?? (typeof window !== "undefined" ? window.location.pathname : "/");
-    const href = input.href
-      ?? (typeof window !== "undefined" ? window.location.href : pathname);
+    const href = landingCaptureHref(input.href
+      ?? (typeof window !== "undefined" ? window.location.href : pathname));
     void captureLandingEvent({
       apiKey: input.apiKey,
       host: input.host,

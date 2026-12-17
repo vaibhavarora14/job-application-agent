@@ -86,7 +86,7 @@ jobs:
           printf '%s' "$home_html" | grep -Fq 'Join the free Cloud waitlist'
           printf '%s' "$home_html" | grep -Fq '$49 = 3 months of Pro'
           printf '%s' "$home_html" | grep -Fq 'Reserve for $49'
-          printf '%s' "$home_html" | grep -Fq 'Free Cloud waitlist and founding offer open'
+          printf '%s' "$home_html" | grep -Fq 'Free Cloud waitlist live; founding offer available'
           printf '%s' "$home_html" | grep -Fq 'COMING SOON'
           printf '%s' "$home_html" | grep -Fq 'Cloud access'
           printf '%s' "$home_html" | grep -Fq 'Smarter agent on cloud:'

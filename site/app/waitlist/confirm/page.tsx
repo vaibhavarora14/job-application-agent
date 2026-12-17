@@ -28,14 +28,21 @@ async function tokenIsReady(token: string): Promise<boolean> {
 export default async function ConfirmWaitlistPage({ searchParams }: Props) {
   const params = searchParams ? await searchParams : {};
   const token = typeof params.token === "string" ? params.token : "";
-  const ready = params.error !== "1" && token ? await tokenIsReady(token) : false;
+  const retry = params.error === "retry";
+  const ready = !params.error && token ? await tokenIsReady(token) : false;
   return (
     <div className="site-shell">
       <SiteHeader foundingCta={false} />
       <main className="legal page-width">
-        {ready ? (
+        {retry ? (
+          <>
+            <h1>Something went wrong.</h1>
+            <p>Your place is not confirmed yet. Open the link in your email again to retry.</p>
+          </>
+        ) : ready ? (
           <>
             <h1>Confirm your place on the Cloud waitlist</h1>
+            <p>Press the button to confirm this email. We will write once when Cloud launches.</p>
             <form method="POST" action="/api/waitlist/confirm">
               <input type="hidden" name="token" value={token} />
               <button className="button" type="submit">Confirm my place</button>

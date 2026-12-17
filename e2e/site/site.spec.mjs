@@ -78,12 +78,15 @@ async function axe(page, name) {
 const severe = (violations) => violations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
 const unexpectedConsole = (errors) => errors.filter((e) => !/net::ERR_FAILED|Failed to load resource/.test(e));
 
-test('homepage: Cloud is COMING SOON with the $49 founding reservation; Reserve is present but never pressed', async () => {
+test('homepage: Cloud is COMING SOON with the free waitlist and the $49 founding offer; neither is submitted', async () => {
   const { page, context, consoleErrors } = await open('/');
   const text = await page.innerText('body');
   assert.match(text, /COMING SOON/i);
   assert.match(text, /\$49/);
-  assert.match(text, /founding reservation/i);
+  assert.match(text, /\$49 = 3 months of Pro/);
+  assert.match(text, /Join the free Cloud waitlist/);
+  assert.ok(await page.$('#waitlist'), '#waitlist anchor (header and path CTA target) must exist');
+  assert.ok(await page.getByRole('button', { name: /join the free waitlist/i }).count() > 0, 'waitlist form must render');
   assert.doesNotMatch(text, /October\s*1(?:5)?,?\s*2026/i, 'no launch date may be shown');
   const reserve = page.getByRole('link', { name: /reserve/i }).or(page.getByRole('button', { name: /reserve/i }));
   assert.ok(await reserve.count() > 0, 'a Reserve CTA must be on the page');

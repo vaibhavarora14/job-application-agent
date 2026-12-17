@@ -142,6 +142,7 @@ button, input { font: inherit; }
 .install-links { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: 0; }
 .install-links a { min-height: 2.75rem; display: inline-flex; align-items: center; color: var(--accent-text); font-weight: 600; text-underline-offset: .25em; }
 .cloud-section { scroll-margin-top: 5rem; }
+.founding-card, #founding { scroll-margin-top: 6rem; }
 .offer-terms { margin: 0; color: var(--text); font-size: .875rem; line-height: 1.5; }
 .offer-terms a { color: var(--accent-text); font-weight: 600; text-underline-offset: .2em; }
 .cloud-grid { margin-top: .75rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .75rem; align-items: stretch; }
@@ -292,7 +293,8 @@ button, input { font: inherit; }
 .legal h2 { margin: 2.5rem 0 .5rem; color: var(--ink); font: 600 1.25rem/1.35 var(--font-body), sans-serif; letter-spacing: -.01em; }
 .legal p, .legal li { color: var(--text); line-height: 1.75; }
 .legal h3 { margin: 1.5rem 0 .25rem; color: var(--ink); font: 600 1.05rem/1.4 var(--font-body), sans-serif; }
-.legal ul { margin: .5rem 0 1rem; padding-left: 1.25rem; }
+.legal ul { margin: .5rem 0 1rem; padding-left: 1.25rem; list-style: disc; }
+.legal li + li { margin-top: .4rem; }
 .legal-back { min-height: 2.75rem; display: inline-flex; align-items: center; color: var(--accent-text); font-weight: 600; text-decoration: none; }
 .legal-back:hover { text-decoration: underline; text-underline-offset: .25em; }
 .legal a:not(.button):not(.legal-back) { color: var(--accent-text); text-underline-offset: .2em; }

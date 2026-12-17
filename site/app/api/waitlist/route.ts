@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     await runtime.ready;
     const result = await joinWaitlist(runtime.store, runtime.mailer, {
       email: body.data?.email,
-      company: body.data?.company,
+      trap: body.data?.hp_extra,
       origin: runtime.origin,
       now: Date.now(),
     });

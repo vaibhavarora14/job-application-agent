@@ -43,7 +43,7 @@ test("server-renders the focused cloud offer and honest community proof", async 
   // deploy-site.yml verify strings stay on the page after the design-review rework.
   assert.match(html, /Cloud · Coming soon/);
   assert.match(html, /Join the free Cloud waitlist/);
-  assert.match(html, /Free Cloud waitlist and founding offer open/);
+  assert.match(html, /Free Cloud waitlist live; founding offer available/);
   assert.match(html, /COMING SOON/);
   assert.match(html, /Smarter agent on cloud: it runs the search for you\./);
   assert.match(html, /Cloud access is coming soon\. Join the free waitlist/);
@@ -109,9 +109,17 @@ test("server-renders human-readable privacy and terms pages", async () => {
   assert.match(privacyHtml, /cloud\.google\.com\/terms\/service-terms/);
   assert.doesNotMatch(privacyHtml, /\[DECISION|download your data|GitHub profile|fulfill founding hosted access/i);
   assert.match(termsHtml, /one-time \$49 payment for founding cloud access/);
-  assert.match(termsHtml, /reserves founding pricing/);
+  assert.match(termsHtml, /credited as 3 months of Pro when cloud access launches/);
   assert.doesNotMatch(termsHtml, /90-day access period|Hosted continuity is open|separate product surfaces|60 days|automatically request a full refund|Activation and refund promise|pre-launch reservation|money-back|money back/i);
   assert.doesNotMatch(privacyHtml, /60-day activation promise|support refunds/i);
+});
+
+test("waitlist confirmed page says Cloud launches, never opens", async () => {
+  const response = await render("/waitlist/confirmed");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /We will email you when Cloud launches\./);
+  assert.doesNotMatch(html, /Cloud opens|\bOPEN\b|\bREADY\b/);
 });
 
 test("platform guides render usable prompts and publish only known platform routes", async () => {
@@ -719,7 +727,7 @@ test("homepage: free path first, free Cloud waitlist next, no dates or scarcity"
   assert.match(html, /COMING SOON/);
   assert.ok(html.indexOf('id="waitlist"') < html.indexOf('id="founding"'));
   assert.match(html, /type="email"/);
-  assert.match(html, /We store only your email\./);
+  assert.match(html, /We keep only your email address and whether you confirmed it\./);
   assert.doesNotMatch(html, /countdown timer|lifetime access|spots left/i);
   assert.doesNotMatch(html, /interview/i);
 });

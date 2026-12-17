@@ -7,6 +7,8 @@ import {
   ensureWaitlistSchema,
   joinWaitlist,
   leaveWaitlist,
+  purgeExpiredWaitlist,
+  RESEND_COOLDOWN_MS,
   renderWaitlistConfirmEmail,
   waitlistConfirmState,
 } from "../lib/cloud-waitlist.mjs";
@@ -59,8 +61,8 @@ for (const [kind, open] of await openStores()) {
     const row = await store.getByEmail(EMAIL);
     assert.equal(row.status, "active");
     assert.equal(row.confirmTokenHash, null);
-    // A confirmed address gets no more mail from the form, and the answer does not leak more than "already on".
-    assert.deepEqual(await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + 2000 }), { ok: true, state: "active" });
+    // A confirmed address gets no more mail and the same answer as a new one, so the form reveals nothing.
+    assert.deepEqual(await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + RESEND_COOLDOWN_MS * 2 }), { ok: true, state: "pending" });
     assert.equal(mail.sent.length, 1);
     // The confirm token works once.
     assert.deepEqual(await confirmWaitlist(store, token(message, "confirm"), NOW + 3000), { ok: false, error: "invalid" });
@@ -77,15 +79,39 @@ for (const [kind, open] of await openStores()) {
     assert.deepEqual(await leaveWaitlist(store, "not-a-token"), { ok: true, removed: false });
   });
 
-  test(`${kind}: rejoining while pending rotates the confirm token and keeps one row`, async () => {
+  test(`${kind}: rejoining while pending waits out the cooldown, then rotates the token on one row`, async () => {
     const store = await open();
     const mail = box();
     await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
-    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + 60_000 });
+    // Inside the cooldown: same answer, no second email, the first link still works.
+    assert.deepEqual(await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + 60_000 }), { ok: true, state: "pending" });
+    assert.equal(mail.sent.length, 1);
+    const later = NOW + RESEND_COOLDOWN_MS + 1;
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: later });
     assert.equal(mail.sent.length, 2);
     assert.equal(token(mail.sent[0], "unsubscribe"), token(mail.sent[1], "unsubscribe"));
-    assert.equal(await waitlistConfirmState(store, token(mail.sent[0], "confirm"), NOW + 61_000), "invalid");
-    assert.equal(await waitlistConfirmState(store, token(mail.sent[1], "confirm"), NOW + 61_000), "ready");
+    assert.equal(await waitlistConfirmState(store, token(mail.sent[0], "confirm"), later + 1000), "invalid");
+    assert.equal(await waitlistConfirmState(store, token(mail.sent[1], "confirm"), later + 1000), "ready");
+  });
+
+  test(`${kind}: the daily purge removes week-old pending rows and keeps confirmed ones`, async () => {
+    const store = await open();
+    const mail = box();
+    await joinWaitlist(store, mail, { email: "old@example.com", origin: ORIGIN, now: NOW });
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    await confirmWaitlist(store, token(mail.sent[1], "confirm"), NOW + 1000);
+    assert.deepEqual(await purgeExpiredWaitlist(store, NOW + 7 * DAY + 1), { removed: 1 });
+    assert.equal(await store.getByEmail("old@example.com"), null);
+    assert.equal((await store.getByEmail(EMAIL)).status, "active");
+  });
+
+  test(`${kind}: a duplicate insert race answers pending without a second email`, async () => {
+    const store = await open();
+    const mail = box();
+    const racing = { ...store, getByEmail: async () => null };
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    assert.deepEqual(await joinWaitlist(racing, mail, { email: EMAIL, origin: ORIGIN, now: NOW + 1 }), { ok: true, state: "pending" });
+    assert.equal(mail.sent.length, 1);
   });
 
   test(`${kind}: expired confirmations and week-old pending rows are deleted`, async () => {
@@ -104,7 +130,7 @@ for (const [kind, open] of await openStores()) {
     const store = await open();
     const mail = box();
     assert.deepEqual(await joinWaitlist(store, mail, { email: "nope", origin: ORIGIN, now: NOW }), { ok: false, error: "invalid_email" });
-    assert.deepEqual(await joinWaitlist(store, mail, { email: EMAIL, company: "Acme", origin: ORIGIN, now: NOW }), { ok: true, state: "pending" });
+    assert.deepEqual(await joinWaitlist(store, mail, { email: EMAIL, trap: "Acme", origin: ORIGIN, now: NOW }), { ok: true, state: "pending" });
     assert.equal(mail.sent.length, 0);
     assert.equal(await store.getByEmail(EMAIL), null);
     assert.deepEqual(await joinWaitlist(store, box({ enabled: false }), { email: EMAIL, origin: ORIGIN, now: NOW }), { ok: false, error: "waitlist_disabled" });
