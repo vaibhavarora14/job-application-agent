@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { deriveCommunityStats, publicOutcomeEntries, validateCommunityStats } from "../lib/community-stats.mjs";
+import { currentPeriodStart, deriveCommunityStats, publicOutcomeEntries, validateCommunityStats } from "../lib/community-stats.mjs";
 
 const validStats = {
   generatedAt: "2026-08-18T21:09:13.709Z",
@@ -118,4 +118,38 @@ test("accepts optional weekly and monthly totals and rejects malformed ones", ()
   assert.equal(validateCommunityStats({ ...validStats, periods: "weekly" }).ok, false);
   assert.equal(validateCommunityStats({ ...validStats, periods: { weekly: [{ start: "2026-13-45", assessed: 1, submitted: 1 }] } }).ok, false);
   assert.equal(validateCommunityStats({ ...validStats, periods: { monthly: [{ start: "2026-02-30", assessed: 1, submitted: 1 }] } }).ok, false);
+});
+
+test("the current period comes from the reader's clock on the relay's UTC boundaries", () => {
+  // Sunday 23:59 UTC is still the week that began Monday; one minute later a new week starts.
+  assert.equal(currentPeriodStart("week", new Date("2026-12-20T23:59:00Z")), "2026-12-14");
+  assert.equal(currentPeriodStart("week", new Date("2026-12-21T00:00:00Z")), "2026-12-21");
+  assert.equal(currentPeriodStart("week", new Date("2027-01-01T12:00:00Z")), "2026-12-28");
+  assert.equal(currentPeriodStart("month", new Date("2026-12-31T23:59:59Z")), "2026-12-01");
+  assert.equal(currentPeriodStart("month", new Date("2027-01-01T00:00:00Z")), "2027-01-01");
+});
+
+test("stats chart marks 'so far' by period boundary and gives screen readers every count", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const dashboard = await readFile(new URL("../app/components/CommunityDashboard.tsx", import.meta.url), "utf8");
+  // A cached payload from before a rollover must not put "so far" on the last bar by position.
+  assert.doesNotMatch(dashboard, /index === (weekly|monthly)\.length - 1/);
+  assert.match(dashboard, /currentPeriodStart\("week", now\)/);
+  assert.match(dashboard, /currentPeriodStart\("month", now\)/);
+  // The drawn chart is not an opaque image; a hidden table lists each period and its count.
+  assert.doesNotMatch(dashboard, /role="img"/);
+  assert.match(dashboard, /className="activity-chart" aria-hidden="true"/);
+  // The hidden box is a block wrapper: a table ignores width: 1px and would still take up space.
+  assert.match(dashboard, /<div className="visually-hidden"><table>/);
+  assert.match(dashboard, /<th scope="row">\{bar\.name\}<\/th><td>\{fullNumber\.format\(bar\.submitted\)\}<\/td>/);
+  // Breakdown card titles sit under the section h2.
+  assert.match(dashboard, /<h3>\{title\}<\/h3>/);
+  assert.doesNotMatch(dashboard, /<h2>\{title\}<\/h2>/);
+  // Honest copy: the chart window is shorter than the all-time headline totals.
+  assert.match(dashboard, /Bars count verified submissions per period, including historical backfill\./);
+  assert.match(dashboard, /headline totals cover all time; the chart shows only the last 12 weeks or months/);
+  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.visually-hidden \{[^}]*clip-path: inset\(50%\)/);
+  assert.match(css, /\.activity-bar \{ width: min\(70%, max\(2\.25rem, 40%\), 4rem\);/);
+  assert.match(css, /\.dashboard-section-heading h2 \{[^}]*text-wrap: balance;/);
 });

@@ -198,7 +198,8 @@ test('every SKILL.md copy requires the managed runtime before assess or apply an
     assert.match(skill, /do not invent a résumé/i, copy);
   }
   const canonical = await readFile(new URL('../SKILL.md', import.meta.url), 'utf8');
-  assert.match(canonical, /`score` emits `application_started` for `review`/);
+  assert.match(canonical, /`form open` emits `application_started`/);
+  assert.doesNotMatch(canonical, /`score` (?:still )?emits (?:it|`application_started`) for `review`/);
 });
 
 test('every SKILL.md copy surfaces due follow-ups at session start and never guesses an outcome', async () => {
@@ -235,6 +236,17 @@ test('registry skill keeps outreach, accounting, LLM assist, and the canonical s
     /Assessment guard stop/,
     /JOB_APPLICATION_AGENT_MAX_ASSESSMENTS/,
     /do not retry, work around it, or run `score guard-reset` yourself/,
+    /resume-upload-unavailable/,
+    /startedWithoutOutcome/,
+    /"jobApprovalMode": "review-each"/,
+    /16\. On hosted attention resume/,
+    /ledger delivery\|retry/,
+    /round leads \[round-id\]/,
+    /round start\|source\|confirm\|complete/,
+    /telemetry contact status\|enable\|disable/,
+    /attention-runner-poll\.mjs/,
+    /session-binding\.mjs/,
+    /novnc-display-guard\.mjs/,
   ];
   for (const copy of [canonical, registry]) {
     for (const phrase of required) assert.match(copy, phrase);

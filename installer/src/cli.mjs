@@ -7,19 +7,22 @@ import { assertApplyUrlAllowed, parseApplyUrl } from '../../job-application-agen
 import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
 import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../../job-application-agent/scripts/follow-ups.mjs';
 import { migrateLegacyStateDir, resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
-import { TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
+import { TELEMETRY_NOTICE, TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
 import { stripSnippetSourceArgs } from '../../job-application-agent/scripts/cli-args.mjs';
 import { consumeAutoUpdateNotice, installSkill, installedSkillCli, readInstallStatus, resolveAgentHome, setAutomaticUpdates, updateSkill } from './installer.mjs';
 import { createUpdateRunner } from './runner.mjs';
 
 const HELP_ARGS = new Set(['help', '--help', '-h']);
 
+/** Shown after install while no résumé is imported (#271): see it work first on sample data. */
+export const DEMO_HINT = 'Not ready to share your résumé? See JobAppAgent work on a made-up job first (about 2 minutes, works offline, no application is sent):\n  npx job-application-agent@latest demo';
+
 function updatesLine(status) {
   return status.automaticUpdates
     ? 'Automatic updates: enabled (installs new versions in the background; turn off with `updates disable`)'
     : 'Automatic updates: disabled (notify-only; the skill tells you when a new version exists; opt in with `updates enable`)';
 }
-const USAGE = `Usage:\n  job-application-agent install\n  job-application-agent update\n  job-application-agent status\n  job-application-agent updates enable|disable\n  job-application-agent platforms [hermes|grok|openclaw]\n  job-application-agent outreach <command>\n  job-application-agent apply <url>\n  job-application-agent mcp\n`;
+const USAGE = `Usage:\n  job-application-agent install\n  job-application-agent update\n  job-application-agent status\n  job-application-agent updates enable|disable\n  job-application-agent platforms [hermes|grok|openclaw]\n  job-application-agent outreach <command>\n  job-application-agent apply <url>\n  job-application-agent demo\n  job-application-agent mcp\n`;
 
 /** One argv prefix per installer command, including platform and outreach subcommands. */
 export const INSTALLER_COMMANDS = Object.freeze([
@@ -35,6 +38,7 @@ export const INSTALLER_COMMANDS = Object.freeze([
   ['outreach', 'list'],
   ['outreach', 'review'],
   ['apply', 'https://jobs.example.com/boards/acme/jobs/123'],
+  ['demo'],
   ['mcp'],
   ['auto-update'],
 ]);
@@ -136,6 +140,115 @@ async function printFollowUps({ homeDir, agentHome, env, output }) {
   return followUps;
 }
 
+// Aggregate-only demo analytics: demo_started and demo_completed carry no profile, job or answer
+// content. Best-effort and time-limited: analytics never block or fail the demo.
+export const DEMO_ANALYTICS_WAIT_MS = 1500;
+// The general first-run notice names `telemetry disable`, which only the installed skill has; a person
+// trying the demo before installing gets an opt-out they can run now, in their own shell. The variable
+// turns analytics off on this computer for later runs too (telemetry.json keeps it off).
+export function demoAnalyticsNote(platform = process.platform) {
+  const command = platform === 'win32'
+    ? 'in PowerShell: $env:JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1; npx job-application-agent@latest demo'
+    : 'JOB_APPLICATION_AGENT_TELEMETRY_DISABLED=1 npx job-application-agent@latest demo';
+  return `This demo sends two anonymous counts (started and finished) and nothing about you. To turn analytics off on this computer, run ${command}\n`;
+}
+
+function abortableFetch(baseFetch, stopSignal) {
+  return (url, request = {}) => {
+    if (stopSignal.aborted) return Promise.reject(new Error('demo analytics stopped'));
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    stopSignal.addEventListener('abort', stop, { once: true });
+    request.signal?.addEventListener('abort', stop, { once: true });
+    if (request.signal?.aborted) stop();
+    return Promise.resolve(baseFetch(url, { ...request, signal: controller.signal }))
+      .finally(() => stopSignal.removeEventListener('abort', stop));
+  };
+}
+
+async function demoTelemetry({ options, homeDir }) {
+  // Analytics messages (such as a relay warning) wait until the demo is done, so they never land in
+  // the middle of it. The first-run notice prints before the demo starts.
+  const writeStderr = options.telemetryStderr ?? ((value) => process.stderr.write(value));
+  let held = null;
+  const stderr = (value) => {
+    if (held) { held.push(value); return; }
+    writeStderr(value);
+    if (value === TELEMETRY_NOTICE) writeStderr(demoAnalyticsNote());
+  };
+  const quiet = { hold() {}, release() {}, stop() {}, record: async () => {} };
+  try {
+    const env = options.env ?? process.env;
+    const stateDir = resolveStateDir({ env, home: homeDir });
+    await migrateLegacyStateDir(stateDir, { env, ...(homeDir ? { home: homeDir } : {}) });
+    // stop() aborts every analytics request still running, so the command ends on time; an event
+    // that could not be sent is queued and retried by a later command, as usual.
+    const stopper = new AbortController();
+    const telemetry = new TelemetryClient({
+      stateDir, env, stderr,
+      timeoutMs: DEMO_ANALYTICS_WAIT_MS,
+      fetch: abortableFetch(options.telemetryFetch ?? globalThis.fetch, stopper.signal),
+      ...(options.telemetryEndpoint ? { endpoint: options.telemetryEndpoint } : {}),
+    });
+    const session = await telemetry.beginCommand('demo', { flush: false });
+    return {
+      hold() { held = []; },
+      release() { const lines = held ?? []; held = null; for (const line of lines) writeStderr(line); },
+      stop() { stopper.abort(); },
+      record: async (event, properties) => {
+        try { await telemetry.record({ event, properties }, session); } catch { /* best-effort */ }
+      },
+    };
+  } catch {
+    return quiet;
+  }
+}
+
+async function settleWithin(promises, ms, onTimeout) {
+  let timer;
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => { onTimeout(); resolve(); }, ms); });
+  await Promise.race([Promise.allSettled(promises), deadline]);
+  clearTimeout(timer);
+  // After a timeout the aborted requests settle almost at once; wait for them so the queue is written.
+  await Promise.allSettled(promises);
+}
+
+async function runDemoCommand({ options, homeDir, agentHome, output }) {
+  const { demoCompletedProperties, openInBrowser, runDemo, terminalAsk } = await import('../../job-application-agent/scripts/demo.mjs');
+  const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const installed = await readInstallStatus({ homeDir, agentHome }).then((status) => status.installed === true, () => false);
+  const telemetry = await demoTelemetry({ options, homeDir });
+  const terminal = options.demoAsk || !interactive ? null : terminalAsk(options.demoTerminal);
+  const ask = options.demoAsk ?? terminal?.ask ?? null;
+  // Open the filled page only for a person at a real terminal; tests and piped runs get the link.
+  const openPage = options.demoOpen !== undefined
+    ? options.demoOpen
+    : (terminal ? (filePath) => openInBrowser(filePath, options.demoSpawn ? { spawnImpl: options.demoSpawn } : {}) : null);
+  telemetry.hold();
+  const started = telemetry.record('demo_started', {});
+  let result;
+  try {
+    result = await runDemo({ output, ask, installed, openPage, ...(options.demoOutDir ? { outDir: options.demoOutDir } : {}) });
+  } catch (error) {
+    if (!error?.demoStopped) {
+      terminal?.close();
+      telemetry.stop();
+      telemetry.release();
+      throw error;
+    }
+    output('');
+    output(error.message);
+  } finally {
+    // Give the terminal back (and Ctrl+C with it) before waiting on analytics.
+    terminal?.close();
+  }
+  // demo_completed follows demo_started, so the relay sees them in order.
+  const sent = result ? started.then(() => telemetry.record('demo_completed', demoCompletedProperties(result))) : started;
+  await settleWithin([sent], DEMO_ANALYTICS_WAIT_MS, () => telemetry.stop());
+  telemetry.release();
+  return result ?? { demo: true, submitted: false, stopped: true };
+}
+
 export async function runCli(args, options = {}) {
   const output = options.output || (value => process.stdout.write(`${value}\n`));
   const argv = Array.isArray(args) ? args : [];
@@ -195,6 +308,13 @@ export async function runCli(args, options = {}) {
     output('');
     output(result.confirmation);
     return result;
+  }
+
+  // Offline demo (#271): sample candidate, sample job, bundled sample form. Never reads the
+  // candidate's profile or ledger, never contacts an employer, never submits.
+  if (command === 'demo') {
+    if (args.length !== 1) throw new Error(USAGE);
+    return runDemoCommand({ options, homeDir, agentHome, output });
   }
 
   // stdout belongs to the MCP client here: no notices, installs, or scheduler changes.
@@ -287,6 +407,7 @@ export async function runCli(args, options = {}) {
         heading: 'Next: complete one first job in review-each.',
       });
       if (guide) status.firstJob = guide;
+      if (guide && !guide.resumeImported) output(DEMO_HINT);
     }
     return status;
   }
@@ -294,6 +415,9 @@ export async function runCli(args, options = {}) {
   throw new Error(USAGE);
 }
 
-export async function main() {
-  await runCli(process.argv.slice(2));
+export async function main(args = process.argv.slice(2), options = {}) {
+  const result = await runCli(args, options);
+  // A demo stopped with Ctrl+C exits like any interrupted command, so `demo && …` does not carry on.
+  if (result?.demo === true && result.stopped === true) process.exitCode = 130;
+  return result;
 }

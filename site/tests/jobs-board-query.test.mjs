@@ -75,6 +75,13 @@ test('workplace, level, role and location filters; newest posted first', () => {
   assert.deepEqual(filterAndSortJobs(jobs, parseBoardQuery({ role: 'Design' }), NOW), [c]);
   assert.deepEqual(filterAndSortJobs(jobs, parseBoardQuery({ loc: 'germany' }), NOW), [b]);
   assert.deepEqual(filterAndSortJobs(jobs, parseBoardQuery({ posted: '7' }), NOW), [b]);
+  const oldEmployer = job({ firstSeenAt: '2026-10-25T00:00:00.000Z', postedAt: '2026-05-23T00:00:00.000Z' });
+  const newEmployer = job({ firstSeenAt: '2026-08-01T00:00:00.000Z', postedAt: '2026-10-20T00:00:00.000Z' });
+  const noEmployer = job({ firstSeenAt: '2026-10-25T00:00:00.000Z' });
+  assert.deepEqual(
+    filterAndSortJobs([oldEmployer, newEmployer, noEmployer], parseBoardQuery({ posted: '30' }), NOW).map((j) => j.jobId),
+    [noEmployer.jobId, newEmployer.jobId],
+  );
 });
 
 test('salary filter compares in USD at monthly rates and keeps roles without pay unless excluded', () => {

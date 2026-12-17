@@ -10,6 +10,7 @@ export const COMMAND_USAGE = Object.freeze({
   profile: 'profile set --stdin | migrate --stdin | check | field <name>',
   resume: 'resume import <google-doc-url-or-local-pdf> | import --stdin | path',
   score: 'score --stdin | guard | guard-reset',
+  form: 'form open --stdin',
   ledger: 'ledger check|add|outcome|review-ack|delivery|retry --stdin | outcome <application-id-or-url> --status <status> [--note <text>] | list [--status <status>] [--company <name>] [--json] | review | deliveries [application-id]',
   autonomy: 'autonomy grant --stdin | status | preview | revoke',
   review: 'review <any> (removed in 3.8.6: a no-op that explains batch review is gone)',
@@ -28,6 +29,7 @@ export const KNOWN_AREAS = Object.freeze(Object.keys(COMMAND_USAGE));
 const STDIN_ACTIONS = Object.freeze({
   cloud: ['configure', 'intent-prepare', 'intent-sent', 'intent-confirm'],
   profile: ['set', 'migrate'],
+  form: ['open'],
   ledger: ['check', 'add', 'outcome', 'review-ack', 'delivery', 'retry'],
   autonomy: ['grant'],
   review: ['stage', 'approve'],
@@ -190,6 +192,7 @@ export const REGISTERED_SKILL_COMMANDS = Object.freeze([
   ['score'],
   ['score', 'guard'],
   ['score', 'guard-reset'],
+  ['form', 'open'],
   ['ledger', 'check'],
   ['ledger', 'add'],
   ['ledger', 'outcome'],

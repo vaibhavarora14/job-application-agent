@@ -116,7 +116,13 @@ export const EVENT_SCHEMAS = {
   command_completed: { required: { command: enumValue(COMMANDS), result: enumValue(RESULTS), durationBucket: enumValue(DURATIONS) } },
   job_discovered: { required: { ...JOB, source: enumValue(SOURCES), jobCountry: text(80, true), workMode: enumValue(WORK_MODES), seniority: enumValue(SENIORITIES), employmentType: enumValue(EMPLOYMENT), roleFamily: enumValue(ROLE_FAMILIES) }, optional: { salaryCurrency: { kind: 'currency' }, salaryMin: integer(0, 10000000), salaryMax: integer(0, 10000000) } },
   job_assessed: { required: { ...JOB, fitScore: integer(0, 100), eligibility: enumValue(ELIGIBILITY), decision: enumValue(DECISIONS), matchTags: enumArray(MATCH_TAGS), gapTags: enumArray(GAP_TAGS) } },
-  application_started: { required: { jobHash: { kind: 'hash' }, ats: enumValue(ATS), approvalMode: enumValue(APPROVAL_MODES), requiredFieldCount: integer(0, 500), resumeRequired: boolean, coverLetterRequired: boolean, referralPresent: boolean } },
+  // #239: from 3.8.19 the CLI sends application_started when the employer form opens (`form open`)
+  // and stamps startTrigger "form". An event without startTrigger comes from an older CLI, where
+  // `score` sent it for every review decision. Dashboards split on this key, not on the date alone.
+  application_started: {
+    required: { jobHash: { kind: 'hash' }, ats: enumValue(ATS), approvalMode: enumValue(APPROVAL_MODES), requiredFieldCount: integer(0, 500), resumeRequired: boolean, coverLetterRequired: boolean, referralPresent: boolean },
+    optional: { startTrigger: enumValue(values('form')) },
+  },
   application_step: { required: { jobHash: { kind: 'hash' }, ats: enumValue(ATS), stage: enumValue(STAGES), fieldCategory: enumValue(FIELD_CATEGORIES), retryCount: integer(0, 20), durationBucket: enumValue(DURATIONS) } },
   application_paused: { required: { jobHash: { kind: 'hash' }, ats: enumValue(ATS), stage: enumValue(STAGES), reason: enumValue(PAUSE_REASONS) } },
   application_skipped: { required: { jobHash: { kind: 'hash' }, reason: enumValue(SKIP_REASONS), fitScore: integer(0, 100), eligibility: enumValue(ELIGIBILITY) } },
@@ -154,6 +160,9 @@ export const EVENT_SCHEMAS = {
     optional: { interviewQuality: enumValue(INTERVIEW_QUALITIES), failurePoint: enumValue(FAILURE_POINTS) },
   },
   review_generated: { required: { submissionCount: integer(0, 100000), interviewCount: integer(0, 100000), rejectionCount: integer(0, 100000), offerCount: integer(0, 100000), withdrawalCount: integer(0, 100000), reviewDue: boolean } },
+  // Offline demo (#271): sample data only, so no job, profile or answer fields exist to send.
+  demo_started: { required: {} },
+  demo_completed: { required: { durationBucket: enumValue(DURATIONS), reply: enumValue(values('submit', 'skip', 'auto')) } },
   skill_error: {
     required: { errorCode: enumValue(ERROR_CODES), stage: enumValue(STAGES), recoverable: boolean },
     optional: {

@@ -9,7 +9,7 @@
 [![MIT License](https://img.shields.io/badge/license-MIT-2563EB.svg)](LICENSE)
 [![Agent Skills](https://img.shields.io/badge/Agent_Skills-compatible-0F172A)](job-application-agent/SKILL.md)
 
-[Try it on one job](#try-it-on-one-job) · [Get started](#-get-started) · [Privacy in 30 seconds](#-privacy-in-30-seconds) · [Safety](#-safety) · [Privacy](#-privacy) · [Where to find it](#-where-to-find-it) · [Dashboard](https://job-application-agent-telemetry.varora1406.workers.dev/) · [Security](SECURITY.md)
+[See it work first](#see-it-work-first) · [Try it on one job](#try-it-on-one-job) · [Get started](#-get-started) · [Privacy in 30 seconds](#-privacy-in-30-seconds) · [Safety](#-safety) · [Privacy](#-privacy) · [Where to find it](#-where-to-find-it) · [Dashboard](https://stats.jobappagent.com/) · [Security](SECURITY.md)
 
 </div>
 
@@ -26,6 +26,14 @@ npx skills add vaibhavarora14/job-application-agent
 JobAppAgent (Job Application Agent) is an [Agent Skill](https://agentskills.io/specification) that helps a coding agent discover, evaluate, complete, and track your own job applications. It uses one verified résumé, checks eligibility and duplicates, and records only confirmed submissions.
 
 ![Review-each fills the local Greenhouse fixture and stops before Submit](docs/review-each-demo.gif)
+
+## See it work first
+
+```bash
+npx job-application-agent@latest demo --source=readme
+```
+
+A two-minute practice run on a made-up candidate and a made-up job. It checks the fit, fills a bundled sample form, shows the message you would get before anything is sent, and stops at a simulated "would submit". It does not need your résumé, open a real job, or contact any employer, and it works offline. Every step is labelled `DEMO`.
 
 ## Try it on one job
 
@@ -308,7 +316,7 @@ node ~/.agents/skills/job-application-agent/scripts/job-application.mjs sources 
 node ~/.agents/skills/job-application-agent/scripts/job-application.mjs sources jobs
 ```
 
-See [`ANALYTICS.md`](job-application-agent/references/ANALYTICS.md) for the event contract and retention policy, or view the [public aggregate dashboard](https://job-application-agent-telemetry.varora1406.workers.dev/).
+See [`ANALYTICS.md`](job-application-agent/references/ANALYTICS.md) for the event contract and retention policy, or view the [public aggregate dashboard](https://stats.jobappagent.com/).
 
 ## 🧰 Develop
 

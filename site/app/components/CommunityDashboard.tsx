@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import { currentPeriodStart } from "../../lib/community-stats.mjs";
 import { compactNumber, fullNumber, hasLifetimeCounters, useCommunityStats } from "./useCommunityStats";
 
 function Leaderboard({ title, subtitle, entries }: { title: string; subtitle: string; entries: Array<{ label: string; count: number }> }) {
   const maximum = Math.max(1, ...entries.map((entry) => entry.count));
   return <article className="dashboard-panel">
-    <div className="panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div><span className="tag">Aggregate</span></div>
+    <div className="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div><span className="tag">Aggregate</span></div>
     <div className="leaderboard">{entries.slice(0, 7).map((entry) => <div className="leaderboard-row" key={entry.label}>
       <span className="leaderboard-label">{entry.label.replaceAll("-", " ")}</span>
       <progress className="leaderboard-track" max={maximum} value={entry.count} aria-label={`${entry.label}: ${entry.count}`} />
@@ -16,7 +17,8 @@ function Leaderboard({ title, subtitle, entries }: { title: string; subtitle: st
 }
 
 type ActivityView = "week" | "month";
-type ActivityBar = { key: string; label: string; title: string; submitted: number; current: boolean };
+/** `name` is the full period name; `title` adds the count for the hover tooltip. */
+type ActivityBar = { key: string; label: string; name: string; title: string; submitted: number; current: boolean };
 
 const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
 const shortMonth = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
@@ -25,8 +27,12 @@ const fullDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric",
 const utcDate = (value: string) => new Date(`${value}T00:00:00Z`);
 const applications = (count: number) => `${fullNumber.format(count)} verified application${count === 1 ? "" : "s"}`;
 
-/** Bars for the chosen view. Falls back to recent days while the relay has no period totals yet. */
-function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: ActivityView): { bars: ActivityBar[]; unit: "week" | "month" | "day" } {
+/**
+ * Bars for the chosen view. Falls back to recent days while the relay has no period totals yet.
+ * A bar is "so far" only when its start is the period that contains `now` (reader's clock, UTC):
+ * a cached payload from before a week or month rollover then marks no bar instead of the wrong one.
+ */
+function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: ActivityView, now: Date): { bars: ActivityBar[]; unit: "week" | "month" | "day" } {
   const weekly = data?.periods?.weekly ?? [];
   const monthly = data?.periods?.monthly ?? [];
   // Prefer the chosen view, then the other period view, and only then recent days.
@@ -36,23 +42,25 @@ function activityBars(data: ReturnType<typeof useCommunityStats>["data"], view: 
       const date = utcDate(entry.start);
       const month = shortMonth.format(date);
       const showYear = years.size > 1 && (index === 0 || date.getUTCMonth() === 0);
-      const current = index === monthly.length - 1;
-      const name = longMonth.format(date);
+      const current = entry.start === currentPeriodStart("month", now);
+      const name = `${longMonth.format(date)}${current ? " (so far)" : ""}`;
       return { key: entry.start, label: showYear ? `${month} ’${entry.start.slice(2, 4)}` : month, submitted: entry.submitted, current,
-        title: `${name}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
+        name, title: `${name}: ${applications(entry.submitted)}` };
     }) };
   }
   if (weekly.length) {
-    return { unit: "week", bars: weekly.map((entry, index) => {
+    return { unit: "week", bars: weekly.map((entry) => {
       const label = shortDate.format(utcDate(entry.start));
-      const current = index === weekly.length - 1;
+      const current = entry.start === currentPeriodStart("week", now);
+      const name = `Week of ${fullDate.format(utcDate(entry.start))}${current ? " (so far)" : ""}`;
       return { key: entry.start, label, submitted: entry.submitted, current,
-        title: `Week of ${fullDate.format(utcDate(entry.start))}${current ? " (so far)" : ""}: ${applications(entry.submitted)}` };
+        name, title: `${name}: ${applications(entry.submitted)}` };
     }) };
   }
   return { unit: "day", bars: (data?.timeline.slice(-7) ?? []).map((day) => {
     const label = shortDate.format(utcDate(day.day));
-    return { key: day.day, label, submitted: day.submitted, current: false, title: `${label}: ${applications(day.submitted)}` };
+    const name = fullDate.format(utcDate(day.day));
+    return { key: day.day, label, name, submitted: day.submitted, current: false, title: `${name}: ${applications(day.submitted)}` };
   }) };
 }
 
@@ -60,7 +68,8 @@ export function CommunityDashboard() {
   const [view, setView] = useState<ActivityView>("week");
   const { data, error, loading } = useCommunityStats();
   const counted = hasLifetimeCounters(data);
-  const { bars, unit } = activityBars(data, view);
+  // Stats load client-side only (no bars in the server render), so reading the clock here is hydration-safe.
+  const { bars, unit } = activityBars(data, view, new Date());
   const maximum = Math.max(1, ...bars.map((bar) => bar.submitted));
   const hasMonthly = (data?.periods?.monthly.length ?? 0) > 0;
   const hasWeekly = (data?.periods?.weekly.length ?? 0) > 0;
@@ -98,7 +107,7 @@ export function CommunityDashboard() {
     {showActivity ? <section className="dashboard-section" aria-labelledby="execution-heading">
       <div className="dashboard-section-heading">
         <div><p className="eyebrow">Execution signal</p><h2 id="execution-heading">Verified activity over time.</h2></div>
-        <p>Trends show verified submissions by week or month, including historical backfill.</p>
+        <p>Bars count verified submissions per period, including historical backfill.</p>
       </div>
       <div className="dashboard-grid dashboard-grid-single">
         <article className="dashboard-panel activity-panel">
@@ -108,9 +117,16 @@ export function CommunityDashboard() {
               {(["week", "month"] as const).map((option) => <button key={option} type="button" aria-pressed={view === option} onClick={() => setView(option)}>{option === "week" ? "Weekly" : "Monthly"}</button>)}
             </div> : <span className="tag">Includes backfill</span>}
           </div>
-          <div className="activity-chart" role="img" aria-label={`Verified applications by ${unit}`}>
+          {/* Screen readers get every period and its count from the table; the drawn bars repeat it visually. */}
+          {/* Wrapped: a table ignores width: 1px, so the clipping box must be a block. */}
+          <div className="visually-hidden"><table>
+            <caption>{`Verified applications by ${unit}`}</caption>
+            <thead><tr><th scope="col">{unit === "week" ? "Week" : unit === "month" ? "Month" : "Day"}</th><th scope="col">Verified applications</th></tr></thead>
+            <tbody>{bars.map((bar) => <tr key={bar.key}><th scope="row">{bar.name}</th><td>{fullNumber.format(bar.submitted)}</td></tr>)}</tbody>
+          </table></div>
+          <div className="activity-chart" aria-hidden="true">
             {bars.map((bar) => <div className={`activity-column${bar.current ? " is-current" : ""}`} key={bar.key} title={bar.title}>
-              <strong>{fullNumber.format(bar.submitted)}</strong><progress className="activity-bar" max={maximum} value={bar.submitted} aria-label={bar.title} /><small>{bar.label}{bar.current ? <span className="so-far">so far</span> : null}</small>
+              <strong>{fullNumber.format(bar.submitted)}</strong><progress className="activity-bar" max={maximum} value={bar.submitted} /><small>{bar.label}{bar.current ? <span className="so-far">so far</span> : null}</small>
             </div>)}
           </div>
           <p className="backfill-note"><strong>Read the trend carefully.</strong> Totals include historical backfill, so individual spikes are not presented as organic growth.</p>
@@ -131,7 +147,7 @@ export function CommunityDashboard() {
 
     <section id="methodology" className="methodology">
       <div><p className="eyebrow">Methodology</p><h2>How the evidence is counted.</h2></div>
-      <div><p><strong>Total installations</strong> means the lifetime count of anonymous installations that have contributed aggregate telemetry. It is not a verified individual-person count.</p><p><strong>Verified application</strong> means the employer or ATS showed a confirmed submission success state.</p><p>Segments with fewer than {data?.privacy.minimumSegmentCount ?? 3} observations are grouped into “other.”</p></div>
+      <div><p><strong>Total installations</strong> means the lifetime count of anonymous installations that have contributed aggregate telemetry. It is not a verified individual-person count.</p><p><strong>Verified application</strong> means the employer or ATS showed a confirmed submission success state.</p><p><strong>Totals and the chart</strong> count the same verified events. The headline totals cover all time; the chart shows only the last 12 weeks or months, so its bars can add up to less.</p><p>Segments with fewer than {data?.privacy.minimumSegmentCount ?? 3} observations are grouped into “other.”</p></div>
     </section>
     <p className="dashboard-updated">{data ? `Updated ${new Intl.DateTimeFormat("en", { dateStyle: "long", timeStyle: "short" }).format(new Date(data.generatedAt))}` : "Anonymous aggregate telemetry"}</p>
   </main>;

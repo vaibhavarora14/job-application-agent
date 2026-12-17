@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPublicStats, isCountableInstallActivity, recordPublicAggregate } from '../src/public-stats.mjs';
 import { FIXTURE_INSTALL_CORRECTION } from '../src/corrections/fixture-installs-2026-10-22.mjs';
 import { applyInstallCorrection, planInstallCorrection } from '../src/install-corrections.mjs';
-import worker from '../src/worker.mjs';
+import worker, { createToken } from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -32,6 +32,9 @@ test('only real activity counts an installation', () => {
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'score' } }), true);
   assert.equal(isCountableInstallActivity({ event: 'job_assessed', properties: {} }), true);
   assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: {} }), true);
+  // The offline demo (#271) runs on sample data, before any setup.
+  assert.equal(isCountableInstallActivity({ event: 'demo_started', properties: {} }), false);
+  assert.equal(isCountableInstallActivity({ event: 'demo_completed', properties: { durationBucket: '1-2m', reply: 'submit' } }), false);
 });
 
 sqliteTest('migration 0006 keeps every existing installation counted', async () => {
@@ -162,4 +165,81 @@ test('committed correction lists 398 timestamps and no installation identifiers'
   }
   const source = await readFile(new URL('../src/corrections/fixture-installs-2026-10-22.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+});
+
+sqliteTest('a submission counts in its day row and the lifetime total together, or not at all', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  await send(db, 'install-a', 'application_submitted', { ats: 'ashby' });
+  await send(db, 'install-a', 'job_assessed', {});
+  const daily = (metric) => db.database.prepare('SELECT COALESCE(SUM(count), 0) AS n FROM public_daily_metrics WHERE metric = ?').get(metric).n;
+  assert.equal(daily('applications_submitted'), 1);
+  assert.equal(lifetime(db).applications_submitted, 1);
+  assert.equal(daily('jobs_assessed'), 1);
+  assert.equal(lifetime(db).jobs_assessed, 1);
+  // A failure on the lifetime write rolls back the day row too, so the chart never runs ahead.
+  db.database.exec(`CREATE TRIGGER fail_lifetime BEFORE UPDATE OF applications_submitted ON public_stats_lifetime BEGIN SELECT RAISE(ABORT, 'lifetime write failed'); END`);
+  await assert.rejects(send(db, 'install-a', 'application_submitted', { ats: 'ashby' }), /lifetime write failed/);
+  assert.equal(daily('applications_submitted'), 1);
+  assert.equal(lifetime(db).applications_submitted, 1);
+});
+
+sqliteTest('migration 0007 raises lifetime counters to their day-row sums and records the correction', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db, { stopBefore: '0007' });
+  db.database.prepare(`INSERT INTO public_daily_metrics (day, metric, segment, count) VALUES
+    ('2026-10-01', 'applications_submitted', '', 60), ('2026-11-01', 'applications_submitted', '', 42),
+    ('2026-10-01', 'jobs_assessed', '', 500), ('2026-10-01', 'interviews', '', 3)`).run();
+  db.database.prepare(`UPDATE public_stats_lifetime SET applications_submitted = 93, jobs_assessed = 520, interviews = 3, offers = 0 WHERE id = 1`).run();
+  await db.exec(await readFile(join(migrationsDir, '0007_reconcile_lifetime_counters.sql'), 'utf8'));
+  const after = lifetime(db);
+  assert.equal(after.applications_submitted, 102, 'raised to the day-row sum');
+  assert.equal(after.jobs_assessed, 520, 'never lowered when day rows are behind');
+  assert.equal(after.interviews, 3);
+  assert.equal(after.offers, 0);
+  const corrections = db.database.prepare('SELECT correction_id, metric, applied_count FROM public_stats_corrections ORDER BY metric').all();
+  assert.deepEqual(corrections.map((row) => ({ ...row })), [
+    { correction_id: 'lifetime-reconcile-2026-12-17:applications_submitted', metric: 'applications_submitted', applied_count: 9 },
+  ]);
+});
+
+sqliteTest('the relay accepts demo events, forwards them, and counts no installation', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const forwarded = [];
+  const env = {
+    SIGNING_SECRET: secret,
+    POSTHOG_PROJECT_TOKEN: 'phc_test',
+    POSTHOG_FETCH: async (url, options) => { forwarded.push(JSON.parse(options.body)); return new Response('{}', { status: 200 }); },
+    PUBLIC_STATS_DB: db,
+  };
+  const installationId = '44444444-4444-4444-8444-444444444444';
+  const token = await createToken(installationId, secret);
+  const post = (event, properties) => worker.fetch(new Request('https://relay.example.com/v1/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.19', installationId, token, event, properties }),
+  }), env);
+  assert.equal((await post('demo_started', {})).status, 202);
+  assert.equal((await post('demo_completed', { durationBucket: '1-2m', reply: 'skip' })).status, 202);
+  assert.equal((await post('demo_completed', { durationBucket: '1-2m', reply: 'skip', company: 'Example' })).status, 400);
+  assert.deepEqual(forwarded.map((event) => event.event), ['demo_started', 'demo_completed']);
+  assert.equal(lifetime(db)?.installations ?? 0, 0);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM public_installations').get().n, 0);
+});
+
+test('the release-order probe in ANALYTICS.md tells an updated relay from an old one, without sending an event', async () => {
+  const doc = await readFile(new URL('../../job-application-agent/references/ANALYTICS.md', import.meta.url), 'utf8');
+  const body = doc.match(/-d '(\{"schemaVersion".*"event":"demo_started".*\})'/)?.[1];
+  assert.ok(body, 'the probe body is in ANALYTICS.md');
+  let forwarded = 0;
+  const env = { SIGNING_SECRET: secret, POSTHOG_PROJECT_TOKEN: 'phc_test', POSTHOG_FETCH: async () => { forwarded += 1; return new Response('{}'); } };
+  const probe = async (text) => {
+    const response = await worker.fetch(new Request('https://relay.example.com/v1/events', { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }), env);
+    return [response.status, (await response.json()).error];
+  };
+  // This relay knows demo_started, so the probe reaches the token check and stops there.
+  assert.deepEqual(await probe(body), [401, 'invalid_token']);
+  // A relay that doesn't know the event answers 400 before looking at the token.
+  assert.deepEqual(await probe(body.replace('"demo_started"', '"demo_unknown_event"')), [400, 'invalid_event']);
+  assert.equal(forwarded, 0, 'nothing reaches analytics');
 });

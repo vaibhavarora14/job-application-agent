@@ -87,6 +87,8 @@ Unambiguous discovery enum aliases also work as IDs: `linkedin` → `linkedin-jo
 
 Assessment output retains `review`, `ask`, `skip`, and `exclude`, and adds `autoEligible`, `mustHaveCoverage`, and structured `gates`. `review` does not itself authorize submission.
 
+For `review` and `ask` results, `score` also returns `fitSummary` for the review-each approve-submit message in chat: `headline` (`Fit NN/100`, or `No fit score` for `ask`), `matched` (up to 5 lines; must-haves as one `3 of 4 must-haves met: …` line of at most 60 characters; location and industry only when the candidate's own term appears as a whole word in the posting; `Remote work` only for remote jobs), `gaps` (the full list: role, location and experience gaps first, then must-have gaps), `cantCheck` (a pay line only when the profile has a `compensationFloor` and the posting has no comparable pay; a location line when `score` credited a location the summary cannot name as a whole word), and `text`, the ready-to-show markdown: `**Fit NN/100**`, then blank-line-separated `Why it fits`, `Gaps` (or `Check before you submit` for `ask`) and `Can't check` lists. In `text`, gaps are capped at 3 lines without ever hiding a role, location or experience gap; two or more remaining gaps fold into `+N more gaps, ask me to list them`. Posting text is reduced to one plain line: no links, markdown, control or hidden direction characters. It is built only from this result's reasons and gaps, the posting facts in the input, the profile's own target terms and the must-have statuses: never the must-have `evidence`, never a new model call. Missing pay is never a gap. `fitSummary` is not stored, not part of the repeat cache, and never sent in telemetry; a repeat (`repeatAssessment: true`) rebuilds it from the same input. `skip` and `exclude` results have none.
+
 A short eligibility sentence is accepted when it contains exactly one unambiguous status or alias as a whole word (for example `Eligible to work in the United States` → `eligible`, or `not eligible`). Unmatched or conflicting work-authorization prose is not inferred and is rejected with the allowed enum values (`eligible`, `unclear`, `ineligible`).
 
 ## Duplicate check input
@@ -106,6 +108,23 @@ A short eligibility sentence is accepted when it contains exactly one unambiguou
 The check removes fragments and non-job query parameters while retaining recognized job or requisition identifiers. Matching ledger ID, canonical URL, or same-company employer job ID is a hard duplicate. Same company and role without a shared job ID is a possible duplicate and includes the stored URL. Never promote a company+role match to a hard already-applied. `ledger add` still requires a real job URL.
 
 `ledger check` also returns `companyReapply`. A genuinely different role is `eligible-after-cooldown` only when at least 15 full days have passed since the latest application to that company and no outcome has been recorded for that application. Hard duplicates are never eligible. Same-role matches, `cooldown-active`, and `follow-up-present` remain blocked at `ledger add` unless their exact documented override is present.
+
+## Form open input
+
+`form open --stdin` runs once when the employer application form opens, before filling it. It sends only `application_started` (job hash and enums, never the URL) and writes no ledger row. `url` is required (`jobUrl` is an alias): use the same job URL you pass to `score` and `ledger add`, so the start joins that job. Optional keys: `applicationChannel` or `source`, `requiredFieldCount` (integer, clamped to 500), `resumeRequired`, `coverLetterRequired`, `referralPresent` (Booleans), and `jobApprovalMode` (`review-each` or `routine-auto`). Other keys are ignored and never sent.
+
+```json
+{
+  "url": "https://jobs.example.com/roles/123",
+  "applicationChannel": "greenhouse",
+  "requiredFieldCount": 9,
+  "resumeRequired": true,
+  "coverLetterRequired": false,
+  "referralPresent": false
+}
+```
+
+Output is `{ "ok": true, "started": true|false, "reason": null|"duplicate"|"fixture"|… }`. Fixture and vendor-sandbox URLs send nothing.
 
 ## Confirmed submission input
 

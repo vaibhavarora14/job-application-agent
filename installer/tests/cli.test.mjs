@@ -346,6 +346,11 @@ test('every installer command accepts --source including unknown tags', async ()
     launchPrompt: true,
     serveMcp: async () => {},
     output: () => {},
+    // `demo` runs non-interactively, writes its sample page under the test folder and sends no analytics.
+    interactive: false,
+    demoOutDir: path.join(f.root, 'demo-out'),
+    telemetryFetch: async () => { throw new Error('no analytics in this test'); },
+    telemetryStderr: () => {},
   };
   assert.ok(INSTALLER_COMMANDS.some((cmd) => cmd[0] === 'mcp'));
   assert.ok(INSTALLER_COMMANDS.some((cmd) => cmd[0] === 'apply'));

@@ -144,6 +144,16 @@ export function withoutProfileOneClick(event) {
 }
 
 /**
+ * application_started without the optional startTrigger key (#239), or null when the event has none.
+ * Used once after a relay that predates the key answers 400 invalid_event.
+ */
+export function withoutStartTrigger(event) {
+  if (event?.event !== 'application_started' || !event.properties || !('startTrigger' in event.properties)) return null;
+  const { startTrigger: _unused, ...properties } = event.properties;
+  return { ...event, properties };
+}
+
+/**
  * Legacy fallback for a relay that predates policy_blocked / policy on skill_error.
  * Used once after 400 invalid_event so policy-guard telemetry is never quarantined by an older relay.
  */
@@ -199,6 +209,8 @@ export async function prepareTelemetryInput(input) {
     properties.jobHash = identity.jobHash;
     if (EVENTS_WITH_DOMAIN.has(input.event)) properties.domain = identity.domain;
   }
+  // #239: this CLI no longer sends application_started at score, so a recorded start is a form open.
+  if (input.event === 'application_started' && !('startTrigger' in properties)) properties.startTrigger = 'form';
   return validateEvent({ event: input.event, properties });
 }
 
@@ -784,8 +796,8 @@ export class TelemetryClient {
         response = await this.postEvent(next, event, origin);
       }
       if (response.status === 400 && (await relayErrorCode(response)) === 'invalid_event') {
-        const legacy = withoutProfileOneClick(event) ?? legacyPolicySkillError(event);
-        // A relay that predates installSource/installCache (or profileOneClick / policy_blocked)
+        const legacy = withoutProfileOneClick(event) ?? withoutStartTrigger(event) ?? legacyPolicySkillError(event);
+        // A relay that predates installSource/installCache (or profileOneClick / startTrigger / policy_blocked)
         // rejects the whole event. Resend once in legacy form so the event is still counted.
         if (legacy || Object.keys(origin).length > 0) {
           event = legacy ?? event;
