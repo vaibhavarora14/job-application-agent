@@ -1,4 +1,4 @@
-// Jobs `score` sent to review (the moment `application_started` is emitted) that never got a
+// Jobs `score` sent to review (a local record; since #239 `application_started` is sent by `form open`) that never got a
 // submit (ledger entry), skip (skip record) or pause (attention item). `round status` and
 // `round complete` list them so the agent reports them in the round summary (#222).
 //

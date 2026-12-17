@@ -125,7 +125,7 @@ export function firstJobGuide(currentVersion, previousSkillVersion, {
     resumeRecovery: resumeImported === true ? undefined : RESUME_IMPORT_RECOVERY,
     nextCommand: steps[0].command,
     steps,
-    instruction: `${resumeStep} Then run profile check (on a first run it returns stored: false, so run profile set --stdin). Ask the candidate to pick one live role at ${JOBS_BOARD_URL} or paste one employer application URL. Run that one job in review-each: open the posting, run score --stdin with its full text, fill the employer page, and stop before Submit. Record it only after they confirm visible success. Do not auto-submit. Do not invent fill counts.`,
+    instruction: `${resumeStep} Then run profile check (on a first run it returns stored: false, so run profile set --stdin). Ask the candidate to pick one live role at ${JOBS_BOARD_URL} or paste one employer application URL. Run that one job in review-each: open the posting, run score --stdin with its full text, open the employer form and run form open --stdin with the same job URL you gave score, fill it, and stop before Submit. Record it only after they confirm visible success. Do not auto-submit. Do not invent fill counts.`,
   };
 }
 
@@ -138,7 +138,7 @@ export function firstJobSteps({ resumeImported = false } = {}) {
     ...(resumeImported ? [] : [{ step: 'resume', command: RESUME_IMPORT_COMMAND, alternative: RESUME_IMPORT_STDIN_COMMAND }]),
     { step: 'profile', command: PROFILE_CHECK_COMMAND, alternative: PROFILE_SET_COMMAND },
     { step: 'assess', command: SCORE_COMMAND },
-    { step: 'apply', command: 'Fill the employer page in review-each and stop before Submit.' },
+    { step: 'apply', command: 'Open the employer form, run form open --stdin with the same job URL you gave score, fill it in review-each and stop before Submit.' },
   ];
 }
 
