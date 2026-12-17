@@ -404,6 +404,15 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   assert.match(compareHtml, /Approval before submit: (?:<!-- -->)?not stated/);
   assert.match(compareHtml, /rel="canonical" href="https:\/\/jobappagent\.com\/compare"/);
   assert.match(compareHtml, /Workday is listed but not yet submitted to or tested/);
+  // Hosted services section (#403): its own table and cards, a dated check, sources, neutral review tags only.
+  assert.match(compareHtml, /<h2>Hosted auto-apply services<\/h2>/);
+  assert.match(compareHtml, /aria-label="Comparison of hosted auto-apply services"/);
+  assert.match(compareHtml, /Last checked 18 Dec 2026/);
+  for (const service of ["Tsenta", "myjobb[.]ai"]) assert.match(compareHtml, new RegExp(`<h3>${service}</h3>`));
+  assert.equal((compareHtml.match(/<span class="[^"]+">Review before submit: /g) ?? []).length, 2);
+  assert.doesNotMatch(compareHtml, /Review before submit: (?:<!-- -->)?yes/);
+  for (const href of ["https://tsenta.com/pricing", "https://myjobb.ai/privacy"]) assert.match(compareHtml, new RegExp(`href="${href.replaceAll(".", "\\.")}"`));
+  assert.doesNotMatch(withoutRscReferences(compareHtml), /[₹$]\s?\d/);
   for (const html of [openHtml, compareHtml]) {
     assert.doesNotMatch(withoutRscReferences(html), /\$49|Reserve for|Founding reservation|COMING SOON|\bbeta\b|"offers"|"price"/i);
     assert.doesNotMatch(html, /interview/i);
