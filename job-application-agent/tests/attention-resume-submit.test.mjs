@@ -177,7 +177,7 @@ test("greenhouse and lever submit rules stay ready_to_submit", () => {
   }
 });
 
-test("workday resume stops before submit even when the page says thank you", () => {
+test("workday resume stops before submit unless Submit followed the candidate's reply", () => {
   const pageUrl = "https://jobappagent.com/fixtures/workday/review.html";
   const decision = decideResumeSubmit({
     binding: { ...binding, jobUrl: pageUrl },
@@ -193,7 +193,23 @@ test("workday resume stops before submit even when the page says thank you", () 
   assert.equal(decision.exitCode, RESUME_EXIT.STILL_BLOCKED);
   assert.equal(decision.submitted, false);
   assert.equal(decision.recordSubmission, false);
-  assert.match(decision.message, /do not click submit/i);
+  assert.match(decision.message, /review-each only/i);
+  assert.match(decision.message, /only after the candidate replies "submit"/);
+
+  const confirmed = decideResumeSubmit({
+    binding: { ...binding, jobUrl: "https://jobappagent.com/fixtures/workday/confirmation.html" },
+    env: gateOn,
+    snapshot: {
+      pageUrl: "https://jobappagent.com/fixtures/workday/confirmation.html",
+      pageText: "Application Submitted. Thank you for applying.",
+      submitClickedAfterApproval: true,
+      submitEnabled: true,
+      leaseHeld: true,
+    },
+  });
+  assert.equal(confirmed.action, "submitted_confirmed");
+  assert.equal(confirmed.exitCode, RESUME_EXIT.SUBMITTED);
+  assert.equal(confirmed.confirmation.approval, "APPROVE SUBMIT");
 
   const live = decideResumeSubmit({
     binding: { ...binding, jobUrl: "https://acme.wd5.myworkdayjobs.com/en-US/job/Role_R1/apply" },
@@ -210,4 +226,5 @@ test("workday resume stops before submit even when the page says thank you", () 
   const probe = buildSubmitProbePlan(pageUrl);
   assert.equal(probe.clickSubmit, false);
   assert.equal(probe.submitted, false);
+  assert.equal(probe.reviewEachOnly, true);
 });

@@ -261,7 +261,7 @@ function stripBatchPrefix(message) {
 
 function isPolicyGuardMessage(message) {
   const clean = stripBatchPrefix(messageForErrorClass(message));
-  return /^(?:Company reapplication (?:cooldown is active|blocked)|Hard duplicate blocked:|Skipped job refused:|Routine-auto submit refused|A possible same-company role duplicate requires NEW REQUISITION CONFIRMED|NEW REQUISITION CONFIRMED needs the candidate's explicit approval|Coverage refused:|Round coverage refused:|Round requires )/i.test(clean);
+  return /^(?:Company reapplication (?:cooldown is active|blocked)|Hard duplicate blocked:|Skipped job refused:|Routine-auto submit refused|Workday submit refused:|A possible same-company role duplicate requires NEW REQUISITION CONFIRMED|NEW REQUISITION CONFIRMED needs the candidate's explicit approval|Coverage refused:|Round coverage refused:|Round requires )/i.test(clean);
 }
 
 function telemetryStage(command, error) {
@@ -475,6 +475,30 @@ function isUnattendedOrRoutineAuto(entry, options = {}) {
 
 function applicationChannelOf(entry) {
   return String(entry?.applicationChannel ?? entry?.source ?? '').toLowerCase();
+}
+
+export const WORKDAY_REVIEW_EACH_MESSAGE = 'Workday submit refused: Workday is review-each only. Nothing was recorded. '
+  + 'Show the candidate the filled Review page with the fit reasons, click Submit only after they reply "submit", '
+  + 'then record it with approval "APPROVE SUBMIT". A standing or routine-auto authorization never covers Workday.';
+
+/** A ledger entry for a Workday posting (live tenant, channel, or owned Workday fixture). */
+export function isWorkdayEntry(entry) {
+  // Any one field naming Workday is enough: "company" channel with source "workday" still counts.
+  for (const field of [entry?.applicationChannel, entry?.source, entry?.channel, entry?.ats, entry?.atsSource]) {
+    if (typeof field === 'string' && field.trim().toLowerCase() === 'workday') return true;
+  }
+  for (const value of [entry?.url, entry?.id]) {
+    if (typeof value !== 'string') continue;
+    if (inferAtsSourceFromUrl(value) === 'workday') return true;
+    try {
+      const parsed = new URL(value);
+      if (/(^|\.)myworkday(?:site)?\.com$/i.test(parsed.hostname)) return true;
+      if (/^\/fixtures\/workday(?:\/|$)/i.test(parsed.pathname)) return true;
+    } catch {
+      // Not a URL.
+    }
+  }
+  return false;
 }
 
 /**
@@ -3146,6 +3170,8 @@ async function ledgerAdd(entryInput, duplicateOverride, companyReapplyOverride, 
     if (!duplicate.possibleDuplicate && duplicate.companyReapply.decision === 'follow-up-present' && companyReapplyOverride !== COMPANY_REAPPLY_OVERRIDE) {
       throw policyBlockedError(`Company reapplication blocked because the latest application has a recorded follow-up; use ${COMPANY_REAPPLY_OVERRIDE} only with explicit candidate approval.`);
     }
+    // #195: Workday is review-each only. A standing or routine-auto authorization never records it.
+    if (isWorkdayEntry(entry) && !isPerJobApproval(entry)) throw policyBlockedError(WORKDAY_REVIEW_EACH_MESSAGE);
     // "APPROVE SUBMIT" records the candidate's explicit approval of this one job; a routine-auto
     // send without it also needs the latest score to be review + autoEligible.
     const perJobApproval = isPerJobApproval(entry);
@@ -4503,6 +4529,10 @@ async function cloudCommand(action, value) {
   }
   if (action === 'intent-confirm' && value === '--stdin') {
     const { reviewBatchId: _reviewBatchId, reviewToken: _reviewToken, ...input } = object(await jsonStdin(), 'intent');
+    // Same Workday rule as ledger add: only a per-job "APPROVE SUBMIT" records a Workday application.
+    if (isWorkdayEntry(input.application) && !isPerJobApproval(input.application)) {
+      throw policyBlockedError(WORKDAY_REVIEW_EACH_MESSAGE);
+    }
     return cloudState.confirmIntent(string(input.intentId, 'intentId', 200), object(input.application, 'application'), string(input.leaseId, 'leaseId', 200), input.idempotencyKey);
   }
   throw usageError(['cloud', action, value]);

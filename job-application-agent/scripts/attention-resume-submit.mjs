@@ -67,6 +67,7 @@ export const RESUME_EXIT = Object.freeze({
  *   pageText?: string,
  *   pageHtml?: string,
  *   visibleTexts?: string[],
+ *   submitClickedAfterApproval?: boolean,
  *   submitEnabled?: boolean,
  *   submitPresent?: boolean,
  *   matchedBlockerSelectors?: string[],
@@ -170,21 +171,38 @@ export function decideResumeSubmit(input) {
 
   const adapter = resolveAtsAdapter(snapshot.pageUrl);
   const probe = buildSubmitProbePlan(snapshot.pageUrl);
-  // Workday phase 1 never submits. Greenhouse, Ashby, and Lever keep the probe below.
-  if (adapter.fillOnly) {
+  // Workday is review-each only. Greenhouse, Ashby, and Lever keep the probe below.
+  if (adapter.reviewEachOnly) {
+    const workdayConfirmation = detectConfirmation(snapshot, adapter);
+    if (workdayConfirmation.confirmed) {
+      return {
+        action: "submitted_confirmed",
+        exitCode: RESUME_EXIT.SUBMITTED,
+        message: "Visible Workday confirmation after the candidate replied \"submit\". Record it now with approval \"APPROVE SUBMIT\".",
+        confirmation: workdayConfirmation,
+        adapterId: adapter.id,
+        binding,
+        next: [
+          "ledger add with approval \"APPROVE SUBMIT\" (plus cloudIntentId and cloudLeaseId in cloud mode)",
+          "attention resolve --stdin",
+          "Continue round or release lease per policy",
+        ],
+      };
+    }
     return {
       action: "stop_before_submit",
       exitCode: RESUME_EXIT.STILL_BLOCKED,
       submitted: false,
       recordSubmission: false,
-      message: "Workday phase 1 stops before Submit. Do not click Submit and do not record a submission.",
+      message: "Workday submits are review-each only. Plan this page with workday-plan, send its approval message in chat, and click Submit only after the candidate replies \"submit\".",
       adapterId: adapter.id,
       binding,
       probe,
       next: [
-        "Fill My Information, My Experience, and non-sensitive Application Questions",
-        "Pause for account creation, sign-in, CAPTCHA, legal, and voluntary disclosures",
-        "Stop on Review. Do not ledger add or intent-confirm",
+        "node scripts/ats/workday-plan.mjs --stdin with the page HTML, job (role, company, fitSummary), and any reply",
+        "Send approval.message and wait for an explicit \"submit\" or \"skip\"",
+        "On \"submit\" for the same Review page: click Submit once, then plan the next page with submitClickedAfterApproval: true",
+        "Record only after visible confirmation. Never under a standing or routine-auto authorization",
       ],
     };
   }
@@ -326,7 +344,7 @@ export function resumeSubmitChecklist() {
     "12. If submit ambiguous → intent-sent; never retry until verified",
     "13. attention resolve; continue round or release lease",
     "14. Prove/smoke/E2E: allowlisted fixture URLs only unless LIVE_APPLY=1",
-    "15. Workday phase 1: stop on Review. Do not click Submit and do not record a submission.",
+    "15. Workday: review-each only. Stop on Review, ask with fit reasons, click Submit only after an explicit \"submit\" for that Review page.",
   ];
 }
 
@@ -390,11 +408,12 @@ Page snapshot fields:
   pageUrl (required), pageTitle?, pageText?, visibleTexts?[],
   submitEnabled?, submitPresent?, matchedBlockerSelectors?[],
   matchedConfirmationSelectors?[], submitAlreadyClicked?, leaseHeld?,
+  submitClickedAfterApproval? (Workday: true only after the candidate's "submit"),
   answersInjected?, narrativeFields?[]
 
 Exit codes:
   0  submitted_confirmed
- 10  still_blocked / submit_unavailable / workday stop_before_submit (phase 1, nothing recorded)
+ 10  still_blocked / submit_unavailable / workday stop_before_submit (waiting for an explicit "submit")
  11  tab_drift / binding missing / lease lost
  12  submit_ambiguous (awaiting confirm)
  13  ready_to_submit
@@ -441,7 +460,9 @@ async function main(argv = process.argv.slice(2)) {
     visibleTexts: snapshot.visibleTexts,
     matchedBlockerSelectors: snapshot.matchedBlockerSelectors,
   }, { mode: "resume" });
-  if (provisionalBlockers.blockers.includes("captcha")) {
+  // Workday CAPTCHA is always a candidate handoff (#195): no vendor assist.
+  const workdayPage = Boolean(resolveAtsAdapter(snapshot.pageUrl ?? "").reviewEachOnly);
+  if (provisionalBlockers.blockers.includes("captcha") && !workdayPage) {
     captchaAssist = await tryCaptchaVendorAssist({
       snapshot: {
         pageUrl: snapshot.pageUrl,
@@ -467,6 +488,7 @@ async function main(argv = process.argv.slice(2)) {
       matchedBlockerSelectors: snapshot.matchedBlockerSelectors,
       matchedConfirmationSelectors: snapshot.matchedConfirmationSelectors,
       submitAlreadyClicked: snapshot.submitAlreadyClicked,
+      submitClickedAfterApproval: snapshot.submitClickedAfterApproval === true,
       leaseHeld: snapshot.leaseHeld,
       answersInjected: snapshot.answersInjected,
       narrativeFields: snapshot.narrativeFields,
