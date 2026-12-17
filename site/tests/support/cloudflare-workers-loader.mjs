@@ -11,7 +11,8 @@
 // module-level bindings installs them with `setCloudflareTestEnv({...})` from
 // ./cloudflare-test-env.mjs (unset keys read as `undefined`, as in workerd).
 // With nothing installed, reading `env` throws, so a render test that reaches a
-// real binding by accident still fails loudly.
+// real binding by accident still fails loudly. `waitUntil` works the same way:
+// install a collector with `setCloudflareTestWaitUntil(fn)`, otherwise it throws.
 import { register } from 'node:module';
 
 const stub = `
@@ -41,7 +42,11 @@ export class WorkerEntrypoint { constructor() { unavailable(); } }
 export class DurableObject { constructor() { unavailable(); } }
 export class RpcTarget { constructor() { unavailable(); } }
 export class WorkflowEntrypoint { constructor() { unavailable(); } }
-export function waitUntil() { unavailable(); }
+export function waitUntil(promise) {
+  const hook = globalThis[Symbol.for('jobappagent.test.cloudflareWaitUntil')];
+  if (typeof hook !== 'function') throw new Error('cloudflare:workers waitUntil is not available under node --test; install a hook with setCloudflareTestWaitUntil() from tests/support/cloudflare-test-env.mjs.');
+  hook(promise);
+}
 `;
 
 const hooks = `

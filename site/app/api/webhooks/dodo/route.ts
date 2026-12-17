@@ -3,11 +3,8 @@ import { createDodoClient, getPaymentConfig } from "../../../../lib/dodo";
 import { handleFoundingPaymentWebhook } from "../../../../lib/founding-payment-ops.mjs";
 import { sendFoundingSupportAlert } from "../../../../lib/founding-support-alert.mjs";
 import { normalizePaymentWebhook } from "../../../../lib/payment-core.mjs";
-import {
-  FOUNDING_EVENTS,
-  captureSitePostHogEvent,
-  foundingEventProperties,
-} from "../../../../lib/posthog.mjs";
+import { FOUNDING_EVENTS } from "../../../../lib/posthog.mjs";
+import { trackFoundingServerEvent } from "../../../../lib/founding-server-events.mjs";
 import { applyPurchaseWebhook } from "../../../../lib/registration-store";
 import { readTextRequest } from "../../../../lib/public-boundary.mjs";
 import { captureRouteError } from "../../../../lib/sentry.mjs";
@@ -43,16 +40,16 @@ export async function POST(request: Request) {
       }),
     });
     if (normalized.payment.status === "succeeded" && normalized.payment.purchaseId) {
-      const properties = await foundingEventProperties(normalized.payment.purchaseId, {
-        status: "succeeded",
-        amount: normalized.payment.amount,
-        currency: normalized.payment.currency,
-        eventType: normalized.payment.eventType,
-      });
-      void captureSitePostHogEvent(env, {
+      // Not awaited: runs under waitUntil so it survives the response (hosted#56).
+      trackFoundingServerEvent(env, {
         event: FOUNDING_EVENTS.PAYMENT_CONFIRMED,
-        distinctId: String(properties.purchaseIdHash),
-        properties,
+        purchaseId: normalized.payment.purchaseId,
+        properties: {
+          status: "succeeded",
+          amount: normalized.payment.amount,
+          currency: normalized.payment.currency,
+          eventType: normalized.payment.eventType,
+        },
       });
       if (handled.alert && typeof handled.alert === "object" && "ok" in handled.alert && handled.alert.ok === false) {
         captureRouteError(new Error("founding_support_alert_failed"), {
