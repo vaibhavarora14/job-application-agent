@@ -1073,10 +1073,8 @@ test('score telemetry reports the canonical ATS for accepted source and channel 
     assert.equal(scored.status, 0, scored.stderr);
     assert.equal(JSON.parse(scored.stdout).decision, 'review');
     const events = await readQueuedEvents();
-    for (const name of ['job_assessed', 'application_started']) {
-      const event = events.find((item) => item.event === name);
-      assert.equal(event?.properties.ats, 'ashby', `${name} for ${JSON.stringify(aliases)}`);
-    }
+    // application_started is sent by `form open`, not `score`, since #239.
+    assert.equal(events.find((item) => item.event === 'job_assessed')?.properties.ats, 'ashby', `job_assessed for ${JSON.stringify(aliases)}`);
   }
 });
 

@@ -183,10 +183,14 @@ test('a job scored while application_started did not go out gets a duration and 
   assert.equal(events(captured, 'application_started').length, 0);
 });
 
-test('score then ledger add still counts the job as started exactly once', async (t) => {
+test('score, form open, then ledger add counts the job as started exactly once, at form open (#239)', async (t) => {
   const { captured, env } = await telemetryEnv(t);
   await score(env);
+  assert.equal(events(captured, 'application_started').length, 0, 'score sends no start since #239');
+  const opened = await runCli(['form', 'open', '--stdin'], { url: URL_A, applicationChannel: 'greenhouse' }, env);
+  assert.equal(opened.code, 0, opened.stderr);
   assert.equal(events(captured, 'application_started').length, 1);
+  assert.equal(events(captured, 'application_started')[0].properties.startTrigger, 'form');
   await ledgerAdd(env);
   assert.notEqual(events(captured, 'application_submitted')[0].properties.durationBucket, 'unknown');
   assert.equal(events(captured, 'application_started').length, 1);

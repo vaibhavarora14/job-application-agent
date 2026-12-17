@@ -33,6 +33,7 @@ import {
   telemetryApplicationPaused,
   telemetryApplicationSkipped,
   telemetryApplicationStarted,
+  formOpen,
   telemetryApplicationSubmitted,
   PROFILE_FIELDS,
   skillErrorProperties,
@@ -1813,7 +1814,46 @@ test('builds started, paused, and skipped application telemetry without PII', as
   assert.equal(paused.properties.ats, 'workday');
 });
 
-test('score review emits application_started and attention add emits application_paused', async (t) => {
+test('form open reports the canonical ATS for source and channel aliases and falls back to the URL (#239)', async () => {
+  const url = 'https://jobs.ashbyhq.com/example/42';
+  for (const aliases of [
+    { source: 'ashbyhq' },
+    { source: 'ashby', applicationChannel: 'browser' },
+    { source: 'browser' },
+    { source: url },
+    {},
+    { applicationChannel: 'nonsense' },
+    { source: { nested: 'object' } },
+  ]) {
+    const sent = [];
+    const telemetry = { record: async (event) => { sent.push(event); return { sent: true }; } };
+    const result = await formOpen({ url, jobApprovalMode: 'review-each', ...aliases }, telemetry, {});
+    assert.deepEqual(result, { ok: true, started: true, reason: null });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].properties.ats, 'ashby', JSON.stringify(aliases));
+    assert.doesNotMatch(JSON.stringify(sent[0]), /ashbyhq\.com|nonsense|nested/);
+  }
+});
+
+test('form open keeps a valid source when only the channel is unknown, clamps counts and skips an empty url (#239)', async () => {
+  const sent = [];
+  const telemetry = { record: async (event) => { sent.push(event); return { sent: true }; } };
+  await formOpen({ url: 'https://careers.example.com/jobs/42', source: 'greenhouse', applicationChannel: 'nonsense', requiredFieldCount: 900 }, telemetry, {});
+  await formOpen({ url: '  ', jobUrl: 'https://careers.example.com/jobs/43', requiredFieldCount: -1 }, telemetry, {});
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].properties.ats, 'greenhouse');
+  assert.equal(sent[0].properties.requiredFieldCount, 500);
+  assert.equal(sent[1].properties.requiredFieldCount, 0);
+  assert.notEqual(sent[0].properties.jobHash, sent[1].properties.jobHash);
+  assert.doesNotMatch(JSON.stringify(sent), /careers\.example\.com|nonsense/);
+  for (const input of [{ url: '' }, {}, null, [], { url: 'file:///tmp/job.html' }]) {
+    const error = await formOpen(input, telemetry, {}).then(() => null, (caught) => caught);
+    assert.match(error?.message ?? '', /^Usage \(form open, missing url\)/);
+    assert.equal(skillErrorProperties(error, 'apply').errorCode, 'invalid_input');
+  }
+});
+
+test('form open emits application_started once (score no longer does) and attention add emits application_paused (#239)', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'job-agent-lifecycle-telemetry-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const captured = [];
@@ -1853,13 +1893,50 @@ test('score review emits application_started and attention add emits application
     referralPresent: false,
   }, env, runtimeArgs);
   assert.equal(scored.code, 0, scored.stderr);
-  const started = captured.find((body) => body.event === 'application_started');
-  assert.ok(started, JSON.stringify(captured));
+  assert.equal(JSON.parse(scored.stdout).decision, 'review');
+  assert.equal(captured.some((body) => body.event === 'application_started'), false, 'score sends no application_started since #239');
+
+  // The agent opens the employer form. Extra keys are ignored and never sent.
+  const formInput = {
+    url: 'https://jobs.example.com/apply/lifecycle-started',
+    applicationChannel: 'greenhouse',
+    requiredFieldCount: 6,
+    resumeRequired: true,
+    coverLetterRequired: false,
+    referralPresent: false,
+    company: 'Private Employer Name',
+    notes: 'private note',
+  };
+  const opened = await runCli(script, ['form', 'open', '--stdin'], formInput, env, runtimeArgs);
+  assert.equal(opened.code, 0, opened.stderr);
+  assert.deepEqual(JSON.parse(opened.stdout), { ok: true, started: true, reason: null });
+  const startedEvents = captured.filter((body) => body.event === 'application_started');
+  assert.equal(startedEvents.length, 1, JSON.stringify(captured));
+  const [started] = startedEvents;
+  assert.deepEqual(Object.keys(started.properties).sort(), ['approvalMode', 'ats', 'coverLetterRequired', 'jobHash', 'referralPresent', 'requiredFieldCount', 'resumeRequired', 'startTrigger']);
+  assert.equal(started.properties.startTrigger, 'form');
   assert.equal(started.properties.ats, 'greenhouse');
   assert.equal(started.properties.approvalMode, 'review-each');
   assert.equal(started.properties.requiredFieldCount, 6);
   assert.equal(started.properties.resumeRequired, true);
-  assert.equal(JSON.stringify(started).includes('lifecycle-started'), false);
+  assert.doesNotMatch(JSON.stringify(started), /lifecycle-started|Private Employer|private note/);
+  const completed = captured.filter((body) => body.event === 'command_completed').at(-1);
+  assert.equal(completed.properties.command, 'apply');
+
+  // Opening the same form again counts the job once.
+  const reopened = await runCli(script, ['form', 'open', '--stdin'], formInput, env, runtimeArgs);
+  assert.equal(reopened.code, 0, reopened.stderr);
+  assert.deepEqual(JSON.parse(reopened.stdout), { ok: true, started: false, reason: 'duplicate' });
+  assert.equal(captured.filter((body) => body.event === 'application_started').length, 1);
+
+  // A fixture form sends nothing; a missing URL is a usage error that names the key.
+  const fixture = await runCli(script, ['form', 'open', '--stdin'], { url: 'https://jobappagent.com/fixtures/greenhouse/' }, env, runtimeArgs);
+  assert.equal(fixture.code, 0, fixture.stderr);
+  assert.deepEqual(JSON.parse(fixture.stdout), { ok: true, started: false, reason: 'fixture' });
+  const missing = await runCli(script, ['form', 'open', '--stdin'], { company: 'Acme' }, env, runtimeArgs);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /Usage \(form open, missing url\)/);
+  assert.equal(captured.filter((body) => body.event === 'application_started').length, 1);
 
   const beforePause = captured.length;
   const paused = await runCli(script, ['attention', 'add', '--stdin'], {
