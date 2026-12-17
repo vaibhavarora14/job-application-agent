@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPublicStats, isCountableInstallActivity, recordPublicAggregate } from '../src/public-stats.mjs';
 import { FIXTURE_INSTALL_CORRECTION } from '../src/corrections/fixture-installs-2026-10-22.mjs';
 import { applyInstallCorrection, planInstallCorrection } from '../src/install-corrections.mjs';
-import worker, { EVENT_ID_RETENTION_MS, claimEventId, createToken, pruneEventIds, shouldPruneEventIds } from '../src/worker.mjs';
+import worker, { EVENT_ID_RETENTION_MS, POSTHOG_FORWARD_TIMEOUT_MS, claimEventId, createToken, pruneEventIds, shouldPruneEventIds } from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -415,6 +415,39 @@ sqliteTest('the claim and the forward run under waitUntil, so a client that give
   releaseForward();
   assert.equal((await slow).status, 202);
   await Promise.all(waited);
+  assert.equal(relay.forwarded.length, 1);
+  assert.equal(relay.submitted(), 1);
+});
+
+test('a claim result without a change count fails open, and the forward has a deadline inside waitUntil', async () => {
+  const eventId = 'a4b2c3d4-e5f6-4789-8abc-def012345678';
+  const store = (meta) => ({ prepare: () => ({ bind: () => ({ run: async () => ({ meta }) }) }) });
+  assert.equal(await claimEventId(store({ changes: 1 }), eventId), 'claimed');
+  assert.equal(await claimEventId(store({ changes: 0 }), eventId), 'duplicate');
+  assert.equal(await claimEventId(store({}), eventId), 'unavailable');
+  assert.equal(await claimEventId(store(undefined), eventId), 'unavailable');
+  assert.ok(POSTHOG_FORWARD_TIMEOUT_MS > 3000 && POSTHOG_FORWARD_TIMEOUT_MS < 30_000);
+});
+
+sqliteTest('a forward that never answers is cut off and its claim released, so the resend is counted', async () => {
+  const relay = await idempotencyRelay();
+  const forward = relay.env.POSTHOG_FETCH;
+  let hang = true;
+  const signals = [];
+  relay.env.POSTHOG_FETCH = async (url, options) => {
+    signals.push(options.signal);
+    if (hang) {
+      hang = false;
+      // Stands in for AbortSignal.timeout firing: the request rejects with the abort reason.
+      return new Promise((resolve, reject) => setTimeout(() => reject(new DOMException('timed out', 'TimeoutError')), 10));
+    }
+    return forward(url, options);
+  };
+  const eventId = 'a5b2c3d4-e5f6-4789-8abc-def012345678';
+  assert.equal((await relay.post(eventId)).status, 503);
+  assert.ok(signals[0] instanceof AbortSignal, 'the forward carries a deadline');
+  assert.equal(relay.claims(), 0);
+  assert.equal((await relay.post(eventId)).status, 202);
   assert.equal(relay.forwarded.length, 1);
   assert.equal(relay.submitted(), 1);
 });

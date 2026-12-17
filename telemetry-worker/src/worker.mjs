@@ -221,7 +221,10 @@ export async function claimEventId(database, eventId, now = new Date()) {
     const result = await database.prepare(`
       INSERT OR IGNORE INTO telemetry_event_ids (event_id, claimed_at) VALUES (?, ?)
     `).bind(eventId, now.toISOString()).run();
-    return Number(result?.meta?.changes ?? 0) > 0 ? 'claimed' : 'duplicate';
+    const changes = Number(result?.meta?.changes);
+    // Only a definite 0 is a repeat. A result without a change count fails open rather than drop the event.
+    if (!Number.isFinite(changes)) return 'unavailable';
+    return changes > 0 ? 'claimed' : 'duplicate';
   } catch {
     return 'unavailable';
   }
@@ -229,8 +232,13 @@ export async function claimEventId(database, eventId, now = new Date()) {
 
 /** Gives a claim back when the event was not delivered, so the client's retry is still counted. */
 async function releaseEventId(database, eventId) {
-  try { await database.prepare('DELETE FROM telemetry_event_ids WHERE event_id = ?').bind(eventId).run(); } catch { /* best effort */ }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try { await database.prepare('DELETE FROM telemetry_event_ids WHERE event_id = ?').bind(eventId).run(); return; } catch { /* one retry */ }
+  }
 }
+
+/** A hung forward must fail inside the waitUntil window (about 30 s), so its claim is released. */
+export const POSTHOG_FORWARD_TIMEOUT_MS = 10_000;
 
 export async function pruneEventIds(database, now = new Date()) {
   if (!database?.prepare) return 0;
@@ -293,7 +301,7 @@ async function deliverEvent(envelope, env) {
   const fetchFn = env.POSTHOG_FETCH ?? fetch;
   let upstream;
   try {
-    upstream = await fetchFn(`${env.POSTHOG_HOST ?? 'https://us.i.posthog.com'}/i/v0/e/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(posthog) });
+    upstream = await fetchFn(`${env.POSTHOG_HOST ?? 'https://us.i.posthog.com'}/i/v0/e/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(posthog), signal: AbortSignal.timeout(POSTHOG_FORWARD_TIMEOUT_MS) });
   } catch {
     upstream = null;
   }
