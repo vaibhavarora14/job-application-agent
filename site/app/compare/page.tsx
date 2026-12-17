@@ -120,7 +120,7 @@ const ROWS: Row[] = [
 /** Hosted services: the same "own docs only" rule, checked separately (#403). */
 type HostedRow = { name: string; refs: number[]; review: Approval; cells: [string, string, string, string, string, string] };
 const HOSTED_ROWS: HostedRow[] = [
-  { name: "Tsenta", refs: [12, 13, 14, 15], review: { tone: "neutral", label: "optional, depends on plan" }, cells: [
+  { name: "Tsenta", refs: [12, 13, 14, 15], review: { tone: "neutral", label: "optional; the Auto Apply option skips it" }, cells: [
     "Finds roles, ranks them against your résumé, tailors the résumé, fills and submits applications on company career sites, and tracks replies.",
     "Tsenta's servers. Also a Chrome extension, phone apps, and an MCP server for AI assistants such as Claude and ChatGPT.",
     "Your résumé and application materials are kept while your account is active. Connecting Gmail is optional. How employer-site sign-ins are handled: not stated.",
@@ -138,7 +138,7 @@ const HOSTED_ROWS: HostedRow[] = [
   ] },
 ];
 const HOSTED_HEADERS = ["What it does", "Where it runs", "Your accounts and data", "Job sites (as documented)", "Review before submit", "How you pay"];
-const HOSTED_CARD_FIELDS = [["Does", 0], ["Runs on", 1], ["Accounts and data", 2], ["Job sites", 3], ["How you pay", 5]] as const;
+const HOSTED_CARD_FIELDS = [["Does", 0], ["Runs on", 1], ["Accounts and data", 2], ["Job sites", 3], ["Review", 4], ["How you pay", 5]] as const;
 
 const TAG_CLASS = { yes: styles.tagYes, no: styles.tagNo, neutral: styles.tagNeutral } as const;
 /** Card label → cell index (approval is shown as the tag). */
@@ -200,7 +200,7 @@ export default function Compare() {
     </ul>
 
     <h2>Hosted auto-apply services</h2>
-    <p>Some paid services run an agent on their own servers and apply for you while your computer is off. JobAppAgent works differently: it runs on your computer, in the AI agent and browser you already use, so your job-site sign-ins stay with you. The table below uses only what each service says on its own website.</p>
+    <p>Some paid services run an agent on their own servers and apply for you while your computer is off. JobAppAgent works differently: it runs on your computer, in the AI agent and browser you already use, so your job-site sign-ins stay with you. The comparison below uses only what each service says on its own website.</p>
     <p className={styles.smallPrint}><em>Last checked 18 Dec 2026. Services change quickly, so check the linked source before you rely on a cell.</em></p>
     <div className={styles.tableWrap} role="region" aria-label="Comparison of hosted auto-apply services">
       <table className={styles.table}>
@@ -208,8 +208,8 @@ export default function Compare() {
         <tbody>
           {HOSTED_ROWS.map(row => <tr key={row.name}>
             <th scope="row">
-              <strong>{row.name}</strong>{" "}
-              {row.refs.map(ref => <sup key={ref}><a href={SOURCES[ref]} rel="noopener">[{ref}]</a></sup>)}
+              <strong>{row.name}</strong><br />
+              <span className={styles.nb}>{row.refs.map(ref => <sup key={ref}><a href={SOURCES[ref]} rel="noopener">[{ref}]</a></sup>)}</span>
             </th>
             {row.cells.map((cell, index) => <td key={index}>{md(cell)}</td>)}
           </tr>)}

@@ -411,6 +411,7 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   for (const service of ["Tsenta", "myjobb[.]ai"]) assert.match(compareHtml, new RegExp(`<h3>${service}</h3>`));
   assert.equal((compareHtml.match(/<span class="[^"]+">Review before submit: /g) ?? []).length, 2);
   assert.doesNotMatch(compareHtml, /Review before submit: (?:<!-- -->)?yes/);
+  assert.equal((compareHtml.match(/<dt>Review<\/dt>/g) ?? []).length, 2, "hosted cards must keep the review detail on phones");
   for (const href of ["https://tsenta.com/pricing", "https://myjobb.ai/privacy"]) assert.match(compareHtml, new RegExp(`href="${href.replaceAll(".", "\\.")}"`));
   assert.doesNotMatch(withoutRscReferences(compareHtml), /[₹$]\s?\d/);
   for (const html of [openHtml, compareHtml]) {
