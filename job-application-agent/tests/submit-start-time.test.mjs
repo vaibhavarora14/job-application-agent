@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assessmentJobKey } from '../scripts/assessment-guard.mjs';
-import { earliestLocalStartAt, jobNameKey, noteReviewStarted } from '../scripts/started-without-outcome.mjs';
+import { CROSS_URL_START_WINDOW_MS, earliestLocalStartAt, jobNameKey, noteReviewStarted } from '../scripts/started-without-outcome.mjs';
 import { telemetryApplicationSubmitted } from '../scripts/job-application.mjs';
 import { jobIdentity } from '../scripts/telemetry-schema.mjs';
 
@@ -237,6 +237,24 @@ test('the #390 fallback keeps the old order and prefers the most recent same-nam
   assert.equal(earliestLocalStartAt({ started: byName, decisions, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(20) }), at(1));
 });
 
+test('the #390 fallback ignores same-name scores outside the window and ranks by the latest score', () => {
+  const nameKey = jobNameKey('Acme', 'Engineer');
+  const days = (n) => n * 24 * 60;
+  const old = { version: 1, jobs: { [assessmentJobKey({ url: LISTING })]: { decision: 'ask', score: 74, at: at(-days(8)), nameKey } } };
+  // A never-scored job must not borrow a same-title posting scored 8 days ago.
+  assert.equal(earliestLocalStartAt({ decisions: old, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(0) }), null);
+  assert.equal(CROSS_URL_START_WINDOW_MS, 7 * 24 * 60 * 60 * 1000);
+  // A posting first scored 2 days ago and rescored just now was worked on more recently than one
+  // scored once an hour ago: it wins, and its earliest score inside the window is the start.
+  const rescored = 'https://careers.acme.example.com/jobs/rescored';
+  const started = noteReviewStarted(noteReviewStarted({ version: 1, jobs: {} }, { url: rescored, company: 'Acme', title: 'Engineer' }, at(-days(2))), { url: rescored, company: 'Acme', title: 'Engineer' }, at(-5));
+  const decisions = { version: 1, jobs: { [assessmentJobKey({ url: LISTING })]: { decision: 'ask', score: 74, at: at(-60), nameKey } } };
+  assert.equal(earliestLocalStartAt({ started, decisions, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(0) }), at(-days(2)));
+  // Score times outside the window are dropped from a candidate, not the whole candidate.
+  const longAgo = noteReviewStarted(noteReviewStarted({ version: 1, jobs: {} }, { url: rescored, company: 'Acme', title: 'Engineer' }, at(-days(30))), { url: rescored, company: 'Acme', title: 'Engineer' }, at(-5));
+  assert.equal(earliestLocalStartAt({ started: longAgo, url: APPLY, company: 'Acme', role: 'Engineer', endedAt: at(0) }), at(-5));
+});
+
 test('score on a listing URL, then ledger add on a different apply URL, gets a real duration (#390)', async (t) => {
   const { directory, captured, env } = await telemetryEnv(t);
   const scored = await runCli(['score', '--stdin'], { ...posting, source: 'company', url: LISTING }, env);
@@ -245,6 +263,9 @@ test('score on a listing URL, then ledger add on a different apply URL, gets a r
   const record = stored.jobs[assessmentJobKey({ url: LISTING })];
   assert.equal(record.nameKey, jobNameKey('Acme', 'Engineer'));
   assert.doesNotMatch(JSON.stringify(stored), /Acme|Engineer/i, 'only key hashes are stored, never the company or title text');
+  // The live #390 case was an `ask` decision, which writes no review record: drop the review
+  // record so only the decision's nameKey can supply the start.
+  await rm(join(directory, 'review-started.json'), { force: true });
   const added = await runCli(['ledger', 'add', '--stdin'], { ...entry, id: 'acme-engineer-390', url: APPLY, source: 'company', telemetry: fill }, env);
   assert.equal(added.code, 0, added.stderr);
   const [submitted] = events(captured, 'application_submitted');

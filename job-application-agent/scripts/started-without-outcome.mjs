@@ -100,9 +100,12 @@ export function startedWithoutOutcomeWarning(summary) {
  * #390: a job is often scored on one URL (a careers listing, or another board) and submitted on
  * another (the company site's apply page), so the submit URL has no record. Then, after a job
  * scored without a URL, a job scored on another URL with the same company + role counts (both must
- * be set): review records carry their company and title, decision records a `nameKey` (the
- * company + title key hash; only decisions recorded from this fix on carry it). When several match,
- * the most recently started one is used, so an older same-title posting can't inflate the duration.
+ * be set, matched exactly after trim + lowercase, as `score` keys them): review records carry their
+ * company and title, decision records a `nameKey` (the company + title key hash; only decisions
+ * recorded from this fix on carry it). Only score times within CROSS_URL_START_WINDOW_MS before
+ * `endedAt` count, so a same-title posting scored long ago can't give a never-scored job a duration.
+ * When several match, the one worked on most recently (latest score time) is used, and its earliest
+ * score time inside the window is the start.
  * A review batch's staging time is deliberately not used: it comes after the form is filled, so it
  * would understate the duration. Returns null when no local time exists, so the bucket stays
  * `unknown` (never a made-up `under-1s`).
@@ -132,35 +135,49 @@ export function earliestLocalStartAt({ started = null, decisions = null, url = n
   if (hasUrlRecord) earliest = earliestFor(urlKey);
   else {
     earliest = earliestFor(assessmentJobKey({ company, title: role }));
-    if (earliest == null) earliest = sameNameOtherUrlStart({ started, decisions, company, role, earliestFor });
+    if (earliest == null) earliest = sameNameOtherUrlStart({ started, decisions, company, role, end });
   }
   return earliest == null ? null : new Date(earliest).toISOString();
 }
 
 const hasText = (value) => typeof value === 'string' && value.trim() !== '';
 
+/** #390: how far back a score on another URL may be to count as this submit's start. */
+export const CROSS_URL_START_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** Key hash of a job's company + title, or null unless both are set (#390). */
 export function jobNameKey(company, title) {
   return hasText(company) && hasText(title) ? assessmentJobKey({ company, title }) : null;
 }
 
-// #390: the start of the most recently started job scored on another URL with the same company +
-// role, or null. Only records scored with a URL are looked at (a job scored without one is the
-// plain company + role key above).
-function sameNameOtherUrlStart({ started, decisions, company, role, earliestFor }) {
+// #390: the start of the job scored on another URL with the same company + role that was worked on
+// most recently, or null. Only records scored with a URL are looked at (a job scored without one is
+// the plain company + role key above), and only score times inside the window before `end`.
+function sameNameOtherUrlStart({ started, decisions, company, role, end }) {
   const nameKey = jobNameKey(company, role);
   if (!nameKey) return null;
-  const keys = new Set();
+  const from = end - CROSS_URL_START_WINDOW_MS;
+  const timesByKey = new Map();
+  const add = (key, values) => {
+    for (const value of values) {
+      const t = typeof value === 'string' ? ms(value) : null;
+      if (t == null || t > end || t < from) continue;
+      if (!timesByKey.has(key)) timesByKey.set(key, []);
+      timesByKey.get(key).push(t);
+    }
+  };
   for (const [key, record] of Object.entries(started?.jobs && typeof started.jobs === 'object' ? started.jobs : {})) {
-    if (key !== nameKey && hasText(record?.url) && jobNameKey(record.company, record.title) === nameKey) keys.add(key);
+    if (key !== nameKey && hasText(record?.url) && jobNameKey(record.company, record.title) === nameKey) {
+      add(key, Array.isArray(record.scoredAt) ? record.scoredAt : []);
+    }
   }
   for (const [key, record] of Object.entries(decisions?.jobs && typeof decisions.jobs === 'object' ? decisions.jobs : {})) {
-    if (key !== nameKey && record?.nameKey === nameKey) keys.add(key);
+    if (key !== nameKey && record && typeof record === 'object' && record.nameKey === nameKey) add(key, [record.at]);
   }
-  let latest = null;
-  for (const key of keys) {
-    const start = earliestFor(key);
-    if (start != null && (latest == null || start > latest)) latest = start;
+  let best = null;
+  for (const times of timesByKey.values()) {
+    const latest = Math.max(...times);
+    if (best == null || latest > best.latest) best = { latest, earliest: Math.min(...times) };
   }
-  return latest;
+  return best ? best.earliest : null;
 }
