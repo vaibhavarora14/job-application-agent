@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.8.21 — 18 Dec 2026
+
+- **Telemetry: each event is counted once, even when a send times out and is retried (#395).** When the relay answered slower than the CLI's 3 s timeout, the CLI resent an event the relay had already forwarded, and every copy was counted: some submits and assessments showed up two or three times in analytics and in the public stats counters. Each recorded event now carries one random `eventId` (a random UUID: no job, install or user data, and never an event property) that stays the same on every retry, including the queued retry on a later command. The telemetry relay forwards and counts each `eventId` once, answers a repeat as a duplicate, uses the ID as the PostHog event ID, and keeps only the ID and its claim time for 8 days. If its store is unavailable it accepts the event as before. A relay that predates the field gets one resend without it. Historical events and counters are unchanged. The relay was deployed before this release (see ANALYTICS.md, Release ordering).
+
 ## 3.8.20 — 17 Dec 2026
 
 - **Telemetry: company-site submits get a real duration bucket when the apply URL differs from the scored URL (#390).** A job scored on one URL (a careers listing or another board) and submitted on another (the company site's apply page) had no local start under the submit URL, so `application_submitted` sent `durationBucket: "unknown"`. `ledger add` now falls back to a job scored on another URL with the same company + role in the 7 days before the submit (the one scored most recently), after the existing URL and company + role matches; a match scored more than 7 days before the submit never counts. `score` keeps a company + title key hash (no text) on its private local decision record for this. Local only: no new telemetry property, nothing new is sent, no start is emitted, and events already sent are unchanged.
