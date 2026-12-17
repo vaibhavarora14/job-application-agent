@@ -291,6 +291,8 @@ button, input { font: inherit; }
 .legal h1 { margin: .75rem 0 1.25rem; color: var(--ink); font-family: var(--font-display), serif; font-size: clamp(2.25rem, 6vw, 3.5rem); font-weight: 400; line-height: 1.08; letter-spacing: -.03em; }
 .legal h2 { margin: 2.5rem 0 .5rem; color: var(--ink); font: 600 1.25rem/1.35 var(--font-body), sans-serif; letter-spacing: -.01em; }
 .legal p, .legal li { color: var(--text); line-height: 1.75; }
+.legal h3 { margin: 1.5rem 0 .25rem; color: var(--ink); font: 600 1.05rem/1.4 var(--font-body), sans-serif; }
+.legal ul { margin: .5rem 0 1rem; padding-left: 1.25rem; }
 .legal-back { min-height: 2.75rem; display: inline-flex; align-items: center; color: var(--accent-text); font-weight: 600; text-decoration: none; }
 .legal-back:hover { text-decoration: underline; text-underline-offset: .25em; }
 .legal a:not(.button):not(.legal-back) { color: var(--accent-text); text-underline-offset: .2em; }
@@ -697,3 +699,24 @@ footer a:hover { color: var(--ink); }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 .site-shell > main { flex: 1 0 auto; }
+
+/* Free Cloud waitlist on the dark founding card (#414). */
+.waitlist-form { margin-top: 1.5rem; display: flex; flex-wrap: wrap; gap: .6rem; align-items: start; }
+.waitlist-form input[type="email"] { flex: 1 1 15rem; min-width: 0; min-height: 3rem; padding: .7rem 1.1rem; border: 1px solid rgb(255 255 255 / 28%); border-radius: 999px; background: rgb(255 255 255 / 8%); color: var(--on-ink); }
+.waitlist-form input[type="email"]::placeholder { color: var(--on-ink-text); opacity: .8; }
+.waitlist-form input[aria-invalid="true"] { border-color: #fda4af; }
+.waitlist-form .button { flex: 0 0 auto; }
+.waitlist-trap { position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0; }
+.waitlist-error { flex-basis: 100%; margin: 0; color: #fda4af; font-size: .875rem; }
+.waitlist-status { margin-top: 1.5rem; padding: .85rem 1.1rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: .75rem; color: var(--on-ink); font-weight: 600; }
+.founding-card > div:first-child > p.waitlist-note { margin: .75rem 0 0; font-size: .875rem; line-height: 1.5; }
+.founding-offer > p { margin: 0 0 1rem; color: var(--text); font-size: .9375rem; line-height: 1.6; }
+.founding-offer .offer-terms { margin-top: .9rem; }
+.founding-credit { flex: 0 0 auto; padding: .45rem .75rem; border: 1px solid var(--ok-line); border-radius: 999px; background: var(--ok-soft); color: var(--ok); font: 700 .8125rem/1.2 var(--font-body), sans-serif; }
+@media (max-width: 40rem) {
+  .waitlist-form .button { width: 100%; }
+}
+/* Header waitlist button: a link, so keep it visible and button-styled where nav links hide. */
+.nav-links > a.nav-cta { display: inline-flex; color: var(--ink); text-decoration: none; }
+.nav-links > a.nav-cta:hover { color: var(--ink); text-decoration: none; }
+.waitlist-note a { color: #ffffff; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }

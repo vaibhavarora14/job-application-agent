@@ -41,14 +41,20 @@ test("server-renders the focused cloud offer and honest community proof", async 
   const html = await response.text();
   assert.match(html, /Find the role\./);
   // deploy-site.yml verify strings stay on the page after the design-review rework.
-  assert.match(html, /Cloud access opens later; no launch date is set/);
   assert.match(html, /Cloud · Coming soon/);
-  assert.match(html, /Founding reservation · \$49/);
-  assert.match(html, /Founding reservation open/);
+  assert.match(html, /Join the free Cloud waitlist/);
+  assert.match(html, /Free Cloud waitlist and founding offer open/);
   assert.match(html, /COMING SOON/);
-  assert.match(html, /FOUNDING RESERVATION/);
   assert.match(html, /Smarter agent on cloud: it runs the search for you\./);
-  assert.match(html, /Cloud access is coming soon\. \$49 reserves founding pricing/);
+  assert.match(html, /Cloud access is coming soon\. Join the free waitlist/);
+  // #414: planned Pro pricing is shown as planned, and the founding credit is explicit.
+  assert.match(html, /CLOUD PRO · PLANNED PRICE/);
+  assert.match(html, /\$69 a quarter · ₹999 a month in India/);
+  assert.match(html, /300 reviewed applications a month/);
+  assert.match(html, /first 10 cloud applications are free/);
+  assert.match(html, /\$49 = 3 months of Pro/);
+  assert.match(html, /credited as 3 months of Pro when Cloud launches\. Not instant access\./);
+  assert.match(html, /Nothing to pay now\./);
   // Design review: no status card, no duplicate price line, no unapproved founder note.
   assert.doesNotMatch(html, /launch-countdown-title|<small>Founding reservation · \$49<\/small>/);
   assert.doesNotMatch(html, /Why I’m taking money before Cloud exists|maker of JobAppAgent/);
@@ -61,14 +67,11 @@ test("server-renders the focused cloud offer and honest community proof", async 
   assert.match(html, /India\/regional founding price \+ GST may appear at checkout/);
   assert.match(html, /Verified facts only/);
   assert.match(html, /Secure checkout by Dodo Payments/);
-  assert.match(html, /Reserve founding access/);
-  assert.match(html, /lock the founding price/);
-  assert.match(html, /email a confirmation/);
-  assert.match(html, /What am I paying for\?/);
-  assert.match(html, /founding-price reservation for cloud access/);
+  assert.match(html, /Do I have to pay to join\?/);
+  assert.match(html, /No\. The waitlist is free\./);
   // Pre-purchase limits: buyers see the CAPTCHA/question pauses before paying.
   assert.match(html, /You stay in the loop\. Some applications pause for a CAPTCHA or an employer question, and the agent waits for a quick step from you before it carries on\./);
-  assert.match(html, /We email a confirmation\./);
+  assert.match(html, /We email a confirmation after payment\./);
   assert.match(html, /There is no instant self-serve dashboard yet\./);
   assert.match(html, /<summary>Is it fully hands-off\?<\/summary>/);
   assert.match(html, /Not completely\. Some applications stop at a CAPTCHA or a question only you can answer\. The agent pauses there until you take a quick step, then keeps going\./);
@@ -95,6 +98,16 @@ test("server-renders human-readable privacy and terms pages", async () => {
   const privacyHtml = await privacy.text();
   const termsHtml = await terms.text();
   assert.match(privacyHtml, /Privacy, in plain language/);
+  // #50 (approved 18 Dec 2026): cloud sections apply only when the cloud service launches; waitlist and support address are live.
+  assert.match(privacyHtml, /Cloud workspace \(when the cloud service launches\)/);
+  assert.match(privacyHtml, /The cloud service is not running yet\./);
+  assert.match(privacyHtml, /Google Cloud in Mumbai, India/);
+  assert.match(privacyHtml, /we delete your workspace within 30 days/);
+  assert.match(privacyHtml, /Cloud waitlist/);
+  assert.match(privacyHtml, /Unconfirmed sign-ups are deleted after 7 days\./);
+  assert.match(privacyHtml, /mailto:founders@jobappagent\.com/);
+  assert.match(privacyHtml, /cloud\.google\.com\/terms\/service-terms/);
+  assert.doesNotMatch(privacyHtml, /\[DECISION|download your data|GitHub profile|fulfill founding hosted access/i);
   assert.match(termsHtml, /one-time \$49 payment for founding cloud access/);
   assert.match(termsHtml, /reserves founding pricing/);
   assert.doesNotMatch(termsHtml, /90-day access period|Hosted continuity is open|separate product surfaces|60 days|automatically request a full refund|Activation and refund promise|pre-launch reservation|money-back|money back/i);
@@ -267,7 +280,9 @@ test("product SiteHeader nav works from non-home pages", async () => {
   assert.match(source, /<Link href="\/open-source">Open source<\/Link>/);
   assert.match(source, /<Link href="\/#cloud">Cloud<\/Link>/);
   assert.match(source, /foundingCta = true/);
-  assert.match(source, /foundingCta \? <FoundingCheckout compact \/> : null/);
+  // #414: the header CTA is the free waitlist, not a checkout.
+  assert.match(source, /href=\{community \? "https:\/\/jobappagent\.com\/#waitlist" : "\/#waitlist"\}>Join waitlist<\/Link>/);
+  assert.doesNotMatch(source, /FoundingCheckout/);
 });
 
 test("jobs empty state offers Install JobAppAgent when unfiltered", async () => {
@@ -295,15 +310,16 @@ test("attention design harness and judgment have no operational preview actions"
   assert.match(answers, /designFixture \|\| aiAssistanceDiscouraged/);
 });
 
-test("community and homepage CTAs use Reserve for $49", async () => {
+test("homepage keeps the $49 offer and every header CTA is the free waitlist", async () => {
   const [home, community] = await Promise.all([render("/"), render("/community-view")]);
   assert.equal(home.status, 200);
   assert.equal(community.status, 200);
   const homeHtml = await home.text();
   // Design review: the regional note sits only under the offer-panel button, not the header CTA.
   assert.match(homeHtml, /India\/regional founding price \+ GST may appear at checkout/);
+  assert.match(homeHtml, /Reserve for \$49/);
   for (const html of [homeHtml, await community.text()]) {
-    assert.match(html, /Reserve for \$49/);
+    assert.match(html, />Join waitlist</);
     assert.doesNotMatch(html, /Activate founding access|Unlock activatable|Reserve 90-day access/i);
     assert.doesNotMatch(html, /41\.73/);
   }
@@ -684,11 +700,11 @@ test("reports storage healthy only when the database probe responds", async () =
   assert.equal(await isStorageHealthy(unhealthyDb), false);
 });
 
-test("homepage revamp: free path first, Cloud reservation next, no dates or waitlist", async () => {
+test("homepage: free path first, free Cloud waitlist next, no dates or scarcity", async () => {
   const response = await render("/");
   assert.equal(response.status, 200);
   const html = await response.text();
-  for (const id of ["free", "agent", "jobs", "process", "boundaries", "cloud", "founding"]) {
+  for (const id of ["free", "agent", "jobs", "process", "boundaries", "cloud", "waitlist", "founding"]) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.ok(html.indexOf('id="agent"') < html.indexOf('id="cloud"'));
@@ -701,6 +717,9 @@ test("homepage revamp: free path first, Cloud reservation next, no dates or wait
   assert.match(html, /<summary>Menu<\/summary>/);
   assert.match(html, /Reserve for \$49/);
   assert.match(html, /COMING SOON/);
-  assert.doesNotMatch(html, /type="email"|waitlist|countdown timer|lifetime access|spots left/i);
+  assert.ok(html.indexOf('id="waitlist"') < html.indexOf('id="founding"'));
+  assert.match(html, /type="email"/);
+  assert.match(html, /We store only your email\./);
+  assert.doesNotMatch(html, /countdown timer|lifetime access|spots left/i);
   assert.doesNotMatch(html, /interview/i);
 });
