@@ -31,6 +31,13 @@ const SOURCES: Record<number, string> = {
   9: "https://zeyad.ca/projects/job-agent",
   10: "https://github.com/suxrobGM/jobpilot",
   11: "https://github.com/suxrobGM/jobpilot/blob/main/docs/architecture.md",
+  12: "https://tsenta.com/",
+  13: "https://docs.tsenta.com/product/how-auto-apply-works/",
+  14: "https://tsenta.com/privacy",
+  15: "https://tsenta.com/pricing",
+  16: "https://myjobb.ai/features/auto-apply",
+  17: "https://myjobb.ai/privacy",
+  18: "https://myjobb.ai/pricing",
 };
 
 /** Renders `code` spans from the copy deck as <code>. */
@@ -110,6 +117,29 @@ const ROWS: Row[] = [
   ] },
 ];
 
+/** Hosted services: the same "own docs only" rule, checked separately (#403). */
+type HostedRow = { name: string; refs: number[]; review: Approval; cells: [string, string, string, string, string, string] };
+const HOSTED_ROWS: HostedRow[] = [
+  { name: "Tsenta", refs: [12, 13, 14, 15], review: { tone: "neutral", label: "optional; the Auto Apply option skips it" }, cells: [
+    "Finds roles, ranks them against your résumé, tailors the résumé, fills and submits applications on company career sites, and tracks replies.",
+    "Tsenta's servers. Also a Chrome extension, phone apps, and an MCP server for AI assistants such as Claude and ChatGPT.",
+    "Your résumé and application materials are kept while your account is active. Connecting Gmail is optional. How employer-site sign-ins are handled: not stated.",
+    "Company career sites. The full list of supported systems: not stated.",
+    "You can review each application on compatible forms. The Auto Apply option submits without that step.",
+    "Monthly or quarterly plans, each with an application allowance; a one-time free allowance to start.",
+  ] },
+  { name: "myjobb.ai", refs: [16, 17, 18], review: { tone: "neutral", label: "not stated" }, cells: [
+    "Finds matching roles, tailors the résumé, applies, and tracks replies. Aimed at job seekers in India.",
+    "myjobb.ai's servers (Google Cloud, Mumbai), with a Chrome extension.",
+    "The extension links your job-board sessions (for example Naukri); its privacy policy says session data is stored encrypted on its servers. It can create Workday accounts for you.",
+    "Naukri, Foundit, Hirist, Instahyre and IIM Jobs through your session; Workday, Greenhouse and Ashby company pages.",
+    "Not stated. It pauses and asks you by email when a required question is still open.",
+    "Prepaid monthly or quarterly plans in rupees, each with an application allowance; your first applications are free.",
+  ] },
+];
+const HOSTED_HEADERS = ["What it does", "Where it runs", "Your accounts and data", "Job sites (as documented)", "Review before submit", "How you pay"];
+const HOSTED_CARD_FIELDS = [["Does", 0], ["Runs on", 1], ["Accounts and data", 2], ["Job sites", 3], ["Review", 4], ["How you pay", 5]] as const;
+
 const TAG_CLASS = { yes: styles.tagYes, no: styles.tagNo, neutral: styles.tagNeutral } as const;
 /** Card label → cell index (approval is shown as the tag). */
 const CARD_FIELDS = [["Does", 0], ["Job sites", 1], ["Licence", 3], ["Install", 4], ["Data", 5]] as const;
@@ -167,6 +197,40 @@ export default function Compare() {
       <li><strong>You want a desktop app rather than a coding agent.</strong> LangHire ships installers for macOS, Windows and Linux.</li>
       <li><strong>You want a hosted dashboard and outreach in one place.</strong> suxrobGM&apos;s JobPilot keeps your data in a JobPilot account and includes recruiter outreach.</li>
       <li><strong>You want everything on your machine with nothing sent anywhere.</strong> Check each project&apos;s analytics settings. JobAppAgent keeps your profile and résumé local, but its usage analytics, contact record and community sharing are on until you turn them off.</li>
+    </ul>
+
+    <h2>Hosted auto-apply services</h2>
+    <p>Some paid services run an agent on their own servers and apply for you while your computer is off. JobAppAgent works differently: it runs on your computer, in the AI agent and browser you already use, so your job-site sign-ins stay with you. The comparison below uses only what each service says on its own website.</p>
+    <p className={styles.smallPrint}><em>Last checked 18 Dec 2026. Services change quickly, so check the linked source before you rely on a cell.</em></p>
+    <div className={styles.tableWrap} role="region" aria-label="Comparison of hosted auto-apply services">
+      <table className={styles.table}>
+        <thead><tr><th scope="col">Service</th>{HOSTED_HEADERS.map(header => <th scope="col" key={header}>{header}</th>)}</tr></thead>
+        <tbody>
+          {HOSTED_ROWS.map(row => <tr key={row.name}>
+            <th scope="row">
+              <strong>{row.name}</strong><br />
+              <span className={styles.nb}>{row.refs.map(ref => <sup key={ref}><a href={SOURCES[ref]} rel="noopener">[{ref}]</a></sup>)}</span>
+            </th>
+            {row.cells.map((cell, index) => <td key={index}>{md(cell)}</td>)}
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <ul className={styles.cards} aria-label="Comparison of hosted auto-apply services">
+      {HOSTED_ROWS.map(row => <li className={styles.card} key={row.name}>
+        <h3>{row.name}</h3>
+        <div className={styles.repo}>
+          {row.refs.map(ref => <a key={ref} href={SOURCES[ref]} rel="noopener">[{ref}]</a>)}
+        </div>
+        <span className={`${styles.tag} ${TAG_CLASS[row.review.tone]}`}>{`Review before submit: ${row.review.label}`}</span>
+        <dl>
+          {HOSTED_CARD_FIELDS.map(([label, index]) => <div key={label}><dt>{label}</dt><dd>{md(row.cells[index])}</dd></div>)}
+        </dl>
+      </li>)}
+    </ul>
+    <ul className={styles.choose}>
+      <li><strong>You want applications to go out while your computer is off, or you apply mainly through Indian job boards.</strong> A hosted service fits that better today.</li>
+      <li><strong>You want your job-site sign-ins to stay on your computer, code you can read, and a review step before each submit by default.</strong> JobAppAgent is built for that, and it&apos;s free with the AI agent you already use.</li>
     </ul>
 
     <h2>Not in the table</h2>
