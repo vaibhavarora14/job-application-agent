@@ -245,14 +245,19 @@ sqliteTest('public stats read the durable KV snapshot after D1 fails in a fresh 
 sqliteTest('a fresh KV snapshot is served without any D1 query', async () => {
   const db = createMemoryD1();
   await applyMigrations(db);
-  const expected = await buildPublicStats(db, new Date(Date.now() - 5 * 60 * 1000));
+  // Like the cron: built at the last :00/:30 slot, which is never before a week or month rollover.
+  const slot = Math.floor(Date.now() / (30 * 60 * 1000)) * 30 * 60 * 1000;
+  const expected = await buildPublicStats(db, new Date(slot));
   const kv = { async get(key) { return key === PUBLIC_STATS_SNAPSHOT_KEY ? JSON.stringify(expected) : null; } };
   let d1Calls = 0;
   const countingDb = { prepare() { d1Calls += 1; throw new Error('D1 must not be read when the snapshot is fresh'); } };
   const result = await publicStatsResponse(new Request('https://relay.example.com/api/public-stats?kv-fresh-test=1'), { PUBLIC_STATS_DB: countingDb, LIVE_JOBS_SNAPSHOT: kv });
   assert.equal(result.status, 200);
   assert.equal(result.headers.get('x-last-good'), null);
-  assert.match(result.headers.get('cache-control'), /s-maxage=\d+/);
+  assert.equal(result.headers.get('x-public-stats-source'), 'snapshot');
+  const sMaxAge = Number(result.headers.get('cache-control').match(/s-maxage=(\d+)/)?.[1]);
+  const left = 45 * 60 - (Date.now() - slot) / 1000;
+  assert.ok(sMaxAge >= 1 && sMaxAge <= Math.ceil(left), `s-maxage ${sMaxAge} must not pass the 45-minute window (${left}s left)`);
   assert.deepEqual(await result.json(), expected);
   assert.equal(d1Calls, 0);
 });
@@ -281,4 +286,8 @@ test('snapshots are servable only when recent and from the current week and mont
   assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-21T00:05:00Z')), false);
   // Built 31 Dec 23:40 UTC, read 1 Jan 00:10 UTC: the month rolled over.
   assert.equal(isSnapshotServable('2026-12-31T23:40:00Z', new Date('2027-01-01T00:10:00Z')), false);
+  // Exact boundary: the last instant before the rollover is fine, the rollover itself is not.
+  assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-20T23:59:59.999Z')), true);
+  assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-21T00:00:00Z')), false);
+  assert.equal(isSnapshotServable('2026-12-20T23:59:59.500Z', new Date('2026-12-21T00:00:00.200Z')), false);
 });
