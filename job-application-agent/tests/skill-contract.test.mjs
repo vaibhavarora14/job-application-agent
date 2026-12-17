@@ -198,7 +198,8 @@ test('every SKILL.md copy requires the managed runtime before assess or apply an
     assert.match(skill, /do not invent a résumé/i, copy);
   }
   const canonical = await readFile(new URL('../SKILL.md', import.meta.url), 'utf8');
-  assert.match(canonical, /`score` emits `application_started` for `review`/);
+  assert.match(canonical, /`form open` emits `application_started`/);
+  assert.doesNotMatch(canonical, /`score` (?:still )?emits (?:it|`application_started`) for `review`/);
 });
 
 test('every SKILL.md copy surfaces due follow-ups at session start and never guesses an outcome', async () => {

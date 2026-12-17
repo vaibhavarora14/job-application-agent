@@ -230,6 +230,7 @@ export function commandCategory([area, action]) {
   if (area === 'resume') return 'resume';
   if (area === 'score') return 'assess';
   if (area === 'ledger' && action === 'add') return 'apply';
+  if (area === 'form') return 'apply';
   if (area === 'ledger' && action === 'outcome') return 'outcome';
   if (area === 'ledger' && action === 'review') return 'review';
   if (area === 'ledger' && action === 'review-ack') return 'review';
@@ -1016,6 +1017,42 @@ export async function telemetryApplicationStarted(job, details = {}) {
       referralPresent: details.referralPresent === true || job.referralPresent === true,
     },
   };
+}
+
+// `form open --stdin` (#239): the agent opened this job's employer application form. Sends
+// application_started (startTrigger "form", stamped by the telemetry client) once per job.
+// Telemetry only: it writes no ledger row and never blocks the application. Reads only these
+// keys; anything else in the input is ignored and never sent.
+export async function formOpen(input, telemetry, session) {
+  const job = input && typeof input === 'object' && !Array.isArray(input) ? input : null;
+  const url = [job?.url, job?.jobUrl].find((value) => typeof value === 'string' && value.trim());
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) throw invalidInputError('Usage (form open, missing url): pass {"url": "<job url>"}, the same job URL you pass to score and ledger add, so the start joins that job.');
+  const entry = { url: url.trim() };
+  if (isFixtureOrSandboxApply(entry)) return { ok: true, started: false, reason: 'fixture' };
+  let ats = 'other';
+  try {
+    const { source, applicationChannel } = canonicalJobChannel({ url: entry.url, source: job.source, applicationChannel: job.applicationChannel });
+    ats = applicationChannel ?? source ?? 'other';
+  } catch {
+    // An unknown channel falls back to the source, then the URL alone, then other; this command never blocks the form.
+    try {
+      const fallback = canonicalJobChannel({ url: entry.url, source: job.source });
+      ats = fallback.applicationChannel ?? fallback.source ?? 'other';
+    } catch {
+      try { ats = canonicalJobChannel({ url: entry.url }).source ?? 'other'; } catch { ats = 'other'; }
+    }
+  }
+  const jobApprovalMode = ['review-each', 'routine-auto'].includes(job.jobApprovalMode) ? job.jobApprovalMode : null;
+  const event = await telemetryApplicationStarted(entry, {
+    approvalMode: jobApprovalMode ?? storedSubmissionModeOrNull(),
+    ats,
+    requiredFieldCount: Number.isInteger(job.requiredFieldCount) && job.requiredFieldCount >= 0 ? Math.min(job.requiredFieldCount, 500) : undefined,
+    resumeRequired: job.resumeRequired,
+    coverLetterRequired: job.coverLetterRequired,
+    referralPresent: job.referralPresent,
+  });
+  const recorded = await telemetry.record(event, session);
+  return { ok: true, started: recorded.sent === true, reason: recorded.reason ?? null };
 }
 
 export async function telemetryApplicationPaused(item, details = {}) {
@@ -4648,15 +4685,9 @@ async function executeCommand(argv, telemetry, session, community) {
       await recordAssessmentSkip(job, result);
       await emitDomainEvent(telemetry, session, await telemetryApplicationSkipped(job, result));
     } else if (result.decision === 'review') {
+      // Local only (round startedWithoutOutcome and the #241 duration fallback). Since #239,
+      // application_started goes out from `form open`, when the employer form is opened.
       await recordReviewStarted(job);
-      await emitDomainEvent(telemetry, session, await telemetryApplicationStarted(job, {
-        approvalMode: profile.submissionMode,
-        ats: job.applicationChannel ?? job.source,
-        requiredFieldCount: job.requiredFieldCount,
-        resumeRequired: job.resumeRequired,
-        coverLetterRequired: job.coverLetterRequired,
-        referralPresent: job.referralPresent,
-      }));
     }
     // Added after every store and telemetry call above: the fit lines go to the local agent only.
     Object.assign(result, withFitSummary(job, profile, result));
@@ -4802,6 +4833,7 @@ async function executeCommand(argv, telemetry, session, community) {
     }
   } else if (area === 'attention' && action === 'list' && value == null) result = await attentionList();
   else if (area === 'attention' && action === 'resolve' && value === '--stdin') result = await attentionResolve(await jsonStdin());
+  else if (area === 'form' && action === 'open' && value === '--stdin') result = await formOpen(await jsonStdin(), telemetry, session);
   else if (area === 'friction' && action === 'record' && value === '--stdin') result = await frictionRecord(await jsonStdin());
   else if (area === 'friction' && action === 'list' && value == null) result = await frictionList();
   else if (area === 'review') result = reviewCommand(action);

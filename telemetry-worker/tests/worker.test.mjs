@@ -809,6 +809,27 @@ test('event endpoint accepts application_submitted with or without resumeFieldPr
   assert.equal(bindings.captured.length, count);
 });
 
+test('event endpoint accepts application_started with or without startTrigger "form" and rejects other values (#239)', async () => {
+  const bindings = env();
+  const installationId = '11111111-1111-4111-8111-111111111111';
+  const token = await createToken(installationId, bindings.SIGNING_SECRET);
+  const properties = { jobHash: 'a'.repeat(64), ats: 'greenhouse', approvalMode: 'review-each', requiredFieldCount: 6, resumeRequired: true, coverLetterRequired: false, referralPresent: false };
+  const send = (props, skillVersion = '3.8.19') => worker.fetch(new Request('https://relay.example.com/v1/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, skillVersion, installationId, token, event: 'application_started', properties: props }),
+  }), bindings);
+  // A pre-cut-over CLI (score-time start) sends no startTrigger: still accepted, forwarded without it.
+  assert.equal((await send(properties, '3.8.18')).status, 202);
+  assert.equal('startTrigger' in bindings.captured.at(-1).body.properties, false);
+  assert.equal((await send({ ...properties, startTrigger: 'form' })).status, 202);
+  assert.equal(bindings.captured.at(-1).body.properties.startTrigger, 'form');
+  const count = bindings.captured.length;
+  for (const bad of ['score', 'submit', 'FORM', true, null, 'https://jobs.example.com/apply/1']) {
+    assert.equal((await send({ ...properties, startTrigger: bad })).status, 400, String(bad));
+  }
+  assert.equal(bindings.captured.length, count);
+});
+
 test('event endpoint accepts application_submitted with or without entryOrigin and passes it through', async () => {
   const bindings = env();
   const installationId = '11111111-1111-4111-8111-111111111111';
