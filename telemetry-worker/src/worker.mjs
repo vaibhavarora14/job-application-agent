@@ -207,7 +207,39 @@ export function redactForwardedProperties(properties) {
   return out;
 }
 
-async function events(request, env) {
+// Idempotency (#395): the client sends one random eventId per recorded event and reuses it when a
+// request times out and is resent. Claims outlive the client's 7-day queue by a day.
+export const EVENT_ID_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
+
+/**
+ * Claims an eventId once. Returns 'claimed', 'duplicate', or 'unavailable' (no store, or D1 failed).
+ * 'unavailable' fails open: the event is forwarded and PostHog still de-duplicates by uuid.
+ */
+export async function claimEventId(database, eventId, now = new Date()) {
+  if (!eventId || !database?.prepare) return 'unavailable';
+  try {
+    const result = await database.prepare(`
+      INSERT OR IGNORE INTO telemetry_event_ids (event_id, claimed_at) VALUES (?, ?)
+    `).bind(eventId, now.toISOString()).run();
+    return Number(result?.meta?.changes ?? 0) > 0 ? 'claimed' : 'duplicate';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/** Gives a claim back when the event was not delivered, so the client's retry is still counted. */
+async function releaseEventId(database, eventId) {
+  try { await database.prepare('DELETE FROM telemetry_event_ids WHERE event_id = ?').bind(eventId).run(); } catch { /* best effort */ }
+}
+
+export async function pruneEventIds(database, now = new Date()) {
+  if (!database?.prepare) return 0;
+  const cutoff = new Date(now.getTime() - EVENT_ID_RETENTION_MS).toISOString();
+  const result = await database.prepare('DELETE FROM telemetry_event_ids WHERE claimed_at < ?').bind(cutoff).run();
+  return Number(result?.meta?.changes ?? 0);
+}
+
+async function events(request, env, ctx) {
   const input = await readJson(request, TELEMETRY_MAX_BYTES);
   const outdated = outdatedClientResponse(input, env);
   if (outdated) return outdated;
@@ -219,7 +251,10 @@ async function events(request, env) {
   if (identity.installationId !== envelope.installationId) return response({ error: 'invalid_token' }, 401);
   if (!await allowed(env.EVENT_RATE_LIMITER, envelope.installationId)) return response({ error: 'rate_limited' }, 429);
 
-  const eventId = crypto.randomUUID();
+  const claim = await claimEventId(env.PUBLIC_STATS_DB, envelope.eventId);
+  if (claim === 'duplicate') return response({ accepted: true, eventId: envelope.eventId, duplicate: true }, 202);
+  // A client eventId is also the PostHog uuid, so PostHog merges any copy that got past the claim.
+  const eventId = envelope.eventId ?? crypto.randomUUID();
   const posthog = {
     api_key: env.POSTHOG_PROJECT_TOKEN,
     event: envelope.event,
@@ -242,12 +277,17 @@ async function events(request, env) {
   try {
     upstream = await fetchFn(`${env.POSTHOG_HOST ?? 'https://us.i.posthog.com'}/i/v0/e/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(posthog) });
   } catch {
+    upstream = null;
+  }
+  if (!upstream?.ok) {
+    if (claim === 'claimed') await releaseEventId(env.PUBLIC_STATS_DB, envelope.eventId);
     return response({ error: 'upstream_unavailable' }, 503);
   }
-  if (!upstream.ok) return response({ error: 'upstream_unavailable' }, 503);
-  try {
-    await recordPublicAggregate(env.PUBLIC_STATS_DB, { event: envelope.event, properties: envelope.properties, installationId: envelope.installationId }, env.SIGNING_SECRET);
-  } catch { /* Public aggregates are best effort. */ }
+  // Public aggregates are best effort and run after the response: slow D1 writes used to hold the
+  // response past the client's 3 s timeout, and the client then resent an event already forwarded.
+  const aggregate = recordPublicAggregate(env.PUBLIC_STATS_DB, { event: envelope.event, properties: envelope.properties, installationId: envelope.installationId }, env.SIGNING_SECRET)
+    .catch(() => { /* best effort */ });
+  if (ctx?.waitUntil) ctx.waitUntil(aggregate); else await aggregate;
   return response({ accepted: true, eventId }, 202);
 }
 
@@ -778,6 +818,13 @@ async function adminLivenessSweep(request, env) {
   return response({ ok: true, ...summary }, 200);
 }
 
+/** Hourly (minute 0) prune of expired idempotency keys; every tick when the time is unknown. */
+export function shouldPruneEventIds(scheduledTime) {
+  if (scheduledTime == null) return true;
+  const minutes = new Date(scheduledTime).getUTCMinutes();
+  return !Number.isFinite(minutes) || minutes === 0;
+}
+
 export function shouldRefreshActiveInstallations(scheduledTime) {
   if (scheduledTime == null) return true;
   const minutes = new Date(scheduledTime).getUTCMinutes();
@@ -852,7 +899,7 @@ export async function handleRequest(request, env, ctx) {
   if (request.method === 'GET' && pathname === '/healthz') return response({ ok: true, schemaVersion: TELEMETRY_SCHEMA_VERSION });
   if (pathname === '/api/public-stats') return publicStatsResponse(request, env);
   if (request.method === 'POST' && pathname === '/v1/install') return install(request, env);
-  if (request.method === 'POST' && pathname === '/v1/events') return events(request, env);
+  if (request.method === 'POST' && pathname === '/v1/events') return events(request, env, ctx);
   if (request.method === 'POST' && pathname === '/v1/contact') return contact(request, env);
   // Intentionally no GET /v1/contact — private contacts are owner-only via D1.
   if (request.method === 'POST' && pathname === '/v1/sources') return contributeSource(request, env);
@@ -906,6 +953,9 @@ export default {
     // 30-day active-installations refresh on its previous 15-minute cadence.
     if (env.PUBLIC_STATS_DB?.prepare && shouldRefreshActiveInstallations(controller?.scheduledTime)) {
       await refreshActiveInstallations30d(env.PUBLIC_STATS_DB);
+    }
+    if (env.PUBLIC_STATS_DB?.prepare && shouldPruneEventIds(controller?.scheduledTime)) {
+      try { await pruneEventIds(env.PUBLIC_STATS_DB, new Date(controller?.scheduledTime ?? Date.now())); } catch { /* retried next hour */ }
     }
   },
 };

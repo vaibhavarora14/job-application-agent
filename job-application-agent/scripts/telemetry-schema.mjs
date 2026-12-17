@@ -314,22 +314,24 @@ function installOriginFields(input) {
   return origin;
 }
 
-export function createTelemetryEnvelope({ installationId, token, event, properties, skillVersion, identity, installSource, installCache }) {
+export function createTelemetryEnvelope({ installationId, token, event, properties, skillVersion, identity, installSource, installCache, eventId }) {
   if (!UUID.test(installationId)) throw new Error('installationId must be an anonymous UUID.');
+  // Optional idempotency key (#395): one random UUID per recorded event, reused on every resend.
+  if (eventId !== undefined && (typeof eventId !== 'string' || !UUID.test(eventId))) throw new Error('eventId must be a random UUID.');
   if (typeof token !== 'string' || token.length < 8 || token.length > 2048) throw new Error('token is invalid.');
   if (typeof skillVersion !== 'string' || !VERSION.test(skillVersion)) throw new Error('skillVersion is invalid.');
   // Identity envelopes are rejected; analytics never carry candidate name/email.
   if (identity !== undefined) throw new Error('Unknown telemetry envelope property: identity.');
   const origin = installOriginFields({ installSource, installCache });
   const safe = validateEvent(typeof event === 'string' ? { event, properties } : event);
-  const envelope = { schemaVersion: TELEMETRY_SCHEMA_VERSION, skillVersion, installationId, token, ...origin, ...safe };
+  const envelope = { schemaVersion: TELEMETRY_SCHEMA_VERSION, skillVersion, installationId, token, ...origin, ...(eventId !== undefined ? { eventId: eventId.toLowerCase() } : {}), ...safe };
   if (new TextEncoder().encode(JSON.stringify(envelope)).length > TELEMETRY_MAX_BYTES) throw new Error('Telemetry payload exceeds 4 KB.');
   return envelope;
 }
 
 export function validateTelemetryEnvelope(input) {
   if (!input || Array.isArray(input) || typeof input !== 'object') throw new Error('Telemetry payload must be an object.');
-  const allowed = new Set(['schemaVersion', 'skillVersion', 'installationId', 'token', 'event', 'properties', 'installSource', 'installCache']);
+  const allowed = new Set(['schemaVersion', 'skillVersion', 'installationId', 'token', 'event', 'properties', 'installSource', 'installCache', 'eventId']);
   for (const key of Object.keys(input)) if (!allowed.has(key)) throw new Error(`Unknown telemetry envelope property: ${key}.`);
   if (input.schemaVersion !== TELEMETRY_SCHEMA_VERSION) throw new Error('Unsupported telemetry schema version.');
   return createTelemetryEnvelope(input);

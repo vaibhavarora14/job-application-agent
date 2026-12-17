@@ -7,6 +7,7 @@ import test from 'node:test';
 
 import {
   defaultTelemetryEndpoint,
+  eventIdOrNew,
   isGitHubActions,
   isPermanentRejection,
   lifecycleDedupeKey,
@@ -843,4 +844,106 @@ test('falls back once on HTTP 400 invalid_event when relay rejects policy_blocke
   assert.equal(requests.length, 3);
   assert.equal(requests[2].properties.errorCode, 'policy_blocked');
   assert.equal(requests[2].properties.errorCategory, 'policy');
+});
+
+// --- #395: one eventId per recorded event, reused on every resend ---------------------------
+
+const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+test('eventIdOrNew keeps a valid ID in lower case and mints a random one otherwise', () => {
+  assert.equal(eventIdOrNew('A1B2C3D4-E5F6-4789-8ABC-DEF012345678'), 'a1b2c3d4-e5f6-4789-8abc-def012345678');
+  for (const value of [undefined, null, '', 'not-a-uuid', 42, '11111111-1111-1111-1111-111111111111']) {
+    const minted = eventIdOrNew(value);
+    assert.match(minted, V4, String(value));
+    assert.notEqual(minted, value);
+  }
+  assert.notEqual(eventIdOrNew(), eventIdOrNew());
+});
+
+test('in-band retries after a timeout resend the same eventId, and each event gets its own', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'telemetry-event-id-retry-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const relay = fakeRelay();
+  let failures = 2;
+  const fetch = async (url, options) => {
+    if (url.endsWith('/v1/events') && failures > 0) {
+      failures -= 1;
+      relay.requests.push({ url, options, body: JSON.parse(options.body) });
+      throw new Error('timeout');
+    }
+    return relay.fetch(url, options);
+  };
+  const client = new TelemetryClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch, stderr: () => {}, timeoutMs: 50 });
+  const session = await client.beginCommand('apply');
+  assert.equal((await client.record(submittedEvent('a'), session)).sent, true);
+  assert.equal((await client.record(submittedEvent('b'), session)).sent, true);
+  const bodies = eventBodies(relay);
+  const ids = bodies.map((body) => body.eventId);
+  assert.equal(bodies.length, 4, 'three attempts for the first event, one for the second');
+  assert.match(ids[0], V4);
+  assert.deepEqual(ids.slice(0, 3), [ids[0], ids[0], ids[0]]);
+  assert.notEqual(ids[3], ids[0]);
+  assert.equal(JSON.stringify(bodies[0].properties).includes(ids[0]), false, 'the key is an envelope field, not a property');
+});
+
+test('a queued event keeps its eventId and the next command resends it with the same one', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'telemetry-event-id-queue-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const relay = fakeRelay({ failTimes: 3 });
+  const client = new TelemetryClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch: relay.fetch, stderr: () => {}, timeoutMs: 50 });
+  const session = await client.beginCommand('apply');
+  assert.equal((await client.record(submittedEvent('a'), session)).sent, false);
+  const [queued] = await readLines(join(directory, 'telemetry-queue.ndjson'));
+  assert.match(queued.eventId, V4);
+  await client.beginCommand('apply');
+  assert.deepEqual(await readLines(join(directory, 'telemetry-queue.ndjson')), []);
+  const ids = eventBodies(relay).map((body) => body.eventId);
+  assert.equal(ids.length, 4);
+  assert.ok(ids.every((id) => id === queued.eventId), 'timed-out attempts and the queued resend share one ID');
+});
+
+test('an event queued by an older CLI gets one eventId that survives a failed flush', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'telemetry-event-id-legacy-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let offline = true;
+  const relay = selectiveRelay();
+  const fetch = async (url, options) => {
+    if (offline && url.endsWith('/v1/events')) throw new Error('offline');
+    return relay.fetch(url, options);
+  };
+  const client = new TelemetryClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch, stderr: () => {}, timeoutMs: 50 });
+  await client.beginCommand('apply');
+  await writeFile(join(directory, 'telemetry-queue.ndjson'), `${[queueLine(pausedEvent('a')), queueLine(pausedEvent('b'))].join('\n')}\n`);
+  await client.beginCommand('apply');
+  const kept = await readLines(join(directory, 'telemetry-queue.ndjson'));
+  assert.equal(kept.length, 2);
+  assert.match(kept[0].eventId, V4, 'the attempted item keeps the ID it was sent with');
+  offline = false;
+  await client.beginCommand('apply');
+  const delivered = relay.events();
+  assert.deepEqual(delivered.map((body) => body.properties.jobHash[0]), ['a', 'b']);
+  assert.equal(delivered[0].eventId, kept[0].eventId);
+  assert.match(delivered[1].eventId, V4);
+  assert.notEqual(delivered[1].eventId, delivered[0].eventId);
+});
+
+test('a relay that predates eventId gets one resend without it, so the event is still counted', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'telemetry-event-id-old-relay-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const requests = [];
+  const fetch = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    requests.push({ url, body });
+    if (url.endsWith('/v1/install')) return Response.json({ installationId: '11111111-1111-4111-8111-111111111111', token: 'relay-token', expiresAt: '2099-01-01T00:00:00.000Z' });
+    if ('eventId' in body) return Response.json({ error: 'invalid_event' }, { status: 400 });
+    return Response.json({ accepted: true, eventId: '22222222-2222-4222-8222-222222222222' }, { status: 202 });
+  };
+  const client = new TelemetryClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch, stderr: () => {}, timeoutMs: 50 });
+  const session = await client.beginCommand('apply');
+  assert.equal((await client.record(pausedEvent('a'), session)).sent, true);
+  const events = requests.filter((request) => request.url.endsWith('/v1/events')).map((request) => request.body);
+  assert.equal(events.length, 2);
+  assert.match(events[0].eventId, V4);
+  assert.equal('eventId' in events[1], false);
+  assert.deepEqual(await readLines(join(directory, 'telemetry-quarantine.ndjson')), []);
 });

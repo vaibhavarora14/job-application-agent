@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPublicStats, isCountableInstallActivity, recordPublicAggregate } from '../src/public-stats.mjs';
 import { FIXTURE_INSTALL_CORRECTION } from '../src/corrections/fixture-installs-2026-10-22.mjs';
 import { applyInstallCorrection, planInstallCorrection } from '../src/install-corrections.mjs';
-import worker, { createToken } from '../src/worker.mjs';
+import worker, { EVENT_ID_RETENTION_MS, claimEventId, createToken, pruneEventIds, shouldPruneEventIds } from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -30,7 +30,7 @@ test('only real activity counts an installation', () => {
   assert.equal(isCountableInstallActivity({ event: 'installation_started' }), false);
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'apply' } }), false);
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'score' } }), true);
-  assert.equal(isCountableInstallActivity({ event: 'job_assessed', properties: {} }), true);
+  assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: SUBMITTED_FIXTURE }), true);
   assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: {} }), true);
   // The offline demo (#271) runs on sample data, before any setup.
   assert.equal(isCountableInstallActivity({ event: 'demo_started', properties: {} }), false);
@@ -242,4 +242,150 @@ test('the release-order probe in ANALYTICS.md tells an updated relay from an old
   // A relay that doesn't know the event answers 400 before looking at the token.
   assert.deepEqual(await probe(body.replace('"demo_started"', '"demo_unknown_event"')), [400, 'invalid_event']);
   assert.equal(forwarded, 0, 'nothing reaches analytics');
+});
+
+// #395: a client that timed out resends the same event with the same eventId. The relay forwards and
+// counts it once, and PostHog gets the eventId as its uuid.
+const SUBMITTED_FIXTURE = {
+  company: 'Example AI', title: 'Staff Engineer', jobHash: 'a'.repeat(64), domain: 'jobs.example.com', ats: 'greenhouse', durationBucket: '5-15m', fieldsFilled: 12,
+  shortAnswerCount: 2, resumeUploaded: true, approvalMode: 'routine-auto', telemetrySupplied: true, thinSubmissionOverrideUsed: false,
+};
+
+async function idempotencyRelay({ upstreamOk = () => true } = {}) {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const forwarded = [];
+  const pending = [];
+  const env = {
+    SIGNING_SECRET: secret,
+    POSTHOG_PROJECT_TOKEN: 'phc_test',
+    POSTHOG_FETCH: async (url, options) => {
+      const body = JSON.parse(options.body);
+      if (!upstreamOk(body)) return new Response('{}', { status: 502 });
+      forwarded.push(body);
+      return new Response('{}', { status: 200 });
+    },
+    PUBLIC_STATS_DB: db,
+  };
+  const installationId = '55555555-5555-4555-8555-555555555555';
+  const token = await createToken(installationId, secret);
+  const post = async (eventId, { event = 'application_submitted', properties = SUBMITTED_FIXTURE, ctx } = {}) => {
+    const response = await worker.fetch(new Request('https://relay.example.com/v1/events', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.21', installationId, token, ...(eventId ? { eventId } : {}), event, properties }),
+    }), env, ctx);
+    return { status: response.status, body: await response.json() };
+  };
+  const submitted = () => db.database.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM public_daily_metrics WHERE metric = 'applications_submitted'").get().n;
+  const claims = () => db.database.prepare('SELECT COUNT(*) AS n FROM telemetry_event_ids').get().n;
+  return { db, env, forwarded, pending, post, submitted, claims };
+}
+
+sqliteTest('a resent eventId is forwarded and counted once', async () => {
+  const relay = await idempotencyRelay();
+  const eventId = 'a1b2c3d4-e5f6-4789-8abc-def012345678';
+  const first = await relay.post(eventId);
+  assert.equal(first.status, 202);
+  assert.deepEqual(first.body, { accepted: true, eventId });
+  const second = await relay.post(eventId.toUpperCase());
+  assert.equal(second.status, 202, 'a repeat is still a success, so the client stops resending');
+  assert.equal(second.body.duplicate, true);
+  assert.equal(relay.forwarded.length, 1);
+  assert.equal(relay.forwarded[0].uuid, eventId, 'PostHog dedups on the same uuid');
+  assert.equal('eventId' in relay.forwarded[0].properties, false, 'the key is not an analytics property');
+  assert.equal(relay.submitted(), 1);
+  assert.equal(lifetime(relay.db).applications_submitted, 1);
+  // A different event from the same install is still counted.
+  assert.equal((await relay.post('b1b2c3d4-e5f6-4789-8abc-def012345678')).status, 202);
+  assert.equal(relay.submitted(), 2);
+  assert.equal(relay.claims(), 2);
+});
+
+sqliteTest('events without an eventId keep working and are not deduplicated', async () => {
+  const relay = await idempotencyRelay();
+  assert.equal((await relay.post(null)).status, 202);
+  assert.equal((await relay.post(null)).status, 202);
+  assert.equal(relay.forwarded.length, 2);
+  assert.notEqual(relay.forwarded[0].uuid, relay.forwarded[1].uuid);
+  assert.equal(relay.submitted(), 2);
+  assert.equal(relay.claims(), 0);
+});
+
+sqliteTest('an upstream failure releases the claim, so the resend is forwarded and counted', async () => {
+  let fail = true;
+  const relay = await idempotencyRelay({ upstreamOk: () => !fail });
+  const eventId = 'c1b2c3d4-e5f6-4789-8abc-def012345678';
+  assert.equal((await relay.post(eventId)).status, 503);
+  assert.equal(relay.claims(), 0);
+  assert.equal(relay.submitted(), 0);
+  fail = false;
+  assert.equal((await relay.post(eventId)).status, 202);
+  assert.equal(relay.forwarded.length, 1);
+  assert.equal(relay.submitted(), 1);
+});
+
+sqliteTest('the public counters run after the response when the runtime allows it', async () => {
+  const relay = await idempotencyRelay();
+  const waited = [];
+  const result = await relay.post('d1b2c3d4-e5f6-4789-8abc-def012345678', { ctx: { waitUntil: (promise) => waited.push(promise) } });
+  assert.equal(result.status, 202);
+  assert.equal(waited.length, 1);
+  await Promise.all(waited);
+  assert.equal(relay.submitted(), 1);
+});
+
+sqliteTest('a counter failure after forwarding does not fail the event or release its claim', async () => {
+  const relay = await idempotencyRelay();
+  relay.db.database.exec(`CREATE TRIGGER fail_lifetime BEFORE UPDATE OF applications_submitted ON public_stats_lifetime BEGIN SELECT RAISE(ABORT, 'lifetime write failed'); END`);
+  const eventId = 'e1b2c3d4-e5f6-4789-8abc-def012345678';
+  assert.equal((await relay.post(eventId)).status, 202);
+  assert.equal((await relay.post(eventId)).body.duplicate, true);
+  assert.equal(relay.forwarded.length, 1);
+});
+
+test('the relay fails open when the claim store is missing or broken', async () => {
+  const eventId = 'f1b2c3d4-e5f6-4789-8abc-def012345678';
+  assert.equal(await claimEventId(undefined, eventId), 'unavailable');
+  assert.equal(await claimEventId({ prepare: () => { throw new Error('D1 down'); } }, eventId), 'unavailable');
+  let forwarded = 0;
+  const env = {
+    SIGNING_SECRET: secret, POSTHOG_PROJECT_TOKEN: 'phc_test',
+    POSTHOG_FETCH: async () => { forwarded += 1; return new Response('{}'); },
+    PUBLIC_STATS_DB: { prepare: () => { throw new Error('D1 down'); } },
+  };
+  const installationId = '66666666-6666-4666-8666-666666666666';
+  const token = await createToken(installationId, secret);
+  const response = await worker.fetch(new Request('https://relay.example.com/v1/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.21', installationId, token, eventId, event: 'application_submitted', properties: SUBMITTED_FIXTURE }),
+  }), env);
+  assert.equal(response.status, 202);
+  assert.equal(forwarded, 1);
+});
+
+test('the relay rejects an eventId that is not a random UUID', async () => {
+  const installationId = '77777777-7777-4777-8777-777777777777';
+  const token = await createToken(installationId, secret);
+  const env = { SIGNING_SECRET: secret, POSTHOG_PROJECT_TOKEN: 'phc_test', POSTHOG_FETCH: async () => new Response('{}') };
+  for (const eventId of ['not-a-uuid', 'install-a:job-1', 42, '']) {
+    const response = await worker.fetch(new Request('https://relay.example.com/v1/events', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ schemaVersion: 1, skillVersion: '3.8.21', installationId, token, eventId, event: 'application_submitted', properties: SUBMITTED_FIXTURE }),
+    }), env);
+    assert.equal(response.status, 400, String(eventId));
+  }
+});
+
+sqliteTest('claimed eventIds are pruned after the retention window, hourly', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const now = new Date('2026-12-17T12:00:00.000Z');
+  await claimEventId(db, 'a2b2c3d4-e5f6-4789-8abc-def012345678', new Date(now.getTime() - EVENT_ID_RETENTION_MS - 1000));
+  await claimEventId(db, 'b2b2c3d4-e5f6-4789-8abc-def012345678', new Date(now.getTime() - 60_000));
+  assert.equal(await pruneEventIds(db, now), 1);
+  assert.equal(db.database.prepare('SELECT event_id FROM telemetry_event_ids').all().map((row) => row.event_id).join(), 'b2b2c3d4-e5f6-4789-8abc-def012345678');
+  assert.ok(EVENT_ID_RETENTION_MS > 7 * 24 * 60 * 60 * 1000, 'outlives the 7-day client queue');
+  assert.equal(shouldPruneEventIds(Date.parse('2026-12-17T12:00:00Z')), true);
+  assert.equal(shouldPruneEventIds(Date.parse('2026-12-17T12:05:00Z')), false);
+  assert.equal(shouldPruneEventIds(undefined), true);
 });
