@@ -251,8 +251,26 @@ async function events(request, env, ctx) {
   if (identity.installationId !== envelope.installationId) return response({ error: 'invalid_token' }, 401);
   if (!await allowed(env.EVENT_RATE_LIMITER, envelope.installationId)) return response({ error: 'rate_limited' }, 429);
 
+  // Claim, forward, release and count run as one job registered with waitUntil (#395). Cloudflare
+  // stops a request's own work when the client disconnects, and the CLI gives up after 3 s: without
+  // waitUntil a slow request could claim its eventId and stop before forwarding, and every resend
+  // would then be answered as a duplicate and the event lost. The reply still waits for the forward.
+  const delivery = deliverEvent(envelope, env);
+  const work = delivery.then(async (outcome) => {
+    if (!outcome.forwarded) return;
+    // Public aggregates are best effort and do not hold the reply: slow D1 writes used to keep the
+    // response past the client's timeout, and the client then resent an event already forwarded.
+    await recordPublicAggregate(env.PUBLIC_STATS_DB, { event: envelope.event, properties: envelope.properties, installationId: envelope.installationId }, env.SIGNING_SECRET);
+  }).catch(() => { /* best effort */ });
+  if (ctx?.waitUntil) ctx.waitUntil(work);
+  const outcome = await delivery;
+  if (!ctx?.waitUntil) await work;
+  return response(outcome.body, outcome.status);
+}
+
+async function deliverEvent(envelope, env) {
   const claim = await claimEventId(env.PUBLIC_STATS_DB, envelope.eventId);
-  if (claim === 'duplicate') return response({ accepted: true, eventId: envelope.eventId, duplicate: true }, 202);
+  if (claim === 'duplicate') return { forwarded: false, status: 202, body: { accepted: true, eventId: envelope.eventId, duplicate: true } };
   // A client eventId is also the PostHog uuid, so PostHog merges any copy that got past the claim.
   const eventId = envelope.eventId ?? crypto.randomUUID();
   const posthog = {
@@ -281,14 +299,9 @@ async function events(request, env, ctx) {
   }
   if (!upstream?.ok) {
     if (claim === 'claimed') await releaseEventId(env.PUBLIC_STATS_DB, envelope.eventId);
-    return response({ error: 'upstream_unavailable' }, 503);
+    return { forwarded: false, status: 503, body: { error: 'upstream_unavailable' } };
   }
-  // Public aggregates are best effort and run after the response: slow D1 writes used to hold the
-  // response past the client's 3 s timeout, and the client then resent an event already forwarded.
-  const aggregate = recordPublicAggregate(env.PUBLIC_STATS_DB, { event: envelope.event, properties: envelope.properties, installationId: envelope.installationId }, env.SIGNING_SECRET)
-    .catch(() => { /* best effort */ });
-  if (ctx?.waitUntil) ctx.waitUntil(aggregate); else await aggregate;
-  return response({ accepted: true, eventId }, 202);
+  return { forwarded: true, status: 202, body: { accepted: true, eventId } };
 }
 
 const CONTACT_MAX_BYTES = 2048;
@@ -930,6 +943,10 @@ export default {
     if (env.LIVE_JOBS_SNAPSHOT && env.PUBLIC_STATS_DB?.prepare) {
       try { await maybeWritePublicStatsSnapshot(env, controller?.scheduledTime); } catch { /* Keep cron alive for liveness work. */ }
     }
+    // Idempotency keys (#395): hourly, before the liveness work so a failed sweep never skips it.
+    if (env.PUBLIC_STATS_DB?.prepare && shouldPruneEventIds(controller?.scheduledTime)) {
+      try { await pruneEventIds(env.PUBLIC_STATS_DB, new Date(controller?.scheduledTime ?? Date.now())); } catch { /* retried next hour */ }
+    }
     // Live-jobs KV snapshot (every 30 min, or when missing). On a tick that writes the
     // snapshot, skip the 5-job liveness batch so the tick stays inside the Free-plan
     // cron CPU budget; the sweep resumes on the next tick (240 of 288 ticks/day still
@@ -953,9 +970,6 @@ export default {
     // 30-day active-installations refresh on its previous 15-minute cadence.
     if (env.PUBLIC_STATS_DB?.prepare && shouldRefreshActiveInstallations(controller?.scheduledTime)) {
       await refreshActiveInstallations30d(env.PUBLIC_STATS_DB);
-    }
-    if (env.PUBLIC_STATS_DB?.prepare && shouldPruneEventIds(controller?.scheduledTime)) {
-      try { await pruneEventIds(env.PUBLIC_STATS_DB, new Date(controller?.scheduledTime ?? Date.now())); } catch { /* retried next hour */ }
     }
   },
 };

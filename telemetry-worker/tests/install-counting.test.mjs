@@ -30,7 +30,7 @@ test('only real activity counts an installation', () => {
   assert.equal(isCountableInstallActivity({ event: 'installation_started' }), false);
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'apply' } }), false);
   assert.equal(isCountableInstallActivity({ event: 'command_completed', properties: { command: 'score' } }), true);
-  assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: SUBMITTED_FIXTURE }), true);
+  assert.equal(isCountableInstallActivity({ event: 'job_assessed', properties: {} }), true);
   assert.equal(isCountableInstallActivity({ event: 'application_submitted', properties: {} }), true);
   // The offline demo (#271) runs on sample data, before any setup.
   assert.equal(isCountableInstallActivity({ event: 'demo_started', properties: {} }), false);
@@ -388,4 +388,33 @@ sqliteTest('claimed eventIds are pruned after the retention window, hourly', asy
   assert.equal(shouldPruneEventIds(Date.parse('2026-12-17T12:00:00Z')), true);
   assert.equal(shouldPruneEventIds(Date.parse('2026-12-17T12:05:00Z')), false);
   assert.equal(shouldPruneEventIds(undefined), true);
+});
+
+sqliteTest('the claim and the forward run under waitUntil, so a client that gives up mid-request loses nothing', async () => {
+  let releaseForward;
+  const gate = new Promise((resolve) => { releaseForward = resolve; });
+  let holdFirst = true;
+  const relay = await idempotencyRelay();
+  const forward = relay.env.POSTHOG_FETCH;
+  relay.env.POSTHOG_FETCH = async (url, options) => {
+    if (holdFirst) { holdFirst = false; await gate; }
+    return forward(url, options);
+  };
+  const waited = [];
+  const ctx = { waitUntil: (promise) => waited.push(promise) };
+  const eventId = 'a3b2c3d4-e5f6-4789-8abc-def012345678';
+  const slow = relay.post(eventId, { ctx });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The client has timed out here. The work is already handed to waitUntil, so the runtime keeps it
+  // running after a disconnect, and the client's retry is answered as a duplicate.
+  assert.equal(waited.length, 1, 'registered before the forward finishes');
+  assert.equal(relay.forwarded.length, 0);
+  const retry = await relay.post(eventId, { ctx });
+  assert.equal(retry.status, 202);
+  assert.equal(retry.body.duplicate, true);
+  releaseForward();
+  assert.equal((await slow).status, 202);
+  await Promise.all(waited);
+  assert.equal(relay.forwarded.length, 1);
+  assert.equal(relay.submitted(), 1);
 });
