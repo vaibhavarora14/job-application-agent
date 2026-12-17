@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { buildPublicStats, maybeWritePublicStatsSnapshot, publicStatsResponse, PUBLIC_STATS_SNAPSHOT_KEY, recordPublicAggregate, refreshActiveInstallations30d } from '../src/public-stats.mjs';
+import { buildPublicStats, isSnapshotServable, maybeWritePublicStatsSnapshot, publicStatsResponse, PUBLIC_STATS_SNAPSHOT_KEY, recordPublicAggregate, refreshActiveInstallations30d } from '../src/public-stats.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -232,11 +232,62 @@ sqliteTest('public stats fallback is written to KV only at the 30-minute cron ca
 sqliteTest('public stats read the durable KV snapshot after D1 fails in a fresh isolate', async () => {
   const db = createMemoryD1();
   await applyMigrations(db);
-  const expected = await buildPublicStats(db);
+  // Older than the fresh-serve window, so it is only used as the D1-failure fallback.
+  const expected = await buildPublicStats(db, new Date(Date.now() - 2 * 3600 * 1000));
   const kv = { async get(key) { return key === PUBLIC_STATS_SNAPSHOT_KEY ? JSON.stringify(expected) : null; } };
   const failing = { prepare() { return { async all() { throw new Error('D1_ERROR: Daily row read limit exceeded'); }, async first() { throw new Error('D1_ERROR: Daily row read limit exceeded'); } }; } };
   const result = await publicStatsResponse(new Request('https://relay.example.com/api/public-stats?kv-fallback-test=1'), { PUBLIC_STATS_DB: failing, LIVE_JOBS_SNAPSHOT: kv });
   assert.equal(result.status, 200);
   assert.equal(result.headers.get('x-last-good'), '1');
   assert.deepEqual(await result.json(), expected);
+});
+
+sqliteTest('a fresh KV snapshot is served without any D1 query', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  // Like the cron: built at the last :00/:30 slot, which is never before a week or month rollover.
+  const slot = Math.floor(Date.now() / (30 * 60 * 1000)) * 30 * 60 * 1000;
+  const expected = await buildPublicStats(db, new Date(slot));
+  const kv = { async get(key) { return key === PUBLIC_STATS_SNAPSHOT_KEY ? JSON.stringify(expected) : null; } };
+  let d1Calls = 0;
+  const countingDb = { prepare() { d1Calls += 1; throw new Error('D1 must not be read when the snapshot is fresh'); } };
+  const result = await publicStatsResponse(new Request('https://relay.example.com/api/public-stats?kv-fresh-test=1'), { PUBLIC_STATS_DB: countingDb, LIVE_JOBS_SNAPSHOT: kv });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('x-last-good'), null);
+  assert.equal(result.headers.get('x-public-stats-source'), 'snapshot');
+  const sMaxAge = Number(result.headers.get('cache-control').match(/s-maxage=(\d+)/)?.[1]);
+  const left = 45 * 60 - (Date.now() - slot) / 1000;
+  assert.ok(sMaxAge >= 1 && sMaxAge <= Math.ceil(left), `s-maxage ${sMaxAge} must not pass the 45-minute window (${left}s left)`);
+  assert.deepEqual(await result.json(), expected);
+  assert.equal(d1Calls, 0);
+});
+
+sqliteTest('a stale or unreadable KV snapshot falls through to D1', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const old = await buildPublicStats(db, new Date(Date.now() - 2 * 3600 * 1000));
+  for (const [label, value] of [['stale', JSON.stringify(old)], ['garbage', 'not json'], ['missing', null]]) {
+    const kv = { async get() { return value; } };
+    const result = await publicStatsResponse(new Request(`https://relay.example.com/api/public-stats?kv-${label}-test=1`), { PUBLIC_STATS_DB: db, LIVE_JOBS_SNAPSHOT: kv });
+    assert.equal(result.status, 200, label);
+    const body = await result.json();
+    assert.notEqual(body.generatedAt, old.generatedAt, label);
+  }
+});
+
+test('snapshots are servable only when recent and from the current week and month', () => {
+  const now = new Date('2026-12-16T12:00:00Z'); // a Wednesday
+  assert.equal(isSnapshotServable('2026-12-16T11:30:00Z', now), true);
+  assert.equal(isSnapshotServable('2026-12-16T11:16:00Z', now), true);
+  assert.equal(isSnapshotServable('2026-12-16T11:14:00Z', now), false); // older than 45 minutes
+  assert.equal(isSnapshotServable('2026-12-16T12:10:00Z', now), false); // from the future
+  assert.equal(isSnapshotServable('not a date', now), false);
+  // Built Sunday 23:30 UTC, read Monday 00:05 UTC: the week rolled over, so rebuild.
+  assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-21T00:05:00Z')), false);
+  // Built 31 Dec 23:40 UTC, read 1 Jan 00:10 UTC: the month rolled over.
+  assert.equal(isSnapshotServable('2026-12-31T23:40:00Z', new Date('2027-01-01T00:10:00Z')), false);
+  // Exact boundary: the last instant before the rollover is fine, the rollover itself is not.
+  assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-20T23:59:59.999Z')), true);
+  assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-21T00:00:00Z')), false);
+  assert.equal(isSnapshotServable('2026-12-20T23:59:59.500Z', new Date('2026-12-21T00:00:00.200Z')), false);
 });
