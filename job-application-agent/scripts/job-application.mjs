@@ -4483,6 +4483,7 @@ async function ledgerCloseStale() {
     }
     return rows;
   });
+  let cloudCopyFailed = 0;
   if (events.length && await cloudState.configured()) {
     // One failed copy must not skip the rest: the local rows are already written and will not be offered again.
     for (const { event } of events) {
@@ -4491,7 +4492,7 @@ async function ledgerCloseStale() {
         idempotencyKey: `outcome:${event.id}:${event.status}:${event.occurredAt}:${createHash('sha256').update(JSON.stringify(event)).digest('hex')}`,
         occurredAt: event.occurredAt,
         queueOnFailure: true,
-      }).catch(() => null);
+      }).catch(() => { cloudCopyFailed += 1; });
     }
   }
   return {
@@ -4499,6 +4500,7 @@ async function ledgerCloseStale() {
     status: 'closed',
     occurredAt,
     closed: events.map(({ entry, daysWaiting }) => ({ id: terminalPlain(String(entry.id ?? '')), company: terminalPlain(String(entry.company ?? '')), role: terminalPlain(String(entry.role ?? '')), daysWaiting })),
+    ...(cloudCopyFailed ? { cloudCopyFailed } : {}),
     ...(events.length ? {} : { message: `Nothing to close. No application sent ${NO_REPLY_DAYS}+ days ago is missing an outcome.` }),
   };
 }

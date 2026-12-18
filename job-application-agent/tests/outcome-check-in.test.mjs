@@ -80,6 +80,7 @@ test('the check-in lists the longest waits first, caps the list, and offers the 
   assert.equal(result.closeStale, 'node scripts/job-application.mjs ledger close-stale');
   assert.match(result.instruction, /none of the 3 sent 21\+ days ago got a reply, run closeStale once/);
   assert.match(result.instruction, /never run closeStale without their say-so/);
+  assert.match(result.instruction, /If they skip \(still waiting\) any of those, do not run closeStale/);
 });
 
 test('job text cannot inject shell code into a check-in command, and an unprintable target falls back to --stdin', () => {

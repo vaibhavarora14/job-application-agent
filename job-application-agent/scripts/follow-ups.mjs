@@ -206,7 +206,7 @@ export function outcomeCheckIn({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI,
     items,
     remaining: due.length - items.length,
     ...(staleCount ? { staleCount, closeStale: `${cli} ${CLOSE_STALE_COMMAND}` } : {}),
-    instruction: `Ask this once, as one question, after the round summary. Run the command for each answer the candidate gives; skip records nothing. ${staleCount ? `If they say none of the ${staleCount} sent ${NO_REPLY_DAYS}+ days ago got a reply, run closeStale once instead of one command each${unlistedStale > 0 ? `; first tell them it also closes ${unlistedStale} not listed here` : ''}. ` : ''}Never guess an answer, never run closeStale without their say-so, and never send a message for them. In an unattended run, do not ask: list the items in the summary and record nothing.`,
+    instruction: `Ask this once, as one question, after the round summary. Run the command for each answer the candidate gives; skip records nothing. ${staleCount ? `If they say none of the ${staleCount} sent ${NO_REPLY_DAYS}+ days ago got a reply, run closeStale once instead of one command each${unlistedStale > 0 ? `; first tell them it also closes ${unlistedStale} not listed here` : ''}. If they skip (still waiting) any of those, do not run closeStale: run the no-reply command for each one they want closed. ` : ''}Never guess an answer, never run closeStale without their say-so, and never send a message for them. In an unattended run, do not ask: list the items in the summary and record nothing.`,
   };
 }
 
