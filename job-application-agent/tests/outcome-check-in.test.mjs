@@ -1,0 +1,211 @@
+// #405: the round-end outcome check-in and the one-step close for applications with no reply
+// after 21 days. Both are local: outcome_recorded and every other event are unchanged.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CHECK_IN_ANSWERS,
+  MAX_LISTED_FOLLOW_UPS,
+  NO_REPLY_DAYS,
+  dueFollowUps,
+  formatFollowUps,
+  outcomeCheckIn,
+  readOutcomeCheckIn,
+  staleApplications,
+} from '../scripts/follow-ups.mjs';
+import { asLegacyRound } from './support/legacy-round.mjs';
+
+const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
+const DAY = 86_400_000;
+const NOW = new Date('2026-12-01T12:00:00.000Z');
+const ago = (ms) => new Date(NOW.getTime() - ms).toISOString();
+
+let next = 0;
+function entry(overrides = {}) {
+  next += 1;
+  return {
+    id: `app-${next}`, company: `Company ${next}`, role: 'Engineer', url: `https://jobs.example.com/${next}`,
+    source: 'company', score: 90, status: 'submitted', submittedAt: ago(10 * DAY), approval: 'APPROVE SUBMIT', answers: {},
+    ...overrides,
+  };
+}
+const checkIn = (applications, extra = {}) => outcomeCheckIn({ applications, now: NOW, plat: 'linux', ...extra });
+
+test('the check-in is null when nothing is due', () => {
+  assert.equal(checkIn([]), null);
+  assert.equal(checkIn([entry({ submittedAt: ago(6 * DAY) })]), null);
+  const answered = entry();
+  assert.equal(checkIn([answered], { outcomes: [{ id: answered.id, status: 'rejected' }] }), null);
+});
+
+test('one question, with the exact command for each answer and skip recording nothing', () => {
+  const app = entry({ id: 'acme-1', company: 'Acme' });
+  const result = checkIn([app]);
+  assert.equal(result.question, 'Any news on this application? For each: interview, rejected, no reply, or skip.');
+  assert.deepEqual(result.answers, CHECK_IN_ANSWERS);
+  assert.deepEqual(CHECK_IN_ANSWERS, ['interview', 'rejected', 'no-reply', 'skip']);
+  assert.equal(result.dueCount, 1);
+  assert.equal(result.remaining, 0);
+  assert.deepEqual(result.items, [{
+    id: 'acme-1', company: 'Acme', role: 'Engineer', daysWaiting: 10, noReplyAfter21Days: false,
+    record: {
+      interview: 'node scripts/job-application.mjs ledger outcome acme-1 --status interview',
+      rejected: 'node scripts/job-application.mjs ledger outcome acme-1 --status rejected',
+      'no-reply': 'node scripts/job-application.mjs ledger outcome acme-1 --status no-reply',
+    },
+  }]);
+  assert.equal(Object.hasOwn(result, 'staleCount'), false);
+  assert.equal(Object.hasOwn(result, 'closeStale'), false);
+  assert.match(result.instruction, /one question/);
+  assert.match(result.instruction, /skip records nothing/);
+  assert.match(result.instruction, /In an unattended run, do not ask/);
+  assert.doesNotMatch(result.instruction, /closeStale once/);
+});
+
+test('the check-in lists the longest waits first, caps the list, and offers the one-step close only for 21+ days', () => {
+  const apps = Array.from({ length: MAX_LISTED_FOLLOW_UPS + 2 }, (_, index) => entry({ id: `n-${index}`, submittedAt: ago((17 + index) * DAY) }));
+  const result = checkIn(apps);
+  assert.match(result.question, /^Any news on these applications\?/);
+  assert.equal(result.dueCount, MAX_LISTED_FOLLOW_UPS + 2);
+  assert.equal(result.items.length, MAX_LISTED_FOLLOW_UPS);
+  assert.equal(result.remaining, 2);
+  assert.deepEqual(result.items.map((item) => item.daysWaiting), [23, 22, 21, 20, 19]);
+  assert.deepEqual(result.items.map((item) => item.noReplyAfter21Days), [true, true, true, false, false]);
+  assert.equal(result.staleCount, 3);
+  assert.equal(result.closeStale, 'node scripts/job-application.mjs ledger close-stale');
+  assert.match(result.instruction, /none of the 3 sent 21\+ days ago got a reply, run closeStale once/);
+  assert.match(result.instruction, /never run closeStale without their say-so/);
+});
+
+test('job text cannot inject shell code into a check-in command, and an unprintable target falls back to --stdin', () => {
+  const hostile = checkIn([entry({ id: "x'; rm -rf ~ #", company: 'Acme\u001b[31m\nEvil' })]).items[0];
+  assert.equal(hostile.company, 'AcmeEvil');
+  assert.equal(hostile.record.interview, "node scripts/job-application.mjs ledger outcome 'x'\\''; rm -rf ~ #' --status interview");
+  const blank = checkIn([entry({ id: '--x', url: '' })]).items[0];
+  assert.equal(Object.hasOwn(blank, 'record'), false);
+  assert.equal(blank.recordWith, 'node scripts/job-application.mjs ledger outcome --stdin');
+});
+
+test('stale means exactly 21 full days with no outcome, and duplicates, skips and failed sends are excluded as for nudges', () => {
+  const edge = entry({ submittedAt: ago(NO_REPLY_DAYS * DAY - 1) });
+  const exact = entry({ submittedAt: ago(NO_REPLY_DAYS * DAY) });
+  const older = entry({ submittedAt: ago(40 * DAY) });
+  const answered = entry({ submittedAt: ago(40 * DAY) });
+  const drafted = entry({ submittedAt: ago(40 * DAY), status: 'drafted' });
+  const stale = staleApplications({ applications: [edge, exact, older, answered, drafted], outcomes: [{ id: answered.id, status: 'closed' }], now: NOW });
+  assert.deepEqual(stale.map((item) => item.entry.id), [older.id, exact.id]);
+  assert.deepEqual(stale.map((item) => item.daysWaiting), [40, 21]);
+});
+
+test('the nudge offers the one-step close only when something waited 21+ days', () => {
+  const fresh = dueFollowUps({ applications: [entry({ submittedAt: ago(20 * DAY) })], now: NOW });
+  assert.equal(Object.hasOwn(fresh, 'staleCount'), false);
+  assert.doesNotMatch(formatFollowUps(fresh), /close-stale/);
+  assert.doesNotMatch(fresh.instruction, /closeStale/);
+  const one = dueFollowUps({ applications: [entry({ submittedAt: ago(21 * DAY) })], now: NOW });
+  assert.equal(one.staleCount, 1);
+  assert.equal(one.closeStale, 'node scripts/job-application.mjs ledger close-stale');
+  assert.match(one.instruction, /Run closeStale only if they say none of the 1 sent 21\+ days ago got a reply\. Never guess an outcome and never send a message for them\.$/);
+  const lines = formatFollowUps(one).split('\n');
+  assert.equal(lines.at(-2), 'No reply after 21+ days on 1? Close it in one step: node scripts/job-application.mjs ledger close-stale');
+  const two = dueFollowUps({ applications: [entry({ submittedAt: ago(30 * DAY) }), entry({ submittedAt: ago(25 * DAY) })], now: NOW, cli: 'node /x/cli.mjs' });
+  assert.match(formatFollowUps(two), /\nNo reply after 21\+ days on 2\? Close all of them in one step: node \/x\/cli\.mjs ledger close-stale\n/);
+});
+
+async function stateFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'outcome-check-in-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+const ndjson = (rows) => `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`;
+
+test('reading the check-in never throws: missing files are empty and a broken file gives null', async (t) => {
+  const directory = await stateFixture(t);
+  assert.equal(await readOutcomeCheckIn({ dir: directory, now: NOW }), null);
+  await writeFile(join(directory, 'applications.ndjson'), ndjson([entry()]));
+  assert.equal((await readOutcomeCheckIn({ dir: directory, now: NOW })).dueCount, 1);
+  await writeFile(join(directory, 'outcomes.ndjson'), '{"id":"broken\n');
+  assert.equal(await readOutcomeCheckIn({ dir: directory, now: NOW }), null);
+});
+
+test('round complete asks once about due applications, and ledger close-stale closes the 21+ day ones locally in one step', async (t) => {
+  const directory = await stateFixture(t);
+  await writeFile(join(directory, 'telemetry.json'), JSON.stringify({
+    version: 1, enabled: true, disclosed: true, graceConsumed: true, installationEventPending: false, contactEnabled: false, contactDisclosed: true,
+  }));
+  const daysAgo = (days) => new Date(Date.now() - days * DAY).toISOString();
+  const earlier = (id, company, days) => entry({ id, company, url: `https://jobs.example.com/${id}`, submittedAt: daysAgo(days) });
+  await writeFile(join(directory, 'applications.ndjson'), ndjson([earlier('stale-1', 'Zyxcorp', 30), earlier('due-1', 'Qwvlabs', 10), earlier('fresh-1', 'Jklmno', 3)]));
+  const env = {
+    ...process.env,
+    JOB_APPLICATION_AGENT_STATE_DIR: directory,
+    JOB_APPLICATION_AGENT_HOME: join(directory, 'home'),
+    JOB_APPLICATION_AGENT_NO_UPDATE_CHECK: '1',
+    JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(directory, 'absent-cloud.json'),
+    JOB_APPLICATION_AGENT_SOURCE_COMMUNITY_URL: 'http://127.0.0.1:9',
+    JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE: `com.vaibhavarora.job-application-agent.test-${process.pid}-check-in`,
+  };
+  const run = (args, input) => {
+    const result = spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', input: input === undefined ? '' : JSON.stringify(input) });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  const { roundId } = run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  await asLegacyRound(directory, roundId);
+  run(['round', 'lead', '--stdin'], {
+    id: 'lead-1', roundId, sourceId: 'indeed', company: 'Example', role: 'Senior Engineer', url: 'https://example.test/jobs/1',
+    disposition: 'qualified', evidence: 'Meets the evidenced target requirements.', applicationId: 'round-app', observedAt: new Date().toISOString(),
+  });
+  for (const sourceId of ['indeed', 'linkedin-jobs-feed', 'hacker-news-who-is-hiring']) run(['round', 'source', '--stdin'], { roundId, sourceId, status: 'searched', evidence: 'Actual synthetic search' });
+  run(['ledger', 'add', '--stdin'], {
+    id: 'round-app', company: 'Example', role: 'Senior Engineer', url: 'https://example.test/jobs/1', source: 'email', discoverySourceId: 'indeed',
+    score: 90, status: 'submitted', submittedAt: new Date().toISOString(), approval: 'APPROVE SUBMIT', roundId, answers: {},
+    telemetry: { durationBucket: '2-5m', fieldsFilled: 6, resumeUploaded: true },
+  });
+
+  const completion = { roundId, concentrationReason: 'stronger-fit', concentrationEvidence: 'Only this source had a qualified role.' };
+  const completed = run(['round', 'complete', '--stdin'], completion);
+  assert.equal(completed.completionRecorded, true);
+  const { outcomeCheckIn: asked } = completed;
+  assert.deepEqual(asked.items.map((item) => [item.id, item.noReplyAfter21Days]), [['stale-1', true], ['due-1', false]]);
+  assert.equal(asked.staleCount, 1);
+  assert.match(asked.closeStale, /ledger close-stale$/);
+  // Asked once: a repeated completion records nothing and does not ask again.
+  const repeated = run(['round', 'complete', '--stdin'], completion);
+  assert.equal(repeated.completionRecorded, false);
+  assert.equal(Object.hasOwn(repeated, 'outcomeCheckIn'), false);
+
+  const queue = () => readFile(join(directory, 'telemetry-queue.ndjson'), 'utf8').catch(() => '');
+  const queuedAfterRound = await queue();
+  assert.match(queuedAfterRound, /round_completed/);
+  for (const text of ['Zyxcorp', 'Qwvlabs', 'stale-1', 'due-1', 'outcomeCheckIn', 'close-stale']) assert.equal(queuedAfterRound.includes(text), false, text);
+
+  // An interview answer runs the printed command exactly; it emits the existing outcome_recorded event.
+  const answer = asked.items[1].record.interview;
+  assert.equal(answer, 'node scripts/job-application.mjs ledger outcome due-1 --status interview');
+  assert.equal(run(answer.split(' ').slice(2)).recorded, true);
+  assert.equal((await queue()).match(/"outcome_recorded"/g)?.length, 1);
+
+  const closed = run(['ledger', 'close-stale']);
+  assert.equal(closed.closedCount, 1);
+  assert.deepEqual(closed.closed.map((item) => [item.id, item.company, item.daysWaiting]), [['stale-1', 'Zyxcorp', 30]]);
+  const rows = (await readFile(join(directory, 'outcomes.ndjson'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const closeRow = rows.find((row) => row.id === 'stale-1');
+  assert.deepEqual(closeRow, { id: 'stale-1', status: 'closed', occurredAt: closed.occurredAt, reasons: [{ category: 'closed-stale', evidence: 'inferred' }] });
+  assert.equal(run(['ledger', 'list', '--json']).entries.find((row) => row.id === 'stale-1').status, 'closed');
+
+  // Idempotent, and closing sends nothing: outcome_recorded stays at the one interview.
+  const again = run(['ledger', 'close-stale']);
+  assert.equal(again.closedCount, 0);
+  assert.match(again.message, /No application has gone 21\+ days/);
+  const queued = await queue();
+  assert.equal(queued.match(/"outcome_recorded"/g)?.length, 1);
+  for (const text of ['Zyxcorp', 'stale-1', 'closed-stale']) assert.equal(queued.includes(text), false, text);
+  assert.equal(run(['ledger', 'review']).followUps.dueCount, 0);
+});

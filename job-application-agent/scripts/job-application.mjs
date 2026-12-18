@@ -43,7 +43,7 @@ import {
 import { confirmOutreachTowardRound, loadOutreachRoundView, loadSentVerifiedOutreach, outreachConfirmationEvents, projectOutreachRoundCounts, resolveOutreachRoundId, noRoundStartedError, roundNotFoundError } from './outreach-round.mjs';
 import { isFixtureOrSandboxApply, resolveApplyKind } from './ats/apply-url-gate.mjs';
 import { REVIEW_STARTED_FILE, earliestLocalStartAt, jobNameKey, noteReviewPaused, noteReviewStarted, startedWithoutOutcome, startedWithoutOutcomeWarning } from './started-without-outcome.mjs';
-import { dueFollowUps, readDueFollowUps } from './follow-ups.mjs';
+import { NO_REPLY_DAYS, dueFollowUps, readDueFollowUps, readOutcomeCheckIn, staleApplications } from './follow-ups.mjs';
 import { terminalPlain } from './terminal-text.mjs';
 import { ASSESSMENT_GUARD_FILE, assessmentJobKey, createAssessmentGuard, invalidJobMessage, isAssessmentGuardStop } from './assessment-guard.mjs';
 import { buildFitSummary } from './fit-summary.mjs';
@@ -231,7 +231,7 @@ export function commandCategory([area, action]) {
   if (area === 'score') return 'assess';
   if (area === 'ledger' && action === 'add') return 'apply';
   if (area === 'form') return 'apply';
-  if (area === 'ledger' && action === 'outcome') return 'outcome';
+  if (area === 'ledger' && (action === 'outcome' || action === 'close-stale')) return 'outcome';
   if (area === 'ledger' && action === 'review') return 'review';
   if (area === 'ledger' && action === 'review-ack') return 'review';
   if (area === 'ledger' && (action === 'delivery' || action === 'retry' || action === 'deliveries')) return 'delivery';
@@ -4444,6 +4444,52 @@ async function ledgerOutcome(outcomeInput) {
   return { result: { recorded: storage.stored, duplicate: !storage.stored, enriched: storage.enriched, recordedOutcome: event.id, status }, application: applications.find((entry) => entry.id === event.id) ?? null, event, repeatStatus: storage.repeatStatus };
 }
 
+// #405: one-step close for applications with no reply after NO_REPLY_DAYS. Records the same local
+// `closed` (no-reply) row as `ledger outcome <id> --status no-reply` for each one, with the existing
+// `closed-stale` reason. `closed` is not an outcome_recorded status, so no telemetry is emitted.
+async function ledgerCloseStale() {
+  const occurredAt = new Date().toISOString();
+  const events = await withStateLock('outcomes', async (dir) => {
+    const file = join(dir, 'outcomes.ndjson');
+    const outcomes = await jsonLines(file);
+    const skips = await readPrivateJson(join(dir, ASSESSMENT_SKIPS_FILE), null).catch(() => null);
+    const stale = staleApplications({
+      applications: await jsonLines(join(dir, 'applications.ndjson')),
+      outcomes,
+      deliveryEvents: await jsonLines(join(dir, 'delivery.ndjson')),
+      skips,
+      now: new Date(occurredAt),
+    });
+    const rows = stale.map(({ entry, daysWaiting }) => ({
+      event: { id: entry.id, status: 'closed', occurredAt, reasons: [{ category: 'closed-stale', evidence: 'inferred' }] },
+      entry,
+      daysWaiting,
+    }));
+    if (rows.length) {
+      await appendFile(file, rows.map(({ event }) => `${JSON.stringify(event)}\n`).join(''), { mode: 0o600 });
+      await restrictMode(file, 0o600);
+    }
+    return rows;
+  });
+  if (events.length && await cloudState.configured()) {
+    for (const { event } of events) {
+      await cloudState.appendRecord('outcomes', event, {
+        recordKey: event.id,
+        idempotencyKey: `outcome:${event.id}:${event.status}:${event.occurredAt}:${createHash('sha256').update(JSON.stringify(event)).digest('hex')}`,
+        occurredAt: event.occurredAt,
+        queueOnFailure: true,
+      });
+    }
+  }
+  return {
+    closedCount: events.length,
+    status: 'closed',
+    occurredAt,
+    closed: events.map(({ entry, daysWaiting }) => ({ id: terminalPlain(String(entry.id ?? '')), company: terminalPlain(String(entry.company ?? '')), role: terminalPlain(String(entry.role ?? '')), daysWaiting })),
+    ...(events.length ? {} : { message: `No application has gone ${NO_REPLY_DAYS}+ days without a reply or a recorded outcome.` }),
+  };
+}
+
 async function ledgerReview() {
   const dir = await ensureStateDir();
   const applications = await jsonLines(join(dir, 'applications.ndjson'));
@@ -4783,6 +4829,8 @@ async function executeCommand(argv, telemetry, session, community) {
       // The outcome is already stored: a legacy row whose URL cannot be hashed must not fail the command.
       await emitDomainEvent(telemetry, session, await outcomeTelemetry(application, outcome.event).catch(() => null));
     }
+  } else if (area === 'ledger' && action === 'close-stale' && value == null) {
+    result = await ledgerCloseStale();
   } else if (area === 'ledger' && action === 'list') {
     result = await ledgerList(parseLedgerListArgs(argv));
   } else if (area === 'ledger' && action === 'review') {
@@ -4806,7 +4854,12 @@ async function executeCommand(argv, telemetry, session, community) {
   else if (area === 'round' && action === 'confirm' && value === '--stdin') result = await roundConfirm(await jsonStdin());
   else if (area === 'round' && action === 'complete' && value === '--stdin') {
     result = await roundComplete(await jsonStdin());
-    if (result.completionRecorded) await emitDomainEvent(telemetry, session, await roundCompletedTelemetry(result));
+    if (result.completionRecorded) {
+      await emitDomainEvent(telemetry, session, await roundCompletedTelemetry(result));
+      // #405: local only, added after the round_completed event is built so it never reaches telemetry.
+      const outcomeCheckIn = await readOutcomeCheckIn({ dir: await ensureStateDir() });
+      if (outcomeCheckIn) result = { ...result, outcomeCheckIn };
+    }
   } else if (area === 'sources' && action === 'list' && value == null) {
     await syncAllCommunityData(community);
     result = await sourcesList({}, await community.list());

@@ -202,6 +202,16 @@ test('every SKILL.md copy requires the managed runtime before assess or apply an
   assert.doesNotMatch(canonical, /`score` (?:still )?emits (?:it|`application_started`) for `review`/);
 });
 
+test('every SKILL.md copy asks the round-end outcome question once and closes stale applications only on the candidate\'s say-so (#405)', async () => {
+  for (const copy of ALL_SKILL_COPIES) {
+    const skill = await readFile(new URL(copy, import.meta.url), 'utf8');
+    assert.match(skill, /`outcomeCheckIn`/, copy);
+    assert.match(skill, /interview, rejected, no reply, or skip|`interview`, `rejected`, and `no-reply`/, copy);
+    assert.match(skill, /`ledger close-stale`/, copy);
+    assert.match(skill, /only after they say so|without their say-so/, copy);
+  }
+});
+
 test('every SKILL.md copy surfaces due follow-ups at session start and never guesses an outcome', async () => {
   for (const copy of ALL_SKILL_COPIES) {
     const skill = await readFile(new URL(copy, import.meta.url), 'utf8');
