@@ -1763,7 +1763,11 @@ export function planWorkdayFill(input = {}) {
       fills: blockedFills,
       unfilledRequired,
       clicks: planClicks(buttons, false),
-      attention: attentionFor(blocker, step, pageUrl, judgmentControls),
+      // #407: after Submit, queue the pause at the submission stage so `attention add`
+      // never tells the candidate that nothing was sent.
+      attention: clicked
+        ? { ...attentionFor(blocker, step, pageUrl, judgmentControls), stage: "submission" }
+        : attentionFor(blocker, step, pageUrl, judgmentControls),
       ...(handoff ? { handoff } : {}),
       ...(clicked ? {
         submitClicked: true,

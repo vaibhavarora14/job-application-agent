@@ -89,6 +89,9 @@ test('Workday sign-in, account, email-code and CAPTCHA pauses carry the hand-off
   const afterSubmit = planWorkdayFill({ ...fixtures.captcha, pageHtml: fixtures.captcha.html, profile: {}, submitClickedAfterApproval: true });
   assert.equal(afterSubmit.action, 'pause');
   assert.doesNotMatch(afterSubmit.handoff.message, /Nothing has been submitted/);
+  // A sign-in after Submit is an expired session: no "new account" note.
+  const expired = buildHandoff({ blocker: 'authentication', ats: 'workday', submitClicked: true });
+  assert.doesNotMatch(expired.message, /separate for each employer|Nothing has been submitted/);
 });
 
 test('pause telemetry names the site from the paused page URL instead of "other"', async () => {
@@ -128,8 +131,34 @@ test('attention add returns the hand-off for a CAPTCHA pause and stores no messa
   assert.match(captcha.handoff.message, /^Workable wants to check you're a person\./);
   const legal = run(['attention', 'add', '--stdin'], { ...base, applicationId: 'handoff-legal', stage: 'legal', blocker: 'legal-attestation', requiredActions: ['review-legal'] });
   assert.equal('handoff' in legal, false);
+  // Batch: every item carries its own hand-off.
+  const batch = run(['attention', 'add', '--stdin'], { items: [
+    { ...base, applicationId: 'handoff-batch-1', blocker: 'authentication', requiredActions: ['sign-in'] },
+    { ...base, applicationId: 'handoff-batch-2', blocker: 'mfa', requiredActions: ['complete-mfa'] },
+  ] });
+  assert.deepEqual(batch.items.map((item) => item.handoff?.kind), ['sign-in', 'code']);
+  // After Submit on Workday the plan queues the pause at the submission stage,
+  // so attention add never says nothing was sent (#407 review P1).
+  const fixtures = loadWorkdayFixtures();
+  const clicked = planWorkdayFill({ ...fixtures.captcha, pageHtml: fixtures.captcha.html, profile: {}, submitClickedAfterApproval: true });
+  assert.equal(clicked.attention.stage, 'submission');
+  const afterSubmit = run(['attention', 'add', '--stdin'], { ...clicked.attention, roundId, applicationId: 'handoff-workday-clicked' });
+  assert.equal(afterSubmit.handoff.kind, 'captcha');
+  // The fixture lives on jobappagent.com, so the URL names no ATS here.
+  assert.match(afterSubmit.handoff.message, /wants to check you're a person\./);
+  assert.doesNotMatch(afterSubmit.handoff.message, /Nothing has been submitted/);
+  // The plan's pauseKind is accepted, picks the same wording, and is not stored.
+  const account = planWorkdayFill({ ...fixtures.createAccount, pageHtml: fixtures.createAccount.html, profile: {} });
+  const queued = run(['attention', 'add', '--stdin'], { ...account.attention, roundId, applicationId: 'handoff-workday-account', url: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1' });
+  assert.equal(queued.handoff.kind, 'account-creation');
+  assert.equal(queued.handoff.message, account.handoff.message);
+  // A ledger entry already submitted: no "nothing sent" claim, and its channel names the site.
+  await writeFile(join(directory, 'applications.ndjson'), `${JSON.stringify({ id: 'handoff-sent', company: 'Acme', role: 'Engineer', status: 'submitted', applicationChannel: 'greenhouse' })}\n`, { flag: 'a' });
+  const sent = run(['attention', 'add', '--stdin'], { ...base, applicationId: 'handoff-sent', blocker: 'captcha', requiredActions: ['complete-captcha'] });
+  assert.match(sent.handoff.message, /^Greenhouse wants to check you're a person\./);
+  assert.doesNotMatch(sent.handoff.message, /Nothing has been submitted/);
   const stored = await readFile(join(directory, 'attention.ndjson'), 'utf8');
-  assert.doesNotMatch(stored, /"handoff"|browser tab I opened/);
+  assert.doesNotMatch(stored, /"handoff"|browser tab I opened|pauseKind/);
 });
 
 test('every SKILL.md copy tells the agent to send handoff.message as is and re-check on done', async () => {
@@ -137,6 +166,7 @@ test('every SKILL.md copy tells the agent to send handoff.message as is and re-c
     const skill = await readFile(new URL(copy, import.meta.url), 'utf8');
     assert.match(skill, /`handoff\.message`/, copy);
     assert.match(skill, /\*\*done\*\*/, copy);
+    assert.match(skill, /stage: "submission"/, copy);
   }
   for (const copy of SKILL_COPIES.slice(0, 2)) {
     const skill = await readFile(new URL(copy, import.meta.url), 'utf8');

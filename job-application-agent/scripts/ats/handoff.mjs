@@ -44,13 +44,11 @@ export function handoffSiteName(ats) {
  * @returns {"sign-in" | "account-creation" | "email-verification" | "code" | "captcha" | null}
  */
 function handoffKind({ blocker, pauseKind }) {
-  if (pauseKind === "account-creation") return "account-creation";
-  if (pauseKind === "email-verification") return "email-verification";
-  if (blocker === "authentication" || pauseKind === "sign-in") return "sign-in";
+  if (pauseKind === "account-creation" || pauseKind === "email-verification") return pauseKind;
+  if (pauseKind === "sign-in" || pauseKind === "captcha") return pauseKind;
+  if (!HANDOFF_BLOCKERS.includes(blocker)) return null;
   // A bare "mfa" blocker may be an authenticator-app code, not one the site sent.
-  if (blocker === "mfa") return "code";
-  if (blocker === "captcha" || pauseKind === "captcha") return "captcha";
-  return null;
+  return { authentication: "sign-in", mfa: "code", captcha: "captcha" }[blocker];
 }
 
 /**
@@ -66,7 +64,8 @@ export function buildHandoff(input = {}) {
   const site = handoffSiteName(input.ats);
   const mightBeSent = input.submitClicked === true || AFTER_SUBMIT_STAGES.has(String(input.stage ?? "").toLowerCase());
   const tab = "the browser tab I opened";
-  const workdayAccount = String(input.ats ?? "").toLowerCase() === "workday"
+  // Not after Submit: a sign-in then is a session that expired, not a missing account.
+  const workdayAccount = String(input.ats ?? "").toLowerCase() === "workday" && !mightBeSent
     ? " Workday accounts are separate for each employer, so you may need a new one here."
     : "";
   const lead = {

@@ -444,10 +444,15 @@ const ATTENTION_ACTION_ALIASES = Object.freeze({
   'answer-questions': 'provide-judgment',
 });
 
+/** Workday plan pause kinds `attention add` accepts (read for the hand-off, never stored). */
+const ATTENTION_PAUSE_KINDS = new Set(['account-creation', 'sign-in', 'email-verification', 'captcha', 'legal', 'demographic']);
+
 function attentionAllowedKeys() {
   return new Set([
     'roundId', 'applicationId', 'url', 'stage', 'blocker', 'requiredActions', 'createdAt', 'company', 'role', 'title',
     'questions', 'postingText', 'aiAssistanceDiscouraged', 'notes', 'evidence',
+    // #407: workday-plan's attention carries pauseKind; it picks the hand-off wording and is never stored.
+    'pauseKind',
     ...SESSION_BINDING_ATTENTION_KEYS,
   ]);
 }
@@ -3867,6 +3872,9 @@ export function normalizeAttentionInput(input, { defaultRoundId } = {}) {
     }
   }
   if (value.notes != null) string(value.notes, 'attention.notes', 2000);
+  if (value.pauseKind != null && !ATTENTION_PAUSE_KINDS.has(value.pauseKind)) {
+    throw invalidChoice('attention.pauseKind is invalid.', ATTENTION_PAUSE_KINDS);
+  }
   const evidence = value.evidence == null ? null : string(value.evidence, 'attention.evidence', 2000);
   return {
     value,
@@ -3915,7 +3923,7 @@ function attentionSessionBinding(event, localBindingFields) {
   }
 }
 
-async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
+async function attentionAdd(input, { notify = true, defaultRoundId, applications } = {}) {
   const fallbackRoundId = attentionRoundIdMissing(input)
     ? (defaultRoundId ?? attentionDefaultRoundId(input, await openRoundIds()))
     : undefined;
@@ -3923,14 +3931,17 @@ async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
   let company = terminalPlain(value.company);
   let role = terminalPlain(value.role) || terminalPlain(value.title);
   let matchedChannel = null;
+  let ledgerSubmitted = false;
   if (!company || !role || applicationId) {
     try {
-      const apps = await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
+      // A batch reads the ledger once and passes it in.
+      const apps = applications ?? await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
       const match = apps.find((entry) => entry.id === applicationId);
       if (match) {
         company = company || terminalPlain(match.company);
         role = role || terminalPlain(match.role ?? match.title);
         matchedChannel = match.applicationChannel ?? match.source ?? null;
+        ledgerSubmitted = match.status === 'submitted';
       }
     } catch { /* best-effort context for notify only */ }
   }
@@ -3969,7 +3980,14 @@ async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
 
   const notifyContext = { company, role, postingText };
   // #407: sign-in, code and CAPTCHA pauses carry one fixed hand-off message for the candidate.
-  const handoff = buildHandoff({ blocker, stage, ats: pauseAts({ url, ats: matchedChannel }) });
+  // A ledger entry already marked submitted means the application was sent.
+  const handoff = buildHandoff({
+    blocker,
+    stage,
+    pauseKind: value.pauseKind,
+    submitClicked: ledgerSubmitted,
+    ats: pauseAts({ url, ats: matchedChannel }),
+  });
   const withBinding = sessionBinding ? { ...event, sessionBinding } : event;
   const base = handoff ? { ...withBinding, handoff } : withBinding;
   if (!notify) return { ...base, notifyContext };
@@ -4002,7 +4020,10 @@ async function attentionAddBatch(input) {
     }
   });
   const results = [];
-  for (const [index, item] of items.entries()) results.push(await attentionAdd(item, { defaultRoundId: defaults[index] }));
+  const applications = await jsonLines(join(await ensureStateDir(), 'applications.ndjson')).catch(() => []);
+  for (const [index, item] of items.entries()) {
+    results.push(await attentionAdd(item, { defaultRoundId: defaults[index], applications }));
+  }
   return { recordedCount: results.length, itemCount: results.length, items: results };
 }
 
