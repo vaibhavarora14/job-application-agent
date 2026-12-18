@@ -160,7 +160,7 @@ export function pickSampleJobs(feed, limit = SAMPLE_JOB_LIMIT) {
 export function firstScoreStep(sampleJobs = []) {
   const samples = Array.isArray(sampleJobs) ? sampleJobs.slice(0, SAMPLE_JOB_LIMIT) : [];
   const pick = samples.length
-    ? 'Pick the one sample role below that best matches the résumé you just imported'
+    ? 'Pick the one role in sampleJobs that best matches the résumé you just imported'
     : `The sample feed is unavailable, so pick one live role at ${JOBS_BOARD_URL} that best matches the résumé you just imported`;
   return {
     sampleJobs: samples,
