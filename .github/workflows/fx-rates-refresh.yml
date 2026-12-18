@@ -7,8 +7,8 @@ name: FX rates refresh
 # month (frankfurter.dev, no key, $0), rewrite the table and open a PR from
 # `automation/fx-rates-refresh`. The 5th is the earliest day that always works: with weekends and
 # TARGET holidays (1 Jan, Easter, 1 May) the first business day can be as late as the 4th.
-# The 12th run retries a failed 5th (source down, guard tripped) and is a no-op or refreshes the
-# open PR otherwise. It never merges or deploys; a maintainer reviews and merges the PR, then the normal site deploy runs.
+# The 12th run retries a failed 5th (source down, guard tripped); it leaves an open refresh PR
+# untouched when the rates are the same. It never merges or deploys; a maintainer reviews and merges the PR, then the normal site deploy runs.
 # The refresher fails closed (no PR, red run) when a currency disappears, moves more than x1.5
 # in a month, or a manual run asks for a month older than the committed FX_AS_OF.
 on:
@@ -85,13 +85,22 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
           git add site/lib/fx-rates.mjs
-          git commit -m "chore(site): monthly FX refresh to ECB rates of ${as_of}"
+          open_pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          # Leave an open PR alone when its branch already carries these rates, so the 12th retry
+          # never replaces a head the maintainer has already run CI on (or pushed to).
+          if [ -n "$open_pr" ] && git fetch --quiet origin "$branch" && git diff --quiet FETCH_HEAD -- site/lib/fx-rates.mjs; then
+            echo "Open PR #$open_pr already has the ${as_of} rates; leaving its branch alone."
+            exit 0
+          fi
+          title="chore(site): monthly FX refresh to ECB rates of ${as_of}"
+          git commit -m "$title"
           git push --force origin "$branch"
-          if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+          if [ -z "$open_pr" ]; then
             gh pr create --head "$branch" --base main \
-              --title "chore(site): monthly FX refresh to ECB rates of ${as_of}" \
+              --title "$title" \
               --body "Automated refresh of \`site/lib/fx-rates.mjs\` (the /jobs pay-filter table) from public ECB reference rates of ${as_of} via frankfurter.dev (fx-rates-refresh workflow, #425). Only \`FX_AS_OF\` and the rate values change; the FX and pay-filter tests passed in the run. CI does not start automatically on bot-created PRs: close and reopen this PR (or push a commit) to run Validate, then merge before the 45-day limit." \
               || { echo "::error::Could not open a PR (Actions may not be allowed to create PRs in this repo). Open one from branch $branch manually."; exit 1; }
           else
-            echo "Updated the open refresh PR on $branch."
+            gh pr edit "$open_pr" --title "$title"
+            echo "Updated open refresh PR #$open_pr to the ${as_of} rates; close and reopen it to run Validate."
           fi
