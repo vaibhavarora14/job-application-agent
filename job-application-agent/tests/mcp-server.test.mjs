@@ -310,7 +310,7 @@ test('first_job_guide walks an install to review-each and stops once a job is as
   client = connect(box);
   await client.initialize();
   const pending = (await client.call('first_job_guide')).content[0].text;
-  assert.match(pending, /^No job has been assessed yet/);
+  assert.match(pending, /^No job has been scored yet\. Get one job scored in this sitting\./);
   assert.match(pending, /Next step: import the résumé/);
   assert.match(pending, /Then score one job right away/);
   assert.match(pending, /run that one job in review-each/);

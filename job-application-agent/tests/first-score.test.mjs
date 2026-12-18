@@ -55,10 +55,12 @@ test('firstScoreStep asks for one score now, with fit reasons, and falls back to
   const step = firstScoreStep([{ company: 'Acme', role: 'Engineer', url: 'https://jobs.lever.co/acme/1' }]);
   assert.equal(step.source, 'reviewed-feed');
   assert.equal(step.sampleJobs.length, 1);
-  assert.match(step.instruction, /do not wait for the candidate to choose/);
+  assert.match(step.instruction, /Do not wait for the candidate to choose/);
   assert.match(step.instruction, /score --stdin once/);
   assert.match(step.instruction, /fitSummary/);
   assert.match(step.instruction, /not a recommendation/);
+  assert.ok(step.instruction.indexOf('not a recommendation') < step.instruction.indexOf('fitSummary'), 'say it is a sample before showing the score');
+  assert.match(step.instruction, /If none is close to the résumé's field, pick one live role at https:\/\/jobappagent\.com\/jobs instead\./);
   const fallback = firstScoreStep([]);
   assert.equal(fallback.source, 'jobs-board');
   assert.deepEqual(fallback.sampleJobs, []);

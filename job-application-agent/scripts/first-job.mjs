@@ -159,13 +159,15 @@ export function pickSampleJobs(feed, limit = SAMPLE_JOB_LIMIT) {
  */
 export function firstScoreStep(sampleJobs = []) {
   const samples = Array.isArray(sampleJobs) ? sampleJobs.slice(0, SAMPLE_JOB_LIMIT) : [];
+  // Design review (#404): samples are ranked by ATS and recency, not relevance, so allow a closer
+  // jobs-board role; say "sample, not a recommendation" before the score, not after it.
   const pick = samples.length
-    ? 'Pick the one role in sampleJobs that best matches the résumé you just imported'
-    : `The sample feed is unavailable, so pick one live role at ${JOBS_BOARD_URL} that best matches the résumé you just imported`;
+    ? `Pick the one role in sampleJobs that best matches the résumé you just imported. If none is close to the résumé's field, pick one live role at ${JOBS_BOARD_URL} instead.`
+    : `The sample feed is unavailable, so pick one live role at ${JOBS_BOARD_URL} that best matches the résumé you just imported.`;
   return {
     sampleJobs: samples,
     source: samples.length ? 'reviewed-feed' : 'jobs-board',
-    instruction: `Next, in this same sitting: run profile check (first run: profile set --stdin). ${pick}; do not wait for the candidate to choose. Open its posting, run score --stdin once with the full posting text, then show the candidate the score and its fitSummary lines (why it fits, and the gaps). Then ask if they want to apply to it in review-each or pick another role. This is a sample to show how scoring works, not a recommendation.`,
+    instruction: `Next, in this same sitting: run profile check (first run: profile set --stdin). ${pick} Do not wait for the candidate to choose. Open its posting and run score --stdin once with the full posting text. Tell the candidate this is a sample to show how scoring works, not a recommendation, then show the score and its fitSummary lines (why it fits, and the gaps). Then ask if they want to apply to it in review-each or pick another role.`,
   };
 }
 
@@ -185,7 +187,7 @@ export function firstJobSteps({ resumeImported = false } = {}) {
   ];
 }
 
-export const NEXT_STEP_IMPORT_RESUME = 'Next step: import the résumé. After that, one sample job is scored in the same sitting, with the reasons it fits.';
+export const NEXT_STEP_IMPORT_RESUME = 'Next step: import the résumé. After that, one sample job is scored in the same sitting, with why it fits and the gaps.';
 
 export const FIRST_RUN_HEADING = 'First run: get one job scored in this sitting.';
 
@@ -204,8 +206,8 @@ export function formatFirstJobGuide(guide, { heading = FIRST_RUN_HEADING } = {})
     heading,
     ...(guide.resumeImported ? [] : [NEXT_STEP_IMPORT_RESUME]),
     ...resumeLines,
-    `Then run: ${PROFILE_CHECK_COMMAND} (first run: ${PROFILE_SET_COMMAND}).`,
-    `${guide.resumeImported ? 'Score one job now' : 'Then score one job right away'}: a sample role from resume import, a live role at ${JOBS_BOARD_URL}, or one employer application URL. Show the candidate its fit reasons.`,
+    `${guide.resumeImported ? 'Next, run' : 'Then run'}: ${PROFILE_CHECK_COMMAND} (first run: ${PROFILE_SET_COMMAND}).`,
+    `${guide.resumeImported ? 'Score one job now' : 'Then score one job right away'}: a sample role from resume import, a live role at ${JOBS_BOARD_URL}, or one employer application URL. Show the candidate the score, why it fits, and the gaps.`,
     'To apply, run that one job in review-each. Record it only after they confirm visible success.',
     'Do not auto-submit. Do not invent fill counts.',
   ].join('\n');

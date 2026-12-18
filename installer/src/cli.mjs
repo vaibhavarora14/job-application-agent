@@ -365,7 +365,7 @@ export async function runCli(args, options = {}) {
         env: options.env,
         version: status.installedVersion,
         output,
-        heading: 'No job has been assessed yet.',
+        heading: 'No job has been scored yet. Get one job scored in this sitting.',
       });
       if (guide) status.firstJob = guide;
       const followUps = await printFollowUps({ homeDir, agentHome, env: options.env, output });
