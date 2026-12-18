@@ -11,7 +11,7 @@ export const COMMAND_USAGE = Object.freeze({
   resume: 'resume import <google-doc-url-or-local-pdf> | import --stdin | path',
   score: 'score --stdin | guard | guard-reset',
   form: 'form open --stdin',
-  ledger: 'ledger check|add|outcome|review-ack|delivery|retry --stdin | outcome <application-id-or-url> --status <status> [--note <text>] | list [--status <status>] [--company <name>] [--json] | review | deliveries [application-id]',
+  ledger: 'ledger check|add|outcome|review-ack|delivery|retry --stdin | outcome <application-id-or-url> --status <status> [--note <text>] | close-stale | list [--status <status>] [--company <name>] [--json] | review | deliveries [application-id]',
   autonomy: 'autonomy grant --stdin | status | preview | revoke',
   review: 'review <any> (removed in 3.8.6: a no-op that explains batch review is gone)',
   round: 'round start|lead|source|confirm|complete --stdin | status [round-id] | leads [round-id]',
@@ -196,6 +196,7 @@ export const REGISTERED_SKILL_COMMANDS = Object.freeze([
   ['ledger', 'check'],
   ['ledger', 'add'],
   ['ledger', 'outcome'],
+  ['ledger', 'close-stale'],
   ['ledger', 'review-ack'],
   ['ledger', 'delivery'],
   ['ledger', 'retry'],
@@ -269,7 +270,7 @@ export function acceptsPipedStdin(args) {
 const USAGE_NOTES = Object.freeze({
   score: 'An unknown job.source, job.discoverySource, job.applicationChannel, job.seniority, job.workMode or must-have status is rejected with the allowed values. Common job.roleFamily synonyms map to documented values, and omitted or other unrecognized job.roleFamily defaults to other. An omitted job.source is inferred from the job URL hostname or applicationChannel (references/SCHEMAS.md).',
   round: 'An unknown lead disposition is rejected with the allowed values (references/ACCOUNTING.md). round lead and round source also accept one JSON array.',
-  ledger: 'ledger add accepts title/jobUrl/applicationId aliases, rounds score, and defaults omitted status/submittedAt. ledger outcome --stdin accepts a job URL as id/url/jobUrl. Flag and stdin statuses include withdrawn; no-reply is stored as closed. ledger review lists due follow-ups. ledger submit aliases add.',
+  ledger: 'ledger add accepts title/jobUrl/applicationId aliases, rounds score, and defaults omitted status/submittedAt. ledger outcome --stdin accepts a job URL as id/url/jobUrl. Flag and stdin statuses include withdrawn; no-reply is stored as closed. ledger review lists due follow-ups. ledger close-stale closes every application with no reply or outcome after 21 days (stored as closed). ledger submit aliases add.',
   resume: 'resume import accepts a local PDF path, a shareable Google Docs URL, or --stdin with {"text":"..."}, {"path":"..."}, {"url":"..."}, raw PDF bytes, or pasted text. Failures say how to retry and do not include file names.',
 });
 

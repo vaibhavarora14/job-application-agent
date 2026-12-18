@@ -19,7 +19,11 @@ At the beginning of each workflow, run `node scripts/job-application.mjs updates
 
 ## Follow-ups at the start of a session
 
-`updates check` also returns `followUps` when applications sent at least 7 days ago have no recorded outcome (`npx job-application-agent@latest status` and `ledger review` list the same ones). It is read from the local ledger, with no network call. At the start of a session, show the listed `items` and the `remaining` count once, and ask the candidate what happened with each. Run the command in an item's `nextStep` only after they answer: keep `no-reply` if they have heard nothing and want to close it, or replace it with `response`, `interview`, `offer`, `rejected`, or `withdrawn`. If they are still waiting, record nothing. Never guess an outcome, never record `no-reply` in bulk without their say-so, and never send a follow-up message for them. If they decline, continue with what they asked for.
+`updates check` also returns `followUps` when applications sent at least 7 days ago have no recorded outcome (`npx job-application-agent@latest status` and `ledger review` list the same ones). It is read from the local ledger, with no network call. At the start of a session, show the listed `items` and the `remaining` count once, and ask the candidate what happened with each. Run the command in an item's `nextStep` only after they answer: keep `no-reply` if they have heard nothing and want to close it, or replace it with `response`, `interview`, `offer`, `rejected`, or `withdrawn`. If they are still waiting, record nothing. When it lists `closeStale` and they say none of the `staleCount` applications sent 21+ days ago got a reply, run that one command instead of one per application; it also closes any not listed, so tell them how many first. If they are still waiting on any of those, do not run it: run the `no-reply` command for each one they want closed. Never guess an outcome, never record `no-reply` in bulk without their say-so, and never send a follow-up message for them. If they decline, continue with what they asked for.
+
+## Outcome check-in at the end of a round
+
+When `round complete` records a completion, it may return `outcomeCheckIn`: the applications that are due (the same ones as `followUps`) with one `question` and, for each item, the exact `record` command for `interview`, `rejected`, and `no-reply`. After the round summary, ask that one question once, listing the `items` (and the `remaining` count). Run the command for each answer the candidate gives: `no-reply` closes that application, and `skip` (still waiting) records nothing. If it has `closeStale` and the candidate says none of the `staleCount` applications sent 21+ days ago got a reply, run `ledger close-stale` once instead of one command each; it closes exactly those as `closed` (no-reply), locally. If they skip (still waiting) any of those, do not run it: run the `no-reply` command for each one they want closed. Never guess an answer, never run `ledger close-stale` without their say-so, and never send a message for them. In an unattended run, do not ask: list the items in the summary and record nothing.
 
 ## Managed runtime and the first job
 
@@ -163,6 +167,7 @@ node scripts/job-application.mjs form open --stdin
 node scripts/job-application.mjs ledger add --stdin
 node scripts/job-application.mjs ledger outcome --stdin
 node scripts/job-application.mjs ledger outcome <application-id-or-url> --status response|rejected|interview|offer|closed|withdrawn [--note <text>]
+node scripts/job-application.mjs ledger close-stale
 node scripts/job-application.mjs ledger list [--status drafted|submitted|confirmed|response|closed] [--company <name>] [--json]
 node scripts/job-application.mjs ledger review
 node scripts/job-application.mjs ledger review-ack --stdin
