@@ -63,6 +63,42 @@
     "title": "Workday fixture (stops on Review; no automated submit)"
   },
   {
+    "id": "fixture-smartrecruiters",
+    "url": "https://jobappagent.com/fixtures/smartrecruiters/",
+    "pathPrefixes": ["/fixtures/smartrecruiters"],
+    "ats": "smartrecruiters",
+    "kind": "fixture",
+    "allowSubmit": false,
+    "title": "Data Engineer (Fixture, two steps: Next then Submit)"
+  },
+  {
+    "id": "fixture-smartrecruiters-confirmation",
+    "url": "https://jobappagent.com/fixtures/smartrecruiters/confirmation.html",
+    "pathPrefixes": ["/fixtures/smartrecruiters/confirmation"],
+    "ats": "smartrecruiters",
+    "kind": "fixture",
+    "allowSubmit": false,
+    "title": "SmartRecruiters fixture confirmation"
+  },
+  {
+    "id": "fixture-workable",
+    "url": "https://jobappagent.com/fixtures/workable/",
+    "pathPrefixes": ["/fixtures/workable"],
+    "ats": "workable",
+    "kind": "fixture",
+    "allowSubmit": false,
+    "title": "Platform Engineer (Fixture)"
+  },
+  {
+    "id": "fixture-workable-confirmation",
+    "url": "https://jobappagent.com/fixtures/workable/confirmation.html",
+    "pathPrefixes": ["/fixtures/workable/confirmation"],
+    "ats": "workable",
+    "kind": "fixture",
+    "allowSubmit": false,
+    "title": "Workable fixture confirmation"
+  },
+  {
     "id": "vendor-ashby-embed-demo",
     "url": "https://jobs.ashbyhq.com/ashby-embed-demo-org",
     "hostPathPrefixes": [

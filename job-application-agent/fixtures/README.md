@@ -9,6 +9,8 @@ Self-hosted ATS-shaped apply forms for prove / smoke / E2E. **Default CI and pro
 | Greenhouse | `http://127.0.0.1:4173/fixtures/greenhouse/` | `https://jobappagent.com/fixtures/greenhouse/` |
 | Lever | `http://127.0.0.1:4173/fixtures/lever/` | `https://jobappagent.com/fixtures/lever/` |
 | Ashby | `http://127.0.0.1:4173/fixtures/ashby/` | `https://jobappagent.com/fixtures/ashby/` |
+| SmartRecruiters (Next, then Submit) | `http://127.0.0.1:4173/fixtures/smartrecruiters/` | `https://jobappagent.com/fixtures/smartrecruiters/` |
+| Workable | `http://127.0.0.1:4173/fixtures/workable/` | `https://jobappagent.com/fixtures/workable/` |
 | Workday (stops on Review) | `http://127.0.0.1:4173/fixtures/workday/` | `https://jobappagent.com/fixtures/workday/` |
 
 Confirmation pages (submit target):
@@ -16,8 +18,12 @@ Confirmation pages (submit target):
 - `/fixtures/greenhouse/confirmation.html`
 - `/fixtures/lever/confirmation.html`
 - `/fixtures/ashby/confirmation.html`
+- `/fixtures/smartrecruiters/confirmation.html`
+- `/fixtures/workable/confirmation.html`
 
 Each confirmation page includes clear **Thank you for applying (fixture)** text so Playwright / `detectConfirmation` can treat it as success.
+
+The SmartRecruiters and Workable fixtures (#407) copy the parts of public apply pages that trip a generic submit probe; the pages were looked at only (nothing filled or sent). SmartRecruiters is two steps: step 1 ends with **Next** (`oc-button[data-test="footer-next"]`) and also has a `type="submit"` phone country-code button and Apply With Indeed / LinkedIn buttons; step 2 (`questions.html`) ends with **Submit**. The live last step was not seen, so its markup here is assumed. Workable is one page whose header has a "Search for jobs" submit button and a "Log in / Sign up" link (Workable's own job-seeker account, not a sign-in the application needs), and whose form has a **Cancel** submit button before **Submit application** (`data-ui="apply-button"`). Confirmation wording on both is fixture-only. `allowSubmit` stays false, so `prove-apply` keeps its Greenhouse, Lever and Ashby set; unit tests cover the submit probe, blockers and confirmation on these pages.
 
 The Workday fixture is built from the public page structure of a live Workday posting (looked at only: no account, no form submitted). It starts at the Start Your Application chooser and walks Create Account, Sign In, email verification, My Information, My Experience, Application Questions, Voluntary Disclosures, Review and a confirmation page. Nothing is sent: the pages only link to each other. `allowSubmit` stays false, so `prove-apply` never submits it. Account creation, sign-in, email codes, CAPTCHA, legal and voluntary-disclosure pages pause through the attention queue. Review stops before Submit until the candidate replies **submit**; unit tests cover that and the confirmation page. The public compare page stays "not yet submitted to or tested".
 
