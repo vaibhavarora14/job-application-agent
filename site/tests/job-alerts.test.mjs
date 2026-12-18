@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { fixtureLiveJobs } from "../lib/jobs-board-data.mjs";
 import {
   canonicalFilterQuery,
@@ -15,7 +17,7 @@ import {
   subscribeSavedSearch,
   unsubscribeSavedSearch,
 } from "../lib/job-alerts.mjs";
-import { collectLiveJobs } from "../lib/job-alerts-jobs.mjs";
+import { collectLiveJobs, StaleLiveJobsError } from "../lib/job-alerts-jobs.mjs";
 import { createJobAlertMailer } from "../lib/job-alerts-mail.mjs";
 import { createMemoryAlertStore, createSqlAlertStore, ensureSavedSearchSchema } from "../lib/job-alerts-store.mjs";
 
@@ -349,6 +351,50 @@ test("collectLiveJobs follows the cursor", async () => {
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   }, "https://example.test/v1/jobs/live");
   assert.equal(jobs.length, 2);
+});
+
+for (const [name, value] of [["x-live-jobs-source", "snapshot-stale"], ["x-last-good", "1"]]) {
+  test(`collectLiveJobs refuses a stale fallback page (${name}: ${value}) so the digest defers`, async () => {
+    const sample = fixtureLiveJobs(NOW)[0];
+    const wire = { ...sample };
+    delete wire.location;
+    delete wire.slug;
+    let calls = 0;
+    await assert.rejects(collectLiveJobs(async () => {
+      calls += 1;
+      // A healthy first page, then a fallback page mid-walk: the whole walk is refused.
+      const headers = { "content-type": "application/json", ...(calls === 2 ? { [name]: value } : {}) };
+      const body = { version: 1, jobs: [{ ...wire, jobId: `community-job-${String(calls).repeat(16)}` }], nextCursor: calls === 1 ? "page-2" : null, meta: { newestLastCheckedAt: null } };
+      return new Response(JSON.stringify(body), { status: 200, headers });
+    }, "https://example.test/v1/jobs/live"), StaleLiveJobsError);
+    assert.equal(calls, 2);
+  });
+}
+
+test("the digest runner defers (exit 0, nothing advanced or sent) on a stale live jobs feed", () => {
+  // Preload stubs fetch: the site API has one due alert; the relay answers snapshot-stale.
+  const stub = `
+    globalThis.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("/api/internal/job-alerts")) {
+        const { action } = JSON.parse(init.body);
+        process.stderr.write("call:" + action + "\\n");
+        const body = action === "due"
+          ? { ok: true, due: [{ id: "a1", cadence: "daily", lastSentAt: null, filterQuery: "q=engineer", watermarkAt: "2026-01-01T00:00:00.000Z" }] }
+          : { ok: true };
+        return new Response(JSON.stringify(body), { status: 200 });
+      }
+      return new Response(JSON.stringify({ version: 1, jobs: [], nextCursor: null }), { status: 200, headers: { "x-live-jobs-source": "snapshot-stale" } });
+    };`;
+  const script = fileURLToPath(new URL("../scripts/dispatch-job-alerts.mjs", import.meta.url));
+  const run = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(stub)}`, script], {
+    env: { PATH: process.env.PATH, JOB_ALERTS_CRON_SECRET: "test-secret", JOB_ALERTS_SITE_URL: "https://site.example.test", COMMUNITY_JOBS_LIVE_UPSTREAM: "https://relay.example.test/v1/jobs/live" },
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /deferred/);
+  assert.match(run.stderr, /call:due/);
+  assert.doesNotMatch(run.stderr, /call:(advance|deliver)/);
 });
 
 test("migration stores only the alert columns", () => {

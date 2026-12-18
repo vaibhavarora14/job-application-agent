@@ -2,6 +2,9 @@ import { env } from "cloudflare:workers";
 import { communityJobsLiveUpstreamUrl, validateLiveJobs } from "../../../lib/live-jobs.mjs";
 import { workersDefaultCache } from "../../../lib/workers-cache";
 
+// Applied to every proxied page, including the relay's no-store snapshot-stale pages
+// during a D1 outage: like the merged board (lib/fetch-live-jobs.mjs), a page may be
+// up to 5 minutes older than the relay's own fallback. Deliberate (#436).
 const CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=900";
 const MAX_UPSTREAM_BYTES = 256 * 1024;
 

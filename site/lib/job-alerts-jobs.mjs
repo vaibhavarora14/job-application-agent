@@ -7,6 +7,26 @@ import { validateLiveJobs } from "./live-jobs.mjs";
 const DEFAULT_UPSTREAM = "https://job-application-agent-telemetry.varora1406.workers.dev/v1/jobs/live";
 
 /**
+ * The relay answered from a degraded fallback (D1 failing and no fresh KV snapshot):
+ * `x-live-jobs-source: snapshot-stale` is a KV board of any age, and `x-last-good: 1`
+ * is an isolate's last good page of unknown age. Either may list jobs that have since
+ * closed, so the digest must not email it (#436). Deferring is safe: digests advance
+ * by watermark, so the next healthy run still delivers every new match.
+ */
+export class StaleLiveJobsError extends Error {
+  constructor() {
+    super("Live jobs feed is a stale fallback");
+    this.name = "StaleLiveJobsError";
+  }
+}
+
+/** @param {Response} response */
+function isStaleFallback(response) {
+  return response.headers.get("x-live-jobs-source") === "snapshot-stale"
+    || response.headers.get("x-last-good") === "1";
+}
+
+/**
  * @param {typeof fetch} fetchImpl
  * @param {string} [base]
  */
@@ -21,6 +41,7 @@ export async function collectLiveJobs(fetchImpl, base = DEFAULT_UPSTREAM) {
     if (cursor) target.searchParams.set("cursor", cursor);
     const response = await fetchImpl(target);
     if (!response.ok) throw new Error(`Live jobs unavailable (${response.status})`);
+    if (isStaleFallback(response)) throw new StaleLiveJobsError();
     const validated = validateLiveJobs(await response.json());
     if (!validated.ok) throw new Error("Invalid live jobs response");
     for (const job of validated.data.jobs) jobs.set(job.jobId, job);
