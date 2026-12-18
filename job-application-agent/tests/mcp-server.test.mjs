@@ -311,8 +311,9 @@ test('first_job_guide walks an install to review-each and stops once a job is as
   await client.initialize();
   const pending = (await client.call('first_job_guide')).content[0].text;
   assert.match(pending, /^No job has been assessed yet/);
-  assert.match(pending, /No résumé is imported yet/);
-  assert.match(pending, /Run that one job in review-each/);
+  assert.match(pending, /Next step: import the résumé/);
+  assert.match(pending, /Then score one job right away/);
+  assert.match(pending, /run that one job in review-each/);
 
   await mkdir(box.stateDir, { recursive: true });
   await writeFile(join(box.stateDir, ASSESSMENT_DECISIONS_FILE), JSON.stringify({ version: 1, jobs: { private_key: { decision: 'review', score: 81 } } }));

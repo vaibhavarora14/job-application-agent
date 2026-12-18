@@ -2,7 +2,7 @@
 // reviewed feed and tells the agent to score one now; the first score shows its fit reasons.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -144,6 +144,12 @@ test('resume import on a first run lists sample roles from the reviewed feed and
   for (const request of requests) {
     assert.equal(request.body.includes('TypeScript experience'), false, 'résumé text left the machine');
     assert.equal(request.url.includes('TypeScript'), false);
+  }
+  // The sample read is not a round's feed pull, so it records no round evidence.
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const content = await readFile(join(entry.parentPath ?? entry.path, entry.name), 'utf8').catch(() => '');
+    assert.equal(content.includes('community-feed-pull'), false, `round evidence written to ${entry.name}`);
   }
 });
 
