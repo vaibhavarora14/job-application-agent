@@ -243,3 +243,55 @@ test('snapshot cadence is every 30 min on the UTC clock; other ticks only rebuil
   assert.equal(await maybeWriteSnapshot({ LIVE_JOBS_SNAPSHOT: kv }, store, { scheduledTime: later, now: later }), true);
   assert.equal(kv.puts, 1);
 });
+
+// hosted#73: when D1 fails in a fresh isolate, an older KV snapshot keeps /jobs populated.
+function staleSnapshotKv() {
+  resetSnapshotMemo();
+  const kv = memoryKv();
+  const sevenHoursAgo = new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString();
+  kv.map.set(SNAPSHOT_KEY, serializeSnapshot([{
+    job_id: 'stale-snapshot-job', canonical_url: 'https://example.com/stale-snapshot-job', company: 'Example', role: 'Engineer',
+    application_channel: 'url', discovery_source: null, provider_url: 'https://example.com/stale-snapshot-job',
+    first_seen_at: '2026-12-01T00:00:00.000Z', last_seen_at: '2026-12-01T00:00:00.000Z', liveness_status: 'open',
+    last_checked_at: '2026-12-03T00:00:00.000Z', closed_at: null, contribution_count: 1,
+  }], sevenHoursAgo, '2026-12-03T00:00:00.000Z'));
+  return kv;
+}
+const d1LimitError = () => { throw new Error('D1_ERROR: Your account has exceeded D1\'s free tier daily row read limit'); };
+
+test('live jobs serve a stale KV snapshot (no-store) instead of 503 when D1 fails', async () => {
+  const env = bindings(null, staleSnapshotKv());
+  env.JOB_STORE = { listLive: d1LimitError, newestLastCheckedAt: d1LimitError };
+  const { response, body } = await getJson(env, '/v1/jobs/live?limit=7&status=open');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-last-good'), '1');
+  assert.equal(response.headers.get('x-live-jobs-source'), 'snapshot-stale');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(body.jobs.map((job) => job.jobId), ['stale-snapshot-job']);
+  assert.equal(body.meta.newestLastCheckedAt, '2026-12-03T00:00:00.000Z');
+});
+
+test('a stale snapshot is still not used while D1 is healthy, even right after a stale fallback', async () => {
+  const env = bindings(null, staleSnapshotKv());
+  env.JOB_STORE = { listLive: d1LimitError, newestLastCheckedAt: d1LimitError };
+  assert.equal((await getJson(env, '/v1/jobs/live?limit=8&status=open')).response.headers.get('x-live-jobs-source'), 'snapshot-stale');
+  // Same isolate, snapshot memo still warm: once D1 recovers, D1 serves again.
+  env.JOB_STORE = { async listLive() { return { jobs: [], hasMore: false }; }, async newestLastCheckedAt() { return null; } };
+  const { response, body } = await getJson(env, '/v1/jobs/live?limit=8&status=open');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-live-jobs-source'), 'd1');
+  assert.deepEqual(body.jobs, []);
+});
+
+test('community jobs fall back to a stale snapshot, and fail closed only with no snapshot at all', async () => {
+  const env = bindings(null, staleSnapshotKv());
+  env.JOB_STORE = { list: d1LimitError };
+  const { response, body } = await getJson(env, '/v1/jobs?limit=9');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-last-good'), '1');
+  assert.deepEqual(body.jobs.map((job) => job.jobId), ['stale-snapshot-job']);
+  resetSnapshotMemo();
+  const bare = bindings(null, memoryKv());
+  bare.JOB_STORE = { listLive: d1LimitError, newestLastCheckedAt: d1LimitError };
+  assert.equal((await getJson(bare, '/v1/jobs/live?limit=11&status=open')).response.status, 503);
+});

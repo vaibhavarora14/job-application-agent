@@ -110,12 +110,15 @@ export function pageSnapshot(snapshot, { limit, cursor = null, status = null }) 
   return { jobs: slice.slice(0, limit).map(mapRow), hasMore: slice.length > limit };
 }
 
-/** Parsed snapshot or null (missing / malformed / stale). Never throws. */
-export async function readSnapshot(kv, now = Date.now()) {
+/**
+ * Parsed snapshot or null (missing / malformed / stale). Never throws.
+ * `allowStale` is for the D1-failure path only: an old board beats a blank /jobs
+ * (hosted#73), so any well-formed snapshot is returned regardless of age.
+ */
+export async function readSnapshot(kv, now = Date.now(), { allowStale = false } = {}) {
   if (!kv?.get) return null;
-  if (memo && now - memo.at < MEMO_MS) {
-    return now - memo.snapshot.builtAtMs <= SNAPSHOT_MAX_AGE_MS ? memo.snapshot : null;
-  }
+  const servable = (snapshot) => (allowStale || now - snapshot.builtAtMs <= SNAPSHOT_MAX_AGE_MS ? snapshot : null);
+  if (memo && now - memo.at < MEMO_MS) return servable(memo.snapshot);
   let snapshot = null;
   try {
     const text = await kv.get(SNAPSHOT_KEY, { cacheTtl: KV_CACHE_TTL_SECONDS });
@@ -123,7 +126,7 @@ export async function readSnapshot(kv, now = Date.now()) {
   } catch { snapshot = null; }
   if (!snapshot) { memo = null; return null; }
   memo = { at: now, snapshot };
-  return now - snapshot.builtAtMs <= SNAPSHOT_MAX_AGE_MS ? snapshot : null;
+  return servable(snapshot);
 }
 
 export function snapshotDue(scheduledTime) {

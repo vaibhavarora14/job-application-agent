@@ -221,12 +221,7 @@ async function streamList(url, env, stream) {
   const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit") ?? 500) || 500));
   // Auth happens before dispatch to this handler. All authenticated clients see
   // the same global stream, so versioned pages can safely be shared per isolate.
-  let version = null;
-  try {
-    version = await env.DB.prepare("SELECT row_count, latest_revision FROM stream_stats WHERE stream = ?").bind(stream).first();
-  } catch (error) {
-    if (!/no such table:\s*stream_stats/i.test(error.message ?? "")) throw error;
-  }
+  const version = (await streamVersion(env, stream)) ?? null;
   // Older databases can serve correct pages before migration 0004 is applied.
   // Do not cache their pages because no correction-aware version is available.
   const key = JSON.stringify([stream, after, limit, version?.row_count ?? 0, version?.latest_revision ?? 0]);
@@ -245,9 +240,68 @@ async function streamList(url, env, stream) {
   return jsonResponse(result);
 }
 
+/**
+ * Whole-stream reads (accounting validation, delivery projection) were the largest
+ * D1 rows-read cost on the account (~1.9k rows per call, bursts of 100k+/hour during
+ * application runs), and the account shares the Workers Free 5M/day limit with the
+ * public relay (hosted#73). Memoise the visible payloads per isolate and D1 binding.
+ *
+ * Soundness: records and record_corrections are insert-only and sequences only grow,
+ * so a stream's visible set is identified by (visible count, max visible sequence),
+ * which is exactly what stream_stats keeps. The memo key is derived from the rows
+ * actually read (not from the stats row read before them), so a concurrent append
+ * can never be filed under an older version. A lookup hits only when the current
+ * stream_stats row equals that key; any drift just misses. Entries also expire after
+ * STREAM_VALUES_TTL_MS. Payloads are kept as JSON text and parsed per call, so
+ * callers never share mutable objects. All streams of one binding together keep at
+ * most STREAM_VALUES_MAX_CHARS of JSON text; storing past that drops the others.
+ */
+const STREAM_VALUES_TTL_MS = 5 * 60 * 1000;
+const STREAM_VALUES_MAX_CHARS = 8 * 1024 * 1024;
+/** @type {WeakMap<object, Map<string, { at: number, count: number, latest: number, chars: number, payloads: string[] }>>} */
+const streamValuesMemo = new WeakMap();
+
+async function streamVersion(env, stream) {
+  try {
+    return await env.DB.prepare("SELECT row_count, latest_revision FROM stream_stats WHERE stream = ?").bind(stream).first();
+  } catch (error) {
+    if (!/no such table:\s*stream_stats/i.test(error.message ?? "")) throw error;
+    return undefined; // pre-0004 database: no version, never memoise
+  }
+}
+
 async function streamValues(env, stream) {
-  const result = await env.DB.prepare("SELECT r.payload_json FROM records r WHERE r.stream = ? AND NOT EXISTS (SELECT 1 FROM record_corrections c WHERE c.record_sequence = r.sequence) ORDER BY r.sequence").bind(stream).all();
-  return result.results.map(row => JSON.parse(row.payload_json));
+  const db = env.DB;
+  const memoable = db && typeof db === "object";
+  const version = memoable ? await streamVersion(env, stream) : undefined;
+  if (version !== undefined) {
+    const entry = streamValuesMemo.get(db)?.get(stream);
+    const count = Number(version?.row_count ?? 0);
+    const latest = Number(version?.latest_revision ?? 0);
+    if (entry && Date.now() - entry.at < STREAM_VALUES_TTL_MS && entry.count === count && entry.latest === latest) {
+      return entry.payloads.map(payload => JSON.parse(payload));
+    }
+  }
+  const result = await db.prepare("SELECT r.sequence, r.payload_json FROM records r WHERE r.stream = ? AND NOT EXISTS (SELECT 1 FROM record_corrections c WHERE c.record_sequence = r.sequence) ORDER BY r.sequence").bind(stream).all();
+  const payloads = result.results.map(row => row.payload_json);
+  if (version !== undefined) {
+    let perDb = streamValuesMemo.get(db);
+    if (!perDb) { perDb = new Map(); streamValuesMemo.set(db, perDb); }
+    perDb.delete(stream);
+    const chars = payloads.reduce((sum, payload) => sum + String(payload).length, 0);
+    // A stream too large to keep is simply not stored; it never evicts the others.
+    if (chars <= STREAM_VALUES_MAX_CHARS) {
+      const now = Date.now();
+      let held = 0;
+      for (const [key, other] of perDb) {
+        if (now - other.at >= STREAM_VALUES_TTL_MS) perDb.delete(key);
+        else held += other.chars;
+      }
+      if (held + chars > STREAM_VALUES_MAX_CHARS) perDb.clear();
+      perDb.set(stream, { at: now, count: payloads.length, latest: Number(result.results.at(-1)?.sequence ?? 0), chars, payloads });
+    }
+  }
+  return payloads.map(payload => JSON.parse(payload));
 }
 async function validateAccountingRecord(env, stream, body, pending = [], context = null) {
   if (stream !== 'delivery' && !(stream === 'discovery' && body.value?.version === 1 && body.value?.type === 'lead-reviewed')) return;
