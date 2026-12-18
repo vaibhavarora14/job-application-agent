@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Easy apply - Data Engineer (Fixture) - SmartRecruiters Fixture Org</title>
+  <style>
+    :root { --ink: #161616; --muted: #5a5a5a; --line: #e2e2e2; --accent: #111; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "DM Sans", "Segoe UI", sans-serif; background: linear-gradient(135deg, #f3f0ea, #e7ece8 50%, #f8f8f8); color: var(--ink); }
+    .shell { max-width: 40rem; margin: 0 auto; padding: 2rem 1.2rem 3rem; }
+    .badge { font-size: 0.72rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+    h1 { font-size: 1.7rem; margin: 0.45rem 0; }
+    .meta { color: var(--muted); margin-bottom: 1.25rem; }
+    form { background: #fff; border: 1px solid var(--line); padding: 1.2rem; }
+    label { display: block; margin: 0.85rem 0 0.3rem; font-size: 0.9rem; }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="file"], textarea { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--line); font: inherit; }
+    .yn { display: flex; gap: 1rem; margin-top: 0.35rem; font-size: 0.92rem; }
+    .row { display: flex; gap: 0.6rem; align-items: center; }
+    button { margin-top: 1.2rem; background: var(--accent); color: #fff; border: 0; padding: 0.7rem 1.15rem; font: inherit; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="badge">JobAppAgent owned fixture · SmartRecruiters-shaped · step 1 of 2</div>
+    <h1>Data Engineer</h1>
+    <p class="meta">SmartRecruiters Fixture Org · Remote · Multi-step one-click apply (Next, then Submit)</p>
+    <oc-oneclick-form>
+      <form id="smartrecruiters-apply-step-1" action="./questions.html" method="get">
+        <oc-apply-with-indeed><button type="button" class="secondary" aria-label="Apply With Indeed">Apply With Indeed</button></oc-apply-with-indeed>
+        <oc-apply-with-linked-in><button type="button" class="secondary">Apply with LinkedIn</button></oc-apply-with-linked-in>
+        <h2>Personal information</h2>
+        <oc-input data-test="personal-info-first-name-input"><label for="first-name-input">First name *</label><input id="first-name-input" name="firstName" autocomplete="given-name" required /></oc-input>
+        <oc-input data-test="personal-info-last-name-input"><label for="last-name-input">Last name *</label><input id="last-name-input" name="lastName" autocomplete="family-name" required /></oc-input>
+        <oc-input data-test="personal-info-email-input"><label for="email-input">Email *</label><input id="email-input" name="email" type="email" autocomplete="email" required /></oc-input>
+        <oc-input data-test="personal-info-email-confirm-input"><label for="confirm-email-input">Confirm your email *</label><input id="confirm-email-input" name="emailConfirmation" type="email" autocomplete="email" required /></oc-input>
+        <oc-phone-number>
+          <label for="phone-input">Phone number *</label>
+          <div class="row">
+            <button type="submit" class="secondary" aria-label="Country code" formaction="#country-code" onclick="return false;">+1</button>
+            <input id="phone-input" name="phone" type="tel" aria-label="Phone number" required />
+          </div>
+        </oc-phone-number>
+        <h2>Resume</h2>
+        <label for="resume-input">Resume *</label>
+        <input id="resume-input" name="resume" type="file" accept=".pdf,.doc,.docx" />
+        <h2>Your Profiles</h2>
+        <oc-input data-test="web-profiles-linkedin"><label for="linkedin-input">LinkedIn</label><input id="linkedin-input" name="linkedIn" /></oc-input>
+        <label for="hiring-manager-message-input">Message to the Hiring Team</label>
+        <textarea id="hiring-manager-message-input" name="message" rows="3"></textarea>
+        <oc-button data-test="footer-next"><button type="submit">Next</button></oc-button>
+      </form>
+    </oc-oneclick-form>
+  </div>
+</body>
+</html>

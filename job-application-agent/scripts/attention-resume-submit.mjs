@@ -162,7 +162,7 @@ export function decideResumeSubmit(input) {
         exitCode: RESUME_EXIT.ERROR,
         message: error instanceof Error ? error.message : String(error),
         next: [
-          "Use owned fixtures under /fixtures/{greenhouse,lever,ashby}/ for prove/smoke/E2E",
+          "Use owned fixtures under /fixtures/{greenhouse,lever,ashby,smartrecruiters,workable}/ for prove/smoke/E2E",
           "Or set LIVE_APPLY=1 for an explicit one-off real employer apply (logged)",
         ],
       };
@@ -302,7 +302,11 @@ export function decideResumeSubmit(input) {
       probe,
       sameTab: tab,
       next: [
+        ...(probe.nextSelectors
+          ? [`Multi-step form: while the footer button reads Next, click ${probe.nextSelectors.join(" | ")} and re-probe; Submit is only on the last step`]
+          : []),
         `Click first enabled submit control matching: ${probe.submitSelectors.join(" | ")}`,
+        ...(probe.avoidSelectors ? [`Never click: ${probe.avoidSelectors.join(" | ")}`] : []),
         "Wait for confirmation selectors / URL patterns",
         "Re-run this decision with matchedConfirmationSelectors or updated pageText",
         "Only after visible confirm: intent-confirm / ledger add",
