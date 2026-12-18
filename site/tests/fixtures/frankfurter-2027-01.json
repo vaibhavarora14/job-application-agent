@@ -1,5 +1,5 @@
 {
-  "_note": "Synthetic frankfurter.dev answers for tests only (not real ECB rates): 1 Jan is a TARGET holiday and 2-3 Jan a weekend, so they answer 2026-12-31; 4 Jan is the first business day. ARS is not in the table and must be ignored.",
+  "_note": "Synthetic frankfurter.dev answers for tests only (not real ECB rates): 1 Jan is a TARGET holiday and 2-3 Jan a weekend, so they answer 2026-12-31; 4 Jan is the first business day. ARS is not in the table and must be ignored. Every currency in UNITS_PER_USD must appear in both answers: add a new table currency here too.",
   "2027-01-01": {
     "amount": 1,
     "base": "USD",

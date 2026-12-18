@@ -79,7 +79,7 @@ export function assertPlausibleRates(previous, next, maxRatio = FX_MAX_MONTHLY_R
 export function tableRates(source) {
   const match = source.match(/export const UNITS_PER_USD = Object\.freeze\(\{\r?\n([\s\S]*?)\r?\n\}\);/);
   if (!match) throw new Error('UNITS_PER_USD table not found');
-  return Object.fromEntries([...match[1].matchAll(/^\s*([A-Z]{3}):\s*([0-9.]+),/gm)].map((m) => [m[1], Number(m[2])]));
+  return Object.fromEntries([...match[1].matchAll(/^\s*([A-Z]{3}):\s*([0-9.eE+-]+),/gm)].map((m) => [m[1], Number(m[2])]));
 }
 
 /**
@@ -87,9 +87,15 @@ export function tableRates(source) {
  * and render. Returns the new source (unchanged when already current) and the ECB date used.
  */
 export async function refreshFxRatesSource(source, month, options = {}) {
+  const currencies = tableCurrencies(source);
+  const committed = tableRates(source);
+  // Fail closed if a committed value is in a shape tableRates cannot read (the guard would skip it).
+  if (Object.keys(committed).join() !== currencies.join()) throw new Error('fx-rates.mjs has a rate tableRates cannot read; update tableRates');
+  const asOf = source.match(/export const FX_AS_OF = '(\d{4}-\d{2}-\d{2})';/)?.[1];
   const { date, rates } = await fetchFirstBusinessDayRates(month, options);
-  const selected = selectRates(tableCurrencies(source), rates);
-  assertPlausibleRates(tableRates(source), selected);
+  if (asOf && date < asOf) throw new Error(`refusing to move FX_AS_OF backwards from ${asOf} to ${date}`);
+  const selected = selectRates(currencies, rates);
+  assertPlausibleRates(committed, selected);
   const next = renderFxRatesSource(source, date, selected);
   return { date, next, changed: next !== source };
 }

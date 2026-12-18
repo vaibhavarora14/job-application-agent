@@ -118,9 +118,14 @@ test('assertPlausibleRates refuses a jump beyond the monthly ratio either way', 
   assert.doesNotThrow(() => assertPlausibleRates({ USD: 1 }, { USD: 1, NEW: 3 }), 'a currency with no committed rate is not compared');
 });
 
+// The fixture tests start from a table built from the fixture's own 2026-12-31 rates, not the
+// committed table, so real monthly moves can never trip the x1.5 guard here.
+const fixtureResponses = JSON.parse(await readFile(fixturePath, 'utf8'));
+const fixtureBase = renderFxRatesSource(source, '2026-12-31', selectRates(tableCurrencies(source), fixtureResponses['2027-01-01'].rates));
+
 test('monthly refresh from a recorded fixture skips the holiday and weekend and ignores extra currencies (no network)', async () => {
-  const responses = JSON.parse(await readFile(fixturePath, 'utf8'));
-  const { date, next, changed } = await refreshFxRatesSource(source, '2027-01', { fetchImpl: fixtureFetch(responses) });
+  const responses = fixtureResponses;
+  const { date, next, changed } = await refreshFxRatesSource(fixtureBase, '2027-01', { fetchImpl: fixtureFetch(responses) });
   assert.equal(date, '2027-01-04');
   assert.equal(changed, true);
   assert.deepEqual(tableCurrencies(next), Object.keys(UNITS_PER_USD), 'same currencies, same order; ARS not added');
@@ -128,14 +133,20 @@ test('monthly refresh from a recorded fixture skips the holiday and weekend and 
   assert.equal(tableRates(next).USD, 1);
   const again = await refreshFxRatesSource(next, '2027-01', { fetchImpl: fixtureFetch(responses) });
   assert.equal(again.changed, false, 'a second run on the refreshed table is a no-op');
-  await assert.rejects(refreshFxRatesSource(source, '2027-02', { fetchImpl: fixtureFetch(responses) }), /HTTP 404/);
+  await assert.rejects(refreshFxRatesSource(fixtureBase, '2027-02', { fetchImpl: fixtureFetch(responses) }), /HTTP 404/);
+  const later = renderFxRatesSource(next, '2027-02-01', tableRates(next));
+  await assert.rejects(refreshFxRatesSource(later, '2027-01', { fetchImpl: fixtureFetch(responses) }), /backwards from 2027-02-01 to 2027-01-04/);
+  const jumped = fixtureBase.replace(/\n {2}TRY: [0-9.]+,/, '\n  TRY: 99.9,');
+  await assert.rejects(refreshFxRatesSource(jumped, '2027-01', { fetchImpl: fixtureFetch(responses) }), /TRY moved/);
+  const unreadable = fixtureBase.replace(/\n {2}EUR: [0-9.]+,/, '\n  EUR: Number(0.9),');
+  await assert.rejects(refreshFxRatesSource(unreadable, '2027-01', { fetchImpl: fixtureFetch(responses) }), /cannot read/);
 });
 
 test('the refresh CLI rewrites a copy from a fixture, is a no-op on rerun, and --check fails a stale table', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fx-refresh-'));
   try {
     const copy = join(dir, 'fx-rates.mjs');
-    await writeFile(copy, source);
+    await writeFile(copy, fixtureBase);
     const first = await runScript(process.execPath, [scriptPath, '--month=2027-01', `--file=${copy}`, `--fixture=${fixturePath}`]);
     assert.match(first.stdout, /refreshed to ECB reference rates of 2027-01-04/);
     const refreshed = await readFile(copy, 'utf8');
