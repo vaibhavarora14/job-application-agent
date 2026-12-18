@@ -1388,7 +1388,7 @@ const DISCOVERY_SOURCE_ALIASES = Object.freeze({
   google: 'web-search',
 });
 
-const ROLE_FAMILY_ALIASES = Object.freeze({
+export const ROLE_FAMILY_ALIASES = Object.freeze({
   fullstack: 'full-stack',
   full_stack: 'full-stack',
   'full stack': 'full-stack',
@@ -4993,7 +4993,16 @@ async function main(rawArgs) {
       if (typeof result.nudge === 'string' && result.nudge.length > 0) process.stderr.write(`${result.nudge}\n`);
       // Every workflow starts here, so a returning candidate's due follow-ups surface without another command.
       const followUps = await readDueFollowUps({ dir: stateDir() });
-      return print(followUps ? { ...result, followUps } : result);
+      // #406: new feed jobs that match the saved profile since the last run. The feed read is a public
+      // GET; filtering is local and nothing is sent or recorded in telemetry. Silent on any failure.
+      const { readNewRoles } = await import('./new-roles.mjs');
+      const newRoles = await readNewRoles({
+        dir: stateDir(),
+        readProfile: storedProfileRawUnnormalized,
+        community: new SourceCommunityClient({ stateDir: stateDir(), historicalApplicationsAtStart: false }),
+        aliases: ROLE_FAMILY_ALIASES,
+      });
+      return print({ ...result, ...(followUps ? { followUps } : {}), ...(newRoles ? { newRoles } : {}) });
     }
     throw usageError(['updates', action]);
   }

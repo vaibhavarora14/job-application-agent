@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  LAST_RUN_FILE,
+  MAX_LISTED_NEW_ROLES,
+  NEW_ROLES_MAX_PAGES,
+  formatSince,
+  newMatchingRoles,
+  newRolesLine,
+  readNewRoles,
+  roleFitsProfile,
+  titleSeniorities,
+} from '../scripts/new-roles.mjs';
+import { ROLE_FAMILY_ALIASES } from '../scripts/job-application.mjs';
+
+const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
+const NOW = new Date('2026-12-18T12:00:00.000Z');
+const LAST = '2026-12-12T09:00:00.000Z';
+const PROFILE = { roleFamilies: ['backend', 'ai'], seniority: ['senior', 'staff'], excludedCompanies: ['Initech'] };
+
+let next = 0;
+function row(overrides = {}) {
+  next += 1;
+  const at = overrides.firstSeenAt ?? '2026-12-15T10:00:00.000Z';
+  return {
+    jobId: `community-job-${String(next).padStart(16, '0')}`,
+    url: `https://boards.greenhouse.io/acme/jobs/${1000 + next}`,
+    company: `Company ${next}`,
+    role: 'Senior Backend Engineer',
+    applicationChannel: 'greenhouse',
+    providerUrl: 'https://boards.greenhouse.io/acme',
+    firstSeenAt: at,
+    lastSeenAt: overrides.lastSeenAt ?? at,
+    contributionCount: 1,
+    ...overrides,
+  };
+}
+
+async function stateDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'jaa-new-roles-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A fake feed: pages of rows, newest lastSeenAt first, like the relay. */
+function feed(pages, { fail = false } = {}) {
+  const calls = [];
+  return {
+    calls,
+    lastJobRead: { ok: false },
+    async listJobs({ limit, cursor }) {
+      calls.push({ limit, cursor });
+      if (fail) { this.lastJobRead = { ok: false }; return { version: 1, jobs: [], nextCursor: null }; }
+      const index = cursor === null ? 0 : Number(cursor);
+      this.lastJobRead = { ok: true };
+      return { version: 1, jobs: pages[index] ?? [], nextCursor: index + 1 < pages.length ? String(index + 1) : null };
+    },
+  };
+}
+
+const options = (dir, community, extra = {}) => ({
+  dir, community, aliases: ROLE_FAMILY_ALIASES, readProfile: async () => PROFILE, now: () => NOW, timeZone: 'UTC', ...extra,
+});
+
+test('a title fits on role family and seniority; an excluded company or another level does not', () => {
+  const fits = (role, company = 'Acme', profile = PROFILE) => roleFitsProfile({ role, company }, profile, { aliases: ROLE_FAMILY_ALIASES });
+  assert.equal(fits('Senior Backend Engineer'), true);
+  assert.equal(fits('Back-end Engineer'), true, 'no seniority word passes');
+  assert.equal(fits('Staff Machine Learning Engineer'), true, '"ai" is an alias for ai-ml');
+  assert.equal(fits('Sr. ML Engineer'), true);
+  assert.equal(fits('Junior Backend Engineer'), false, 'a level outside the profile is left out');
+  assert.equal(fits('Backend Engineering Intern'), false);
+  assert.equal(fits('Senior Frontend Engineer'), false, 'another role family is left out');
+  assert.equal(fits('Account Executive'), false);
+  assert.equal(fits('Senior Backend Engineer', 'initech'), false, 'excluded company, case-insensitive');
+  assert.equal(fits('Senior Product Manager', 'Acme', { roleFamilies: ['product manager'], seniority: ['senior'] }), true, 'free-text family matches as a phrase');
+  assert.equal(fits('Senior Backend Engineer', 'Acme', { roleFamilies: ['other'], seniority: ['senior'] }), false);
+  assert.deepEqual(titleSeniorities('Senior Staff Engineer'), ['senior', 'staff']);
+});
+
+test('only rows first seen after the last run count, newest first, without jobs already applied to', () => {
+  const old = row({ firstSeenAt: '2026-12-10T00:00:00.000Z', lastSeenAt: '2026-12-16T00:00:00.000Z' });
+  const applied = row({ firstSeenAt: '2026-12-16T00:00:00.000Z' });
+  const appliedByName = row({ firstSeenAt: '2026-12-16T00:00:00.000Z', company: 'Globex', role: 'Staff Backend Engineer' });
+  const fresh = row({ firstSeenAt: '2026-12-14T00:00:00.000Z' });
+  const newest = row({ firstSeenAt: '2026-12-17T00:00:00.000Z' });
+  const keys = new Set([`boards.greenhouse.io${new URL(applied.url).pathname}`, 'globex\u0000staff backend engineer']);
+  const result = newMatchingRoles([old, applied, appliedByName, fresh, newest, { ...newest }], { since: LAST, profile: PROFILE, aliases: ROLE_FAMILY_ALIASES, applied: keys });
+  assert.deepEqual(result.map((item) => item.url), [newest.url, fresh.url]);
+});
+
+test('the line uses the Design-approved wording', () => {
+  assert.equal(newRolesLine(3, LAST, { now: NOW, timeZone: 'UTC' }), '3 new jobs match your target roles since your last run on Dec 12. Ask to see them.');
+  assert.equal(newRolesLine(1, LAST, { now: NOW, timeZone: 'UTC' }), '1 new job matches your target roles since your last run on Dec 12. Ask to see it.');
+  assert.equal(newRolesLine(200, LAST, { atLeast: true, now: NOW, timeZone: 'UTC' }), '200+ new jobs match your target roles since your last run on Dec 12. Ask to see them.');
+  assert.equal(formatSince('2025-12-12T09:00:00.000Z', NOW, 'UTC'), 'on Dec 12, 2025');
+  assert.equal(formatSince('2026-12-18T01:00:00.000Z', NOW, 'UTC'), 'earlier today');
+  assert.equal(formatSince('2026-12-17T20:00:00.000Z', NOW, 'Asia/Kolkata'), 'earlier today', 'local day, not UTC');
+});
+
+test('new roles since the stored last run, then the last run moves forward', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const rows = Array.from({ length: 7 }, (_, i) => row({ firstSeenAt: `2026-12-1${3 + (i % 5)}T00:00:00.000Z` }));
+  const community = feed([[...rows, row({ role: 'Designer' }), row({ firstSeenAt: '2026-12-01T00:00:00.000Z' })]]);
+  const result = await readNewRoles(options(dir, community));
+  assert.equal(result.count, 7);
+  assert.equal(result.line, '7 new jobs match your target roles since your last run on Dec 12. Ask to see them.');
+  assert.equal(result.items.length, MAX_LISTED_NEW_ROLES);
+  assert.equal(result.remaining, 2);
+  assert.deepEqual(Object.keys(result.items[0]).sort(), ['company', 'role', 'url'], 'public feed fields only');
+  assert.match(result.instruction, /title only/);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8')), { version: 1, lastRunAt: NOW.toISOString() });
+  if (process.platform !== 'win32') assert.equal((statSync(join(dir, LAST_RUN_FILE)).mode & 0o777).toString(8), '600');
+  assert.equal(await readNewRoles(options(dir, feed([rows]))), null, 'the same rows are not new on the next run');
+});
+
+test('silent when the profile is missing or the feed is unreachable, and the last run does not move', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const community = feed([[row()]]);
+  assert.equal(await readNewRoles(options(dir, community, { readProfile: async () => { throw new Error('missing'); } })), null);
+  assert.equal(community.calls.length, 0, 'no feed read without a profile');
+  assert.equal(await readNewRoles(options(dir, feed([[row()]], { fail: true }))), null);
+  assert.equal(JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8')).lastRunAt, LAST);
+  assert.equal(await readNewRoles(options(dir, { listJobs: async () => { throw new Error('boom'); } })), null);
+  assert.equal((await readNewRoles(options(dir, feed([[row()]])))).count, 1, 'the roles are still shown after the outage');
+});
+
+test('first run on this version: the newest local activity is the baseline; a fresh machine only records the run', async (t) => {
+  const fresh = await stateDir(t);
+  assert.equal(await readNewRoles(options(fresh, feed([[row()]]))), null);
+  assert.equal(JSON.parse(await readFile(join(fresh, LAST_RUN_FILE), 'utf8')).lastRunAt, NOW.toISOString());
+
+  const returning = await stateDir(t);
+  await writeFile(join(returning, 'applications.ndjson'), `${JSON.stringify({ id: 'a', company: 'Globex', role: 'Staff Backend Engineer', url: 'https://jobs.example.com/1' })}\n`);
+  await utimes(join(returning, 'applications.ndjson'), new Date(LAST), new Date(LAST));
+  const result = await readNewRoles(options(returning, feed([[row(), row({ company: 'Globex', role: 'Staff Backend Engineer' }), row({ firstSeenAt: '2026-12-11T00:00:00.000Z' })]])));
+  assert.equal(result.count, 1);
+  assert.equal(result.since, LAST);
+});
+
+test('pages stop at the last run, and a capped read says N+', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const page = (day) => [row({ firstSeenAt: `2026-12-${day}T00:00:00.000Z` })];
+  const stops = feed([page(16), page(10), page(9)]);
+  assert.equal((await readNewRoles(options(dir, stops))).count, 1);
+  assert.equal(stops.calls.length, 2, 'the second page is past the last run, so reading stops');
+
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const capped = feed([page(17), page(16), page(15)]);
+  const result = await readNewRoles(options(dir, capped));
+  assert.equal(capped.calls.length, NEW_ROLES_MAX_PAGES);
+  assert.equal(result.atLeast, true);
+  assert.match(result.line, /^2\+ new jobs match/);
+});
+
+test('updates check returns newRoles from a local feed, sends nothing private, and stays quiet when the feed is down', async (t) => {
+  const dir = await stateDir(t);
+  const requests = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      requests.push({ method: request.method, url: request.url, body });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ version: 1, jobs: [row({ firstSeenAt: '2026-12-15T00:00:00.000Z' }), row({ role: 'Junior Backend Engineer' })], nextCursor: null }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  await writeFile(join(dir, 'cloud.json'), JSON.stringify({ version: 2 }));
+  await writeFile(join(dir, 'cloud-profile-cache.json'), JSON.stringify({ ...PROFILE, name: 'Private Person', email: 'private@example.com' }));
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const run = (endpoint) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, 'updates', 'check'], {
+      env: {
+        ...process.env,
+        JOB_APPLICATION_AGENT_STATE_DIR: dir,
+        JOB_APPLICATION_AGENT_HOME: join(dir, 'home'),
+        JOB_APPLICATION_AGENT_NO_UPDATE_CHECK: '1',
+        JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(dir, 'cloud.json'),
+        JOB_APPLICATION_AGENT_SOURCE_COMMUNITY_URL: endpoint,
+        JOB_APPLICATION_AGENT_TELEMETRY_URL: endpoint,
+        JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE: `com.vaibhavarora.job-application-agent.test-${process.pid}-new-roles`,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+
+  const down = await run('http://127.0.0.1:9');
+  assert.equal(down.status, 0, down.stderr);
+  assert.equal(Object.hasOwn(JSON.parse(down.stdout), 'newRoles'), false);
+  assert.equal(down.stderr, '');
+
+  const { port } = server.address();
+  const up = await run(`http://127.0.0.1:${port}`);
+  assert.equal(up.status, 0, up.stderr);
+  const output = JSON.parse(up.stdout);
+  assert.equal(output.newRoles.count, 1);
+  assert.match(output.newRoles.line, /^1 new job matches your target roles since your last run on Dec 1[12](?:, 2026)?\. Ask to see it\.$/);
+  assert.deepEqual(requests.map(({ method, url, body }) => ({ method, path: url.split('?')[0], body })), [{ method: 'GET', path: '/v1/jobs', body: '' }], 'one public GET, no body, no install registration or telemetry');
+  assert.equal(requests[0].url.includes('Private'), false);
+  assert.deepEqual((await readdir(dir)).sort(), ['cloud-profile-cache.json', 'cloud.json', LAST_RUN_FILE].sort(), 'only the last-run time is written');
+});
