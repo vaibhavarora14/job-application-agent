@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.8.26 — 18 Dec 2026
 
 - **Community job feed: one bad row no longer hides the rest of the feed (#449).** Clients could not read past the first page of the reviewed community job feed (`GET /v1/jobs`): 29 published jobs on 7 of its 17 pages had a job link that was corrected during review while the stored provider URL kept the old site, and every client version drops a whole page when one row fails its check, then treats the feed as unavailable. So `sources jobs`, the MCP `community_jobs` tool and the new-jobs line (#406) could read only the newest 100 jobs; the first-run sample jobs read just the newest 20 and were not affected. Two fixes. The telemetry relay now sends the provider URL derived from each job link instead of the stored one, and leaves out a row that no client can read (1 today, a link whose digits and hyphens the check reads as a phone number); that row is not changed or deleted, stays on the site job board, and is counted in an `x-jobs-withheld` response header. This fixes every installed version with no update. The CLI now also leaves out an invalid row and keeps the rest of the page, so a bad row can never again make the feed unreadable; a malformed page, or one with no valid row at all, is still refused as a whole. No data was changed or deleted, and there are no new commands, prompts, screens or telemetry.
 

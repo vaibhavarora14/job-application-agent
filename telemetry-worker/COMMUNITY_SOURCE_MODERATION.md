@@ -126,7 +126,7 @@ Every installed client checks each feed row and, up to 3.8.25, drops the whole p
 - The row is not changed or deleted. It stays `published` in D1 and stays on `GET /v1/jobs/live` (the site job board).
 - The response carries `x-jobs-withheld: <count>` for that page, and paging continues past the row.
 - A page of rows that all fail comes back empty, with a `nextCursor` when more rows follow. The new-jobs check at session start stops reading at an empty page, so correct such rows soon.
-- The check is the one in this repo; installed clients keep the one they shipped with. Do not loosen a rule in `validateCommunityJobList` to serve a withheld row while clients up to 3.8.25 are supported: the feed would then serve a row that they reject, and they would drop the whole page again.
+- The check is the one in this repo; installed clients keep the one they shipped with. While clients up to 3.8.25 are supported, do not loosen a rule in `validateCommunityJobList` to serve a withheld row, and do not change the provider URL that is derived for an existing kind of link: the feed would then serve rows that those clients reject, and they would drop each whole page again.
 
 After publishing, or after correcting a link, check that the feed serves every published job:
 
@@ -134,6 +134,6 @@ After publishing, or after correcting a link, check that the feed serves every p
 curl -sD - -o /dev/null "https://job-application-agent-telemetry.varora1406.workers.dev/v1/jobs?limit=100" | grep -i x-jobs-withheld
 ```
 
-For a later page, add `&cursor=<nextCursor>` with the `nextCursor` value from the body of the page before it (the command above discards the body; drop `-o /dev/null` to see it).
+For a later page, add `&cursor=<nextCursor>` with the `nextCursor` value from the body of the page before it. The command above discards the body; to see it, run the same `curl` without `-o /dev/null` and without the `| grep` part.
 
 No output means the page has no withheld row. To serve a withheld job to clients, correct its `canonical_url` to a link that passes the check: HTTPS, a public hostname, and no personal data in the address. One rule to know: a path part with 8 or more digits in total and 2 or more separators (hyphens, dots, brackets or spaces) is read as a phone number, which a numeric job ID followed by a slug with more digits can match.

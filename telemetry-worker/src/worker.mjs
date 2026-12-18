@@ -725,8 +725,9 @@ const LIVE_STATUSES = new Set(['open', 'closed', 'unknown']);
  *   deleted; it stays in D1 and on /v1/jobs/live). `withheld` counts them for the response header.
  * The check here is the one in this repo, while installed clients up to 3.8.25 keep the check they
  * shipped with and still drop a whole page. So do not loosen a rule in validateCommunityJobList
- * (to serve a withheld row, for example) while those clients are supported: this endpoint would
- * then serve a row that they reject, and #449 is back for them.
+ * (to serve a withheld row, for example), and do not change what providerUrl() returns for an
+ * existing URL shape, while those clients are supported: this endpoint would then serve a row
+ * that they reject, and #449 is back for them, for every existing row of that shape at once.
  */
 export function clientReadableJobs(rows) {
   const jobs = [];
