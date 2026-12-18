@@ -2,6 +2,15 @@ import { env } from 'cloudflare:workers';
 import { liveJobWireRecord, validateLiveJobs, validateLiveJobsBoard } from './live-jobs.mjs';
 
 const MAX_UPSTREAM_BYTES = 256 * 1024;
+/**
+ * The merged board is cached for this long whatever the relay's per-page cache-control
+ * says (#436). During a D1 outage the relay marks its stale-snapshot pages `no-store`
+ * (`x-live-jobs-source: snapshot-stale`); the site still keeps the merged board up to
+ * 5 minutes. That is deliberate: an old board beats a blank /jobs, it is at most one
+ * cache window older than the relay's own fallback, and the next refresh after D1
+ * recovers serves current data. Code that must not act on old data (the job-alerts
+ * digest) pages the relay directly and refuses stale pages instead.
+ */
 const BOARD_CACHE_SECONDS = 5 * 60;
 const BOARD_CACHE_ORIGIN = 'https://jobappagent.com';
 /** Per-isolate memo so one SSR request (metadata + page) and back-to-back requests

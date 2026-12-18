@@ -295,3 +295,27 @@ test('community jobs fall back to a stale snapshot, and fail closed only with no
   bare.JOB_STORE = { listLive: d1LimitError, newestLastCheckedAt: d1LimitError };
   assert.equal((await getJson(bare, '/v1/jobs/live?limit=11&status=open')).response.status, 503);
 });
+
+// #436: the Cache API write sits outside the D1 try, so a cache failure on a healthy
+// request returns the fresh page instead of a last-good or stale fallback.
+test('a failing Cache API write never turns a healthy live jobs page into a fallback', async () => {
+  const previous = globalThis.caches;
+  let puts = 0;
+  globalThis.caches = { default: { async match() { return null; }, async put() { puts++; throw new Error('cache write failed'); } } };
+  try {
+    const env = bindings(null, staleSnapshotKv());
+    env.JOB_STORE = {
+      async listLive() { return { jobs: [], hasMore: false }; },
+      async newestLastCheckedAt() { return '2026-12-18T00:00:00.000Z'; },
+    };
+    const { response, body } = await getJson(env, '/v1/jobs/live?limit=12&status=open');
+    assert.equal(puts, 1);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-live-jobs-source'), 'd1');
+    assert.equal(response.headers.get('x-last-good'), null);
+    assert.deepEqual(body.jobs, []);
+    assert.equal(body.meta.newestLastCheckedAt, '2026-12-18T00:00:00.000Z');
+  } finally {
+    if (previous === undefined) delete globalThis.caches; else globalThis.caches = previous;
+  }
+});
