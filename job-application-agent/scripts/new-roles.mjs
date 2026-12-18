@@ -286,10 +286,10 @@ export async function readNewRoles({ dir, readProfile, community, aliases = {}, 
     const today = floorUtcDay(startedAt.toISOString());
     const carried = baseline?.stored && sinceDay === today ? [...baseline.counted] : [];
     const seenToday = rows.filter((row) => floorUtcDay(row?.firstSeenAt) === today).map(rowId).filter(Boolean);
+    // Matches are worked out before the last-run time moves, so an error here never loses them.
+    const matches = baseline ? newMatchingRoles(rows, { since: baseline.since, profile, aliases, applied: appliedKeys(await readApplications(dir)), counted: baseline.counted }) : [];
     await writeLastRun(dir, startedAt, [...seenToday, ...carried]);
-    if (!baseline) return null;
-    const matches = newMatchingRoles(rows, { since: baseline.since, profile, aliases, applied: appliedKeys(await readApplications(dir)), counted: baseline.counted });
-    if (!matches.length) return null;
+    if (!baseline || !matches.length) return null;
     return {
       count: matches.length,
       ...(truncated ? { atLeast: true } : {}),

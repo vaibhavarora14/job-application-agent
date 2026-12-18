@@ -258,8 +258,22 @@ async function streamList(url, env, stream) {
  */
 const STREAM_VALUES_TTL_MS = 5 * 60 * 1000;
 const STREAM_VALUES_MAX_CHARS = 8 * 1024 * 1024;
+let streamValuesMaxChars = STREAM_VALUES_MAX_CHARS;
 /** @type {WeakMap<object, Map<string, { at: number, count: number, latest: number, chars: number, payloads: string[] }>>} */
-const streamValuesMemo = new WeakMap();
+let streamValuesMemo = new WeakMap();
+/**
+ * Restores: the memo assumes inserts only. A backup restored into a non-empty live
+ * database could recreate an earlier (row_count, latest_revision) pair for a different
+ * set of rows within the TTL, so restore into an empty database (the restore path
+ * already refuses live outreach state), or redeploy the Worker after a restore to
+ * drop every isolate's memo (#436).
+ */
+
+/** Test hooks (#436): drop the memo, and set the per-binding cap (default 8M chars). */
+export function resetStreamValuesMemo({ maxChars = STREAM_VALUES_MAX_CHARS } = {}) {
+  streamValuesMemo = new WeakMap();
+  streamValuesMaxChars = maxChars;
+}
 
 async function streamVersion(env, stream) {
   try {
@@ -290,14 +304,14 @@ async function streamValues(env, stream) {
     perDb.delete(stream);
     const chars = payloads.reduce((sum, payload) => sum + String(payload).length, 0);
     // A stream too large to keep is simply not stored; it never evicts the others.
-    if (chars <= STREAM_VALUES_MAX_CHARS) {
+    if (chars <= streamValuesMaxChars) {
       const now = Date.now();
       let held = 0;
       for (const [key, other] of perDb) {
         if (now - other.at >= STREAM_VALUES_TTL_MS) perDb.delete(key);
         else held += other.chars;
       }
-      if (held + chars > STREAM_VALUES_MAX_CHARS) perDb.clear();
+      if (held + chars > streamValuesMaxChars) perDb.clear();
       perDb.set(stream, { at: now, count: payloads.length, latest: Number(result.results.at(-1)?.sequence ?? 0), chars, payloads });
     }
   }

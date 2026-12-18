@@ -748,11 +748,9 @@ async function listJobs(request, env) {
   if (!await allowed(env.SOURCE_READ_RATE_LIMITER, await publicReadKey(request, env.SIGNING_SECRET, 'jobs'))) return response({ error: 'rate_limited' }, 429);
   let query;
   try { query = await parseJobListQuery(request); } catch { return response({ error: 'invalid_job_query' }, 400); }
+  let result;
   try {
-    const result = await jobStore(env).list(query);
-    const output = response({ version: 1, jobs: result.jobs, nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null }, 200, 'no-store');
-    await rememberJobResponse(request, output);
-    return output;
+    result = await jobStore(env).list(query);
   } catch {
     const lastGood = await lastGoodJobResponse(request);
     if (lastGood) return lastGood;
@@ -769,6 +767,10 @@ async function listJobs(request, env) {
     }
     return response({ error: 'jobs_unavailable' }, 503);
   }
+  // Outside the D1 try (#436): only a D1 failure may turn into a fallback.
+  const output = response({ version: 1, jobs: result.jobs, nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null }, 200, 'no-store');
+  try { await rememberJobResponse(request, output); } catch { /* The page is still good. */ }
+  return output;
 }
 
 async function listLiveJobs(request, env, ctx) {
@@ -784,43 +786,30 @@ async function listLiveJobs(request, env, ctx) {
   }
   if (!await allowed(env.SOURCE_READ_RATE_LIMITER, await publicReadKey(request, env.SIGNING_SECRET, 'jobs-live'))) return response({ error: 'rate_limited' }, 429);
 
+  let snapshot;
+  let result;
+  let newestLastCheckedAt;
   try {
     const store = jobStore(env);
-    const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT);
-    const result = snapshot ? pageSnapshot(snapshot, query) : await store.listLive(query);
-    let newestLastCheckedAt = snapshot?.newestLastCheckedAt ?? null;
+    snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT);
+    result = snapshot ? pageSnapshot(snapshot, query) : await store.listLive(query);
+    newestLastCheckedAt = snapshot?.newestLastCheckedAt ?? null;
     if (!snapshot && store.newestLastCheckedAt) {
       try { newestLastCheckedAt = await store.newestLastCheckedAt(); } catch { /* The page already has a usable computed fallback. */ }
     }
-    if (newestLastCheckedAt == null) newestLastCheckedAt = result.jobs.reduce((newest, job) => {
-        const checkedAt = job.lastCheckedAt ?? job.lastSeenAt ?? null;
-        if (!checkedAt) return newest;
-        return !newest || checkedAt > newest ? checkedAt : newest;
-      }, null);
-    const body = {
-      version: 1,
-      jobs: result.jobs,
-      nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null,
-      meta: { newestLastCheckedAt },
-    };
-    const resultResponse = response(
-      body,
-      200,
-      `public, max-age=60, s-maxage=${LIVE_JOBS_CACHE_SECONDS}, stale-while-revalidate=900`,
-    );
-    resultResponse.headers.set('x-live-jobs-source', snapshot ? 'snapshot' : 'd1');
-    await rememberJobResponse(request, resultResponse, cache);
-    if (cache) {
-      const put = cache.put(cacheKey, resultResponse.clone());
-      if (ctx?.waitUntil) ctx.waitUntil(put.catch(() => {})); else await put;
-    }
-    return resultResponse;
   } catch {
     const lastGood = await lastGoodJobResponse(request, cache);
     if (lastGood) return lastGood;
     // Fresh isolate and D1 failing (e.g. the free-tier daily row-read limit, hosted#73):
     // an older KV snapshot keeps /jobs populated. Never cached, so the next healthy
     // request serves current data.
+    //
+    // Known edge (#436): a nextCursor from this page is a plain (lastSeenAt, jobId) seek
+    // key, not tied to the snapshot. If D1 recovers mid-walk, the next page comes from
+    // D1 and continues after that key, so jobs that were not in the old snapshot and
+    // sort before the cursor are skipped for that one walk (the site de-duplicates
+    // jobId, so nothing repeats). The next full walk is complete again. Consumers that
+    // must not act on old data (the job-alerts digest) refuse snapshot-stale pages.
     const stale = await readSnapshot(env.LIVE_JOBS_SNAPSHOT, Date.now(), { allowStale: true });
     if (stale) {
       const page = pageSnapshot(stale, query);
@@ -836,6 +825,34 @@ async function listLiveJobs(request, env, ctx) {
     }
     return response({ error: 'jobs_unavailable' }, 503);
   }
+
+  // Building, remembering and caching the page stay outside the D1 try (#436): a
+  // Cache API failure on a healthy request must never turn into a stale fallback.
+  if (newestLastCheckedAt == null) newestLastCheckedAt = result.jobs.reduce((newest, job) => {
+    const checkedAt = job.lastCheckedAt ?? job.lastSeenAt ?? null;
+    if (!checkedAt) return newest;
+    return !newest || checkedAt > newest ? checkedAt : newest;
+  }, null);
+  const body = {
+    version: 1,
+    jobs: result.jobs,
+    nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null,
+    meta: { newestLastCheckedAt },
+  };
+  const resultResponse = response(
+    body,
+    200,
+    `public, max-age=60, s-maxage=${LIVE_JOBS_CACHE_SECONDS}, stale-while-revalidate=900`,
+  );
+  resultResponse.headers.set('x-live-jobs-source', snapshot ? 'snapshot' : 'd1');
+  try { await rememberJobResponse(request, resultResponse, cache); } catch { /* The page is still good. */ }
+  if (cache) {
+    try {
+      const put = cache.put(cacheKey, resultResponse.clone()).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
+    } catch { /* A failed cache write only costs a later D1 read. */ }
+  }
+  return resultResponse;
 }
 
 async function adminLivenessSweep(request, env) {

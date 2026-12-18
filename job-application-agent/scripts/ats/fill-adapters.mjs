@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { WORKDAY_ALREADY_APPLIED, WORKDAY_CONFIRMATION_TEXT, detectAbsoluteBlockers } from "./submit-adapters.mjs";
+import { buildHandoff } from "./handoff.mjs";
 
 export { WORKDAY_CONFIRMATION_TEXT };
 
@@ -1752,14 +1753,22 @@ export function planWorkdayFill(input = {}) {
   if (blocker && !(resolved.has(blocker) && !NEVER_AUTO_RESOLVE.has(blocker))) {
     const blockedFills = NEVER_AUTO_RESOLVE.has(blocker) || blocker === "demographic" ? [] : fills;
     const clicked = input.submitClickedAfterApproval === true;
+    const kind = pauseKind(blocker, step);
+    // #407: sign-in, account, email code and CAPTCHA pauses carry the fixed hand-off message.
+    const handoff = buildHandoff({ blocker, pauseKind: kind, ats: "workday", submitClicked: clicked });
     return {
       ...base,
       action: "pause",
-      pauseKind: pauseKind(blocker, step),
+      pauseKind: kind,
       fills: blockedFills,
       unfilledRequired,
       clicks: planClicks(buttons, false),
-      attention: attentionFor(blocker, step, pageUrl, judgmentControls),
+      // #407: after Submit, queue the pause at the submission stage so `attention add`
+      // never tells the candidate that nothing was sent.
+      attention: clicked
+        ? { ...attentionFor(blocker, step, pageUrl, judgmentControls), stage: "submission" }
+        : attentionFor(blocker, step, pageUrl, judgmentControls),
+      ...(handoff ? { handoff } : {}),
       ...(clicked ? {
         submitClicked: true,
         note: "Submit was already clicked for this job. After the candidate finishes this step, keep planning every later page for this job with submitClickedAfterApproval: true. Never click Submit again.",
