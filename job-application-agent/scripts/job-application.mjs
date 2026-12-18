@@ -4447,13 +4447,24 @@ async function ledgerOutcome(outcomeInput) {
 // #405: one-step close for applications with no reply after NO_REPLY_DAYS. Records the same local
 // `closed` (no-reply) row as `ledger outcome <id> --status no-reply` for each one, with the existing
 // `closed-stale` reason. `closed` is not an outcome_recorded status, so no telemetry is emitted.
+// The skip list as close-stale and ledger review read it: missing or empty means no skips; anything
+// unreadable throws, as the follow-up reader in follow-ups.mjs treats it.
+async function readAssessmentSkipsStrict(dir) {
+  const text = await readFile(join(dir, ASSESSMENT_SKIPS_FILE), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '';
+    throw new Error(`${ASSESSMENT_SKIPS_FILE} is missing or unreadable.`);
+  });
+  if (!text.trim()) return null;
+  try { return JSON.parse(text); } catch { throw new Error(`${ASSESSMENT_SKIPS_FILE} is missing or unreadable.`); }
+}
+
 async function ledgerCloseStale() {
   const occurredAt = new Date().toISOString();
   const events = await withStateLock('outcomes', async (dir) => {
     const file = join(dir, 'outcomes.ndjson');
     const outcomes = await jsonLines(file);
     // Fails closed: an unreadable skips file must not let a skipped job be closed.
-    const skips = await readPrivateJson(join(dir, ASSESSMENT_SKIPS_FILE), null);
+    const skips = await readAssessmentSkipsStrict(dir);
     const stale = staleApplications({
       applications: await jsonLines(join(dir, 'applications.ndjson')),
       outcomes,
@@ -4473,13 +4484,14 @@ async function ledgerCloseStale() {
     return rows;
   });
   if (events.length && await cloudState.configured()) {
+    // One failed copy must not skip the rest: the local rows are already written and will not be offered again.
     for (const { event } of events) {
       await cloudState.appendRecord('outcomes', event, {
         recordKey: event.id,
         idempotencyKey: `outcome:${event.id}:${event.status}:${event.occurredAt}:${createHash('sha256').update(JSON.stringify(event)).digest('hex')}`,
         occurredAt: event.occurredAt,
         queueOnFailure: true,
-      });
+      }).catch(() => null);
     }
   }
   return {
@@ -4499,8 +4511,10 @@ async function ledgerReview() {
   const deliveryEvents = await jsonLines(join(dir, 'delivery.ndjson'));
   const review = buildReview(applications, outcomes, acknowledgements, new Date(), deliveryEvents);
   // Local-only: reviewTelemetry() never reads this key.
-  const skips = await readPrivateJson(join(dir, ASSESSMENT_SKIPS_FILE), null).catch(() => null);
-  review.followUps = dueFollowUps({ applications, outcomes, deliveryEvents, skips });
+  // An unreadable skip list still lists due follow-ups, but close-stale would refuse it, so it is not offered.
+  let skipsReadable = true;
+  const skips = await readAssessmentSkipsStrict(dir).catch(() => { skipsReadable = false; return null; });
+  review.followUps = dueFollowUps({ applications, outcomes, deliveryEvents, skips, offerCloseStale: skipsReadable });
   // Local-only review markers; reviewTelemetry() never reads this key.
   const fillTelemetryReview = await fillTelemetryReviewFlags(dir);
   if (fillTelemetryReview.length) review.fillTelemetryReviewFlags = fillTelemetryReview;

@@ -133,6 +133,21 @@ test('a row without an id is never counted or closed as stale', () => {
   assert.deepEqual(staleApplications({ applications: [noId, emptyId, real], now: NOW }).map((item) => item.entry.id), [real.id]);
   assert.equal(checkIn([noId, emptyId, real]).staleCount, 1);
   assert.equal(Object.hasOwn(checkIn([noId]), 'staleCount'), false);
+  assert.deepEqual(Object.fromEntries(checkIn([noId, real]).items.map((item) => [item.id, item.stale])), { '': false, [real.id]: true });
+  const nudge = dueFollowUps({ applications: [noId, emptyId, real], now: NOW });
+  assert.equal(nudge.dueCount, 3);
+  assert.equal(nudge.staleCount, 1, 'the nudge offers to close only what close-stale will close');
+  assert.equal(Object.hasOwn(dueFollowUps({ applications: [noId], now: NOW }), 'closeStale'), false);
+});
+
+test('the unlisted count is exactly what close-stale closes beyond the list, even with id-less rows listed', () => {
+  const listed = Array.from({ length: MAX_LISTED_FOLLOW_UPS }, (_, index) => entry({ id: index % 2 ? `l-${index}` : undefined, submittedAt: ago((60 - index) * DAY) }));
+  const beyond = [entry({ submittedAt: ago(30 * DAY) }), entry({ id: undefined, submittedAt: ago(29 * DAY) }), entry({ submittedAt: ago(28 * DAY) })];
+  const result = checkIn([...listed, ...beyond]);
+  const closable = staleApplications({ applications: [...listed, ...beyond], now: NOW }).length;
+  assert.equal(result.staleCount, closable);
+  assert.equal(result.items.filter((item) => item.stale).length + 2, closable);
+  assert.match(result.instruction, /it also closes 2 not listed here/);
 });
 
 test('when the one-step close also covers unlisted applications, the agent must say so first', () => {
@@ -258,4 +273,27 @@ test('ledger close-stale fails closed and writes nothing when the skip list cann
   const result = spawnSync(process.execPath, [script, 'ledger', 'close-stale'], { env, encoding: 'utf8', input: '' });
   assert.notEqual(result.status, 0);
   assert.equal(await readFile(join(directory, 'outcomes.ndjson'), 'utf8').catch(() => ''), '');
+});
+
+test('ledger review lists due follow-ups but does not offer close-stale while the skip list is unreadable; an empty one is no skips', async (t) => {
+  const directory = await stateFixture(t);
+  await writeFile(join(directory, 'applications.ndjson'), ndjson([entry({ id: 'stale-3', submittedAt: new Date(Date.now() - 30 * DAY).toISOString() })]));
+  await writeFile(join(directory, 'assessment-skips.json'), '{"broken');
+  const env = {
+    ...process.env,
+    JOB_APPLICATION_AGENT_STATE_DIR: directory,
+    JOB_APPLICATION_AGENT_HOME: join(directory, 'home'),
+    JOB_APPLICATION_AGENT_NO_UPDATE_CHECK: '1',
+    JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(directory, 'absent-cloud.json'),
+    JOB_APPLICATION_AGENT_TELEMETRY: '0',
+  };
+  const run = (args) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', input: '' });
+  const broken = JSON.parse(run(['ledger', 'review']).stdout).followUps;
+  assert.equal(broken.dueCount, 1);
+  assert.equal(Object.hasOwn(broken, 'closeStale'), false);
+  await writeFile(join(directory, 'assessment-skips.json'), '');
+  assert.equal(JSON.parse(run(['ledger', 'review']).stdout).followUps.staleCount, 1);
+  const closed = run(['ledger', 'close-stale']);
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(JSON.parse(closed.stdout).closedCount, 1);
 });
