@@ -1,0 +1,106 @@
+name: FX rates refresh
+
+# Keeps site/lib/fx-rates.mjs (the /jobs minimum-pay filter table) from ageing past the
+# 45-day limit in site/tests/fx-rates.test.mjs, which fails every PR's CI once crossed (#424, #425).
+#
+# Monthly on the 5th (retry on the 12th): fetch the public ECB reference rates for the first business day of the
+# month (frankfurter.dev, no key, $0), rewrite the table and open a PR from
+# `automation/fx-rates-refresh`. The 5th is the earliest day that always works: with weekends and
+# TARGET holidays (1 Jan, Easter, 1 May) the first business day can be as late as the 4th.
+# The 12th run retries a failed 5th (source down, guard tripped); it leaves an open refresh PR
+# untouched when the rates are the same. It never merges or deploys; a maintainer reviews and merges the PR, then the normal site deploy runs.
+# The refresher fails closed (no PR, red run) when a currency disappears, moves more than x1.5
+# in a month, or a manual run asks for a month older than the committed FX_AS_OF.
+on:
+  schedule:
+    - cron: "41 6 5,12 * *"
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "Month to fetch (YYYY-MM). Empty = current month (UTC)."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fx-rates-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Always main, even for a manual dispatch from another branch: the refresh branch
+          # and its PR must only ever contain main + refreshed rates.
+          ref: main
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - name: Refresh FX table (public ECB reference rates)
+        env:
+          MONTH: ${{ inputs.month }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${MONTH:-}" ] && ! [[ "$MONTH" =~ ^[0-9]{4}-[0-9]{2}$ ]]; then
+            echo "::error::month must be YYYY-MM, got '$MONTH'"
+            exit 1
+          fi
+          node site/scripts/refresh-fx-rates.mjs ${MONTH:+--month=$MONTH}
+      - name: Verify the refreshed table (no dependencies needed)
+        # Bot-created PRs do not start CI, so run the FX and pay-filter tests here before opening one.
+        run: |
+          node site/scripts/refresh-fx-rates.mjs --check
+          node --test site/tests/fx-rates.test.mjs site/tests/jobs-board-query.test.mjs
+      - name: Push refresh branch and open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=automation/fx-rates-refresh
+          if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+            echo "::error::Refusing to push: checkout is not main."
+            exit 1
+          fi
+          if git diff --quiet -- site/lib/fx-rates.mjs; then
+            echo "FX table already current; no PR needed."
+            exit 0
+          fi
+          if [ -n "$(git status --porcelain | grep -v ' site/lib/fx-rates.mjs$' || true)" ]; then
+            echo "::error::Unexpected changes besides site/lib/fx-rates.mjs:"
+            git status --porcelain
+            exit 1
+          fi
+          as_of="$(sed -n "s/^export const FX_AS_OF = '\([0-9-]*\)';.*/\1/p" site/lib/fx-rates.mjs)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add site/lib/fx-rates.mjs
+          open_pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          # Leave an open PR alone when its branch already carries these rates, so the 12th retry
+          # never replaces a head the maintainer has already run CI on (or pushed to).
+          if [ -n "$open_pr" ] && git fetch --quiet origin "$branch" && git diff --quiet FETCH_HEAD -- site/lib/fx-rates.mjs; then
+            echo "Open PR #$open_pr already has the ${as_of} rates; leaving its branch alone."
+            exit 0
+          fi
+          title="chore(site): monthly FX refresh to ECB rates of ${as_of}"
+          git commit -m "$title"
+          git push --force origin "$branch"
+          if [ -z "$open_pr" ]; then
+            gh pr create --head "$branch" --base main \
+              --title "$title" \
+              --body "Automated refresh of \`site/lib/fx-rates.mjs\` (the /jobs pay-filter table) from public ECB reference rates of ${as_of} via frankfurter.dev (fx-rates-refresh workflow, #425). Only \`FX_AS_OF\` and the rate values change; the FX and pay-filter tests passed in the run. CI does not start automatically on bot-created PRs: close and reopen this PR (or push a commit) to run Validate, then merge before the 45-day limit." \
+              || { echo "::error::Could not open a PR (Actions may not be allowed to create PRs in this repo). Open one from branch $branch manually."; exit 1; }
+          else
+            gh pr edit "$open_pr" --title "$title"
+            echo "Updated open refresh PR #$open_pr to the ${as_of} rates; close and reopen it to run Validate."
+          fi

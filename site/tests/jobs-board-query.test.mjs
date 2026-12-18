@@ -87,20 +87,26 @@ test('workplace, level, role and location filters; newest posted first', () => {
 test('salary filter compares in USD at monthly rates and keeps roles without pay unless excluded', () => {
   const noPay = job();
   const dollars = job({ salary: usd(150000, 180000) });
-  const euros = job({ salary: { min: 160000, max: 175000, annualMin: 160000, annualMax: 175000, currency: 'EUR', period: 'year', label: '€160K–€175K', isEstimated: false, source: 'employer' } });
+  // Foreign bands are pinned to fixed USD values at today's table rates (~$190K EUR, ~$280K GBP),
+  // so a monthly FX refresh can never push them across the $150K/$200K thresholds below (#425).
+  const eurMax = Math.round(190000 * UNITS_PER_USD.EUR);
+  const gbpMax = Math.round(280000 * UNITS_PER_USD.GBP);
+  const euros = job({ salary: { min: eurMax - 15000, max: eurMax, annualMin: eurMax - 15000, annualMax: eurMax, currency: 'EUR', period: 'year', label: 'EUR band', isEstimated: false, source: 'employer' } });
   const hourly = job({ salary: usd(60, 90, 'hour') });
   const multi = job({ salary: { ...usd(100000, 120000), ranges: [
     { min: 100000, max: 120000, currency: 'USD', period: 'year', location: 'US', label: '$100K–$120K USD' },
-    { min: 150000, max: 210000, currency: 'GBP', period: 'year', location: 'UK', label: '£150K–£210K' },
+    { min: gbpMax - 60000, max: gbpMax, currency: 'GBP', period: 'year', location: 'UK', label: 'GBP band' },
   ] } });
   const unknownCurrency = job({ salary: { ...usd(1, 2), currency: 'XYZ', label: '1–2 XYZ' } });
   const all = [noPay, dollars, euros, hourly, multi, unknownCurrency];
 
-  assert.ok(Math.abs(toUsd(175000, 'EUR') - 175000 / UNITS_PER_USD.EUR) < 1e-6);
+  assert.ok(Math.abs(toUsd(eurMax, 'EUR') - eurMax / UNITS_PER_USD.EUR) < 1e-6);
+  assert.ok(Math.abs(usdAnnualMax(euros) - 190000) < 1, 'EUR band stays ~$190K at any table rate');
   assert.equal(toUsd(1, 'XYZ'), null);
   assert.equal(usdAnnualMax(noPay), null);
   assert.equal(Math.round(usdAnnualMax(hourly)), 90 * 2080);
-  assert.ok(usdAnnualMax(multi) > 270000, 'highest band across currencies');
+  assert.ok(Math.abs(usdAnnualMax(multi) - gbpMax / UNITS_PER_USD.GBP) < 1e-6, 'highest band across currencies is the GBP one');
+  assert.ok(Math.abs(usdAnnualMax(multi) - 280000) < 1, 'GBP band stays ~$280K at any table rate');
 
   const at150 = filterAndSortJobs(all, parseBoardQuery({ pay: '150' }), NOW);
   assert.ok(at150.includes(noPay), 'no-pay roles stay by default');

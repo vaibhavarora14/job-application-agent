@@ -57,6 +57,61 @@ export function selectRates(currencies, rates) {
   return out;
 }
 
+/**
+ * Largest month-over-month move accepted for one currency (new/old or old/new). A bigger jump
+ * is far more likely a bad source answer than a real monthly move, so the refresh fails closed.
+ */
+export const FX_MAX_MONTHLY_RATIO = 1.5;
+
+/** Throw when any new rate moved more than `maxRatio` either way from the committed one. */
+export function assertPlausibleRates(previous, next, maxRatio = FX_MAX_MONTHLY_RATIO) {
+  for (const [code, value] of Object.entries(next)) {
+    const before = previous[code];
+    if (typeof before !== 'number' || !(before > 0)) continue;
+    const ratio = value / before;
+    if (!(ratio <= maxRatio && ratio >= 1 / maxRatio)) {
+      throw new Error(`${code} moved from ${before} to ${value} (x${ratio.toFixed(3)}); refusing a jump beyond x${maxRatio}`);
+    }
+  }
+}
+
+/** Committed UNITS_PER_USD values, read from the fx-rates.mjs source (same order as the table). */
+export function tableRates(source) {
+  const match = source.match(/export const UNITS_PER_USD = Object\.freeze\(\{\r?\n([\s\S]*?)\r?\n\}\);/);
+  if (!match) throw new Error('UNITS_PER_USD table not found');
+  return Object.fromEntries([...match[1].matchAll(/^\s*([A-Z]{3}):\s*([0-9.eE+-]+),/gm)].map((m) => [m[1], Number(m[2])]));
+}
+
+/**
+ * The whole refresh for one month: fetch, keep the table's currencies, sanity-check the moves
+ * and render. Returns the new source (unchanged when already current) and the ECB date used.
+ */
+export async function refreshFxRatesSource(source, month, options = {}) {
+  const currencies = tableCurrencies(source);
+  const committed = tableRates(source);
+  // Fail closed if a committed value is in a shape tableRates cannot read (the guard would skip it).
+  if (Object.keys(committed).join() !== currencies.join()) throw new Error('fx-rates.mjs has a rate tableRates cannot read; update tableRates');
+  const asOf = source.match(/export const FX_AS_OF = '(\d{4}-\d{2}-\d{2})';/)?.[1];
+  const { date, rates } = await fetchFirstBusinessDayRates(month, options);
+  if (asOf && date < asOf) throw new Error(`refusing to move FX_AS_OF backwards from ${asOf} to ${date}`);
+  const selected = selectRates(currencies, rates);
+  assertPlausibleRates(committed, selected);
+  const next = renderFxRatesSource(source, date, selected);
+  return { date, next, changed: next !== source };
+}
+
+/**
+ * A fetch stand-in that answers from recorded frankfurter.dev bodies keyed by the requested
+ * date (`{ "2027-01-01": { amount, base, date, rates } }`), so tests and dry runs need no network.
+ */
+export function fixtureFetch(responses) {
+  return async (url) => {
+    const date = String(url).match(/\/(\d{4}-\d{2}-\d{2})\?/)?.[1];
+    const body = date && responses[date];
+    return body ? new Response(JSON.stringify(body)) : new Response('', { status: 404 });
+  };
+}
+
 /** Rewrite FX_AS_OF and the UNITS_PER_USD body in the fx-rates.mjs source, keeping everything else. */
 export function renderFxRatesSource(source, date, rates) {
   if (fxTableAgeDays(date) === null) throw new Error(`date must be a real YYYY-MM-DD date, got ${date}`);
