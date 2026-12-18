@@ -10,7 +10,7 @@ export const REQUESTS = [
 ];
 // Keep in sync with the forbidden hosted/open claims in site/tests/rendered-html.spec.mjs.
 export const FORBIDDEN_HOMEPAGE = [/HOSTED OPEN|Founding hosted open|unlock activatable|When do my 90 days|starts when we activate|still verifying|when cloud opens|when cloud access is ready|hold the founding price/i, /Hosted \+ cloud sequence|Hosted continuity|Hosted and Cloud are both|Hosted access remains coming soon|founding-price reservation for hosted/i];
-const requiredHome = ['COMING SOON', 'Founding reservation · $49', 'Reserve for $49'];
+const requiredHome = ['COMING SOON', '$49 = 3 months of Pro', 'Reserve for $49'];
 const userAgent = 'jobappagent-ops-monitor/1';
 
 async function request(fetcher, origin, method, path) {

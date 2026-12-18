@@ -57,11 +57,11 @@ const jsonLdBlocks = (html) => [...html.matchAll(/<script type="application\/ld\
 const nodes = (docs) => docs.flatMap((d) => (Array.isArray(d) ? d : d['@graph'] ?? [d]));
 let jobLinks = [];
 
-await check('home: 200, Cloud COMING SOON + $49 founding reservation, security headers', async () => {
+await check('home: 200, Cloud COMING SOON + $49 founding offer (3 months of Pro), security headers', async () => {
   const res = await get('/');
   assert.equal(res.status, 200);
   assert.match(res.body, /COMING SOON/i);
-  assert.match(res.body, /Founding reservation · \$49|\$49 reserves founding pricing/);
+  assert.match(res.body, /\$49 = 3 months of Pro/);
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   assert.match(res.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
   jsonLdBlocks(res.body);

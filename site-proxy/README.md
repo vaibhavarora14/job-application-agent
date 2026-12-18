@@ -26,5 +26,5 @@ Host-aware routing in `site/proxy.ts` rewrites `stats.jobappagent.com/` to
 `/community-view`. Founding CTA copy is shared via `FOUNDING_CTA_LABEL`
 (`Reserve for $49`) in `site/lib/payment-core.mjs` and `FoundingCheckout`.
 Post-deploy checks in `.github/workflows/deploy-site.yml` assert reservation
-copy (`Founding reservation` / `Reserve for $49`) and reject stale activate /
+copy (`$49 = 3 months of Pro` / `Reserve for $49`) and reject stale activate /
 open-hosted framing.
