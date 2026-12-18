@@ -160,6 +160,7 @@ export const SMARTRECRUITERS_ADAPTER = Object.freeze({
   matchHosts: [/(^|\.)smartrecruiters\.com$/i, /(^|\.)smartr\.me$/i],
   matchPaths: [/^\/fixtures\/smartrecruiters(?:\/|$)/i],
   submitSelectors: [
+    'oc-button[data-test^="footer"]:has-text("Submit") button',
     'oc-button[data-test^="footer"]:has-text("Submit")',
     'spl-button:has-text("Submit")',
     'button:has-text("Submit application")',
@@ -228,7 +229,10 @@ export const WORKABLE_ADAPTER = Object.freeze({
     ".g-recaptcha",
     ".cf-turnstile",
   ],
-  chromeTextPatterns: [/log in\s*\/\s*sign up/gi],
+  // Whole line (or whole visibleTexts entry) only, so "Log in / Sign up to apply"
+  // on a real wall still reads as a sign-in. Used with String#replace only: the
+  // g flag makes RegExp#test stateful, so do not call .test() on it.
+  chromeTextPatterns: [/^[ \t]*log in[ \t]*\/[ \t]*sign up[ \t]*$/gim],
   notes: [
     "Workable: click only the Submit application button (data-ui=\"apply-button\"); Cancel and Search for jobs are also submit buttons (avoidSelectors).",
     "The \"Log in / Sign up\" header is Workable's own job-seeker account; it is not a sign-in this application needs.",

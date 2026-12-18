@@ -314,14 +314,23 @@ export function decideResumeSubmit(input) {
     };
   }
 
+  // Multi-step forms (SmartRecruiters) have no Submit until the last step: a
+  // Next button is progress, not a blocker. Same action and exit code (fail safe).
+  const multiStep = Array.isArray(probe.nextSelectors) && probe.nextSelectors.length > 0;
   return {
     action: "submit_unavailable",
     exitCode: RESUME_EXIT.STILL_BLOCKED,
-    message: "No enabled submit control after re-inspect. Stay paused / update attention — do not invent success.",
+    message: multiStep
+      ? "No enabled submit control on this step. If the footer button reads Next, click it and re-probe (Submit is only on the last step); otherwise stay paused / update attention — do not invent success."
+      : "No enabled submit control after re-inspect. Stay paused / update attention — do not invent success.",
     adapterId: adapter.id,
     binding,
     probe,
     next: [
+      ...(multiStep
+        ? [`Multi-step form: if the footer button reads Next, click ${probe.nextSelectors.join(" | ")} and re-probe; Submit is only on the last step`]
+        : []),
+      ...(probe.avoidSelectors ? [`Never click: ${probe.avoidSelectors.join(" | ")}`] : []),
       "Verify the live tab is still the filled application form",
       "If fields were wiped, refill verified profile facts then re-probe",
       "If a new absolute gate appeared, record attention honestly",

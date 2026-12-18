@@ -28,12 +28,15 @@ const WORKABLE_APPLY = "https://jobappagent.com/fixtures/workable/";
 const gateOn = { APPLY_URL_GATE: "1", LIVE_APPLY: "0" };
 
 const read = (ats, name) => readFile(join(FIXTURES, ats, name), "utf8");
+/** Rough innerText: one line per element's text, like a browser snapshot. */
 const visibleText = (html) => html
-  .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
-  .replace(/<[^>]+>/g, " ")
+  .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "\n")
+  .replace(/<[^>]+>/g, "\n")
   .replace(/&[a-z]+;/gi, " ")
-  .replace(/\s+/g, " ")
-  .trim();
+  .split("\n")
+  .map((line) => line.replace(/\s+/g, " ").trim())
+  .filter(Boolean)
+  .join("\n");
 /** Opening tags of type="submit" buttons, in document order. */
 const submitButtons = (html) => [...html.matchAll(/<button\b[^>]*\btype="submit"[^>]*>([^<]*)</gi)]
   .map((m) => ({ tag: m[0], text: m[1].trim() }));
@@ -117,12 +120,21 @@ test("Workable's \"Log in / Sign up\" header is not a sign-in blocker; real chec
   for (const mode of ["pause", "resume"]) {
     assert.equal(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: text }, { mode }).blockers.includes("authentication"), false, mode);
   }
-  assert.equal(detectAbsoluteBlockers({ pageUrl: "https://apply.workable.com/acme/j/1/apply/", pageText: "Search for jobs Log in / Sign up Apply" }, { mode: "resume" }).blocked, false);
+  assert.equal(detectAbsoluteBlockers({ pageUrl: "https://apply.workable.com/acme/j/1/apply/", pageText: "Search for jobs\nLog in / Sign up\nApply" }, { mode: "resume" }).blocked, false);
+  assert.equal(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, visibleTexts: ["Search for jobs", " Log in / Sign up ", "Apply"] }, { mode: "resume" }).blocked, false);
+  // Only the whole header line is ignored: the same words inside a real wall still block.
+  for (const wall of ["Log in / Sign up to apply", "Please LOG IN/SIGN UP to continue"]) {
+    assert.deepEqual(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: `Search for jobs\n${wall}` }, { mode: "resume" }).blockers, ["authentication"], wall);
+  }
+  // The exported pattern is only used with replace, so repeated calls stay stable.
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: "Log in / Sign up" }, { mode: "resume" }).blocked, false);
+  }
   // Without the adapter the same header reads as a sign-in wall (the old behaviour).
   assert.deepEqual(detectAbsoluteBlockers({ pageUrl: "https://careers.example.org/apply", pageText: "Log in / Sign up" }, { mode: "resume" }).blockers, ["authentication"]);
   // A real sign-in or CAPTCHA on Workable still blocks.
-  assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: `${text} Please sign in to continue` }, { mode: "resume" }).blockers.includes("authentication"));
-  assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: "Log in / Sign up Complete the hCaptcha" }, { mode: "resume" }).blockers.includes("captcha"));
+  assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: `${text}\nPlease sign in to continue` }, { mode: "resume" }).blockers.includes("authentication"));
+  assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: "Log in / Sign up\nComplete the hCaptcha" }, { mode: "resume" }).blockers.includes("captcha"));
   assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, matchedBlockerSelectors: [".cf-turnstile"] }).blockers.includes("captcha"));
 });
 
@@ -140,12 +152,34 @@ test("resume on the owned fixtures: ready to submit with Next and never-click gu
   const workable = decideResumeSubmit({
     binding: binding(WORKABLE_APPLY),
     env: gateOn,
-    snapshot: { pageUrl: WORKABLE_APPLY, pageText: "Search for jobs Log in / Sign up Submit application", submitEnabled: true, leaseHeld: true },
+    snapshot: { pageUrl: WORKABLE_APPLY, pageText: "Search for jobs\nLog in / Sign up\nSubmit application", submitEnabled: true, leaseHeld: true },
   });
   assert.equal(workable.action, "ready_to_submit");
   assert.match(workable.next[0], /^Click first enabled submit control matching: button\[data-ui="apply-button"\]/);
   assert.ok(workable.next.some((line) => line.includes('application-form-cancel')));
   assert.equal(workable.next.some((line) => /^Multi-step/.test(line)), false);
+});
+
+test("resume on SmartRecruiters step 1 with no Submit yet: says click Next, stays fail-safe", () => {
+  const step1 = decideResumeSubmit({
+    binding: binding(SR_APPLY),
+    env: gateOn,
+    snapshot: { pageUrl: SR_APPLY, submitPresent: false, leaseHeld: true },
+  });
+  assert.equal(step1.action, "submit_unavailable");
+  assert.equal(step1.exitCode, RESUME_EXIT.STILL_BLOCKED);
+  assert.match(step1.message, /click it and re-probe/);
+  assert.match(step1.next[0], /^Multi-step form: if the footer button reads Next, click oc-button\[data-test="footer-next"\] button/);
+  assert.ok(step1.next.some((line) => line.startsWith("Never click: ") && line.includes("Country code")));
+  // Sites without a Next step keep the plain message.
+  const workable = decideResumeSubmit({
+    binding: binding(WORKABLE_APPLY),
+    env: gateOn,
+    snapshot: { pageUrl: WORKABLE_APPLY, submitPresent: false, leaseHeld: true },
+  });
+  assert.equal(workable.action, "submit_unavailable");
+  assert.equal(workable.next.some((line) => /^Multi-step/.test(line)), false);
+  assert.doesNotMatch(workable.message, /Next/);
 });
 
 test("fixture confirmation pages count as confirmed; the apply pages do not", async () => {
