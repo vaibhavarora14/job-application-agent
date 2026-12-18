@@ -8,7 +8,7 @@ Send only within the candidate's explicit choice: in `review-each`, stop on the 
 
 ## Round lifecycle
 
-Before starting or resuming a round with the candidate present, show any `followUps` from `updates check` and ask for outcomes (see SKILL.md, "Follow-ups at the start of a session"). In an unattended run, include the count in the summary and record nothing.
+Before starting or resuming a round with the candidate present, show any `followUps` from `updates check` and ask for outcomes (see SKILL.md, "Follow-ups at the start of a session"). In an unattended run, include the count in the summary and record nothing. Show any `newRoles` line from the same check once, without asking (see SKILL.md, "New matching jobs at the start of a session"); in an unattended run, include that line in the summary, because the check has already moved the last-run time.
 
 After `round complete`, ask the one `outcomeCheckIn` question it returns, if any (see SKILL.md, "Outcome check-in at the end of a round"). In an unattended run, list the items in the summary and record nothing.
 
