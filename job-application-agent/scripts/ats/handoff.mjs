@@ -44,9 +44,10 @@ export function handoffSiteName(ats) {
  * @returns {"sign-in" | "account-creation" | "email-verification" | "code" | "captcha" | null}
  */
 function handoffKind({ blocker, pauseKind }) {
-  if (pauseKind === "account-creation" || pauseKind === "email-verification") return pauseKind;
-  if (pauseKind === "sign-in" || pauseKind === "captcha") return pauseKind;
+  // The blocker decides whether there is a hand-off; pauseKind only refines the wording.
   if (!HANDOFF_BLOCKERS.includes(blocker)) return null;
+  if (blocker === "authentication" && pauseKind === "account-creation") return "account-creation";
+  if (blocker === "mfa" && pauseKind === "email-verification") return "email-verification";
   // A bare "mfa" blocker may be an authenticator-app code, not one the site sent.
   return { authentication: "sign-in", mfa: "code", captcha: "captcha" }[blocker];
 }

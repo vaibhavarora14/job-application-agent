@@ -445,7 +445,10 @@ const ATTENTION_ACTION_ALIASES = Object.freeze({
 });
 
 /** Workday plan pause kinds `attention add` accepts (read for the hand-off, never stored). */
-const ATTENTION_PAUSE_KINDS = new Set(['account-creation', 'sign-in', 'email-verification', 'captcha', 'legal', 'demographic']);
+const ATTENTION_PAUSE_KINDS = new Set([
+  'account-creation', 'sign-in', 'email-verification', 'captcha', 'legal', 'demographic',
+  'government-id', 'judgment', 'ambiguous-authorization', 'ambiguous-compensation',
+]);
 
 function attentionAllowedKeys() {
   return new Set([
@@ -3941,7 +3944,8 @@ async function attentionAdd(input, { notify = true, defaultRoundId, applications
         company = company || terminalPlain(match.company);
         role = role || terminalPlain(match.role ?? match.title);
         matchedChannel = match.applicationChannel ?? match.source ?? null;
-        ledgerSubmitted = match.status === 'submitted';
+        // Only a draft is certainly unsent; leaving the claim out is the safe side.
+        ledgerSubmitted = String(match.status ?? '').trim().toLowerCase() !== 'drafted';
       }
     } catch { /* best-effort context for notify only */ }
   }
@@ -3980,7 +3984,7 @@ async function attentionAdd(input, { notify = true, defaultRoundId, applications
 
   const notifyContext = { company, role, postingText };
   // #407: sign-in, code and CAPTCHA pauses carry one fixed hand-off message for the candidate.
-  // A ledger entry already marked submitted means the application was sent.
+  // A ledger entry past drafted means the application may have been sent.
   const handoff = buildHandoff({
     blocker,
     stage,
@@ -4020,7 +4024,10 @@ async function attentionAddBatch(input) {
     }
   });
   const results = [];
-  const applications = await jsonLines(join(await ensureStateDir(), 'applications.ndjson')).catch(() => []);
+  let applications = [];
+  try {
+    applications = await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
+  } catch { /* best-effort context, as in attentionAdd */ }
   for (const [index, item] of items.entries()) {
     results.push(await attentionAdd(item, { defaultRoundId: defaults[index], applications }));
   }

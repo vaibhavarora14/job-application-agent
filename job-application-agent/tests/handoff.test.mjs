@@ -44,7 +44,10 @@ test('sign-in, code and CAPTCHA hand-offs say what, where, how to resume and how
 test('other blockers keep their own wording and get no hand-off', () => {
   for (const blocker of ['legal-attestation', 'judgment', 'demographic', 'government-id', 'ambiguous-compensation', 'site-error', 'other']) {
     assert.equal(buildHandoff({ blocker, ats: 'greenhouse' }), null, blocker);
+    // pauseKind never turns another blocker into a hand-off.
+    assert.equal(buildHandoff({ blocker, pauseKind: 'captcha', ats: 'greenhouse' }), null, blocker);
   }
+  assert.equal(buildHandoff({ pauseKind: 'sign-in' }), null);
 });
 
 test('the hand-off never claims nothing was sent once Submit may have been clicked', () => {
@@ -152,11 +155,30 @@ test('attention add returns the hand-off for a CAPTCHA pause and stores no messa
   const queued = run(['attention', 'add', '--stdin'], { ...account.attention, roundId, applicationId: 'handoff-workday-account', url: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1' });
   assert.equal(queued.handoff.kind, 'account-creation');
   assert.equal(queued.handoff.message, account.handoff.message);
+  // A judgment pause from the plan (with questions) also queues as is, with no hand-off.
+  const judgment = planWorkdayFill({ ...fixtures.judgment, pageHtml: fixtures.judgment.html, profile: {} });
+  assert.equal(judgment.action, 'pause');
+  assert.equal(judgment.attention.pauseKind, 'judgment');
+  const queuedJudgment = run(['attention', 'add', '--stdin'], { ...judgment.attention, roundId, applicationId: 'handoff-workday-judgment' });
+  assert.equal('handoff' in queuedJudgment, false);
+  for (const pauseKind of ['government-id', 'judgment', 'ambiguous-authorization', 'ambiguous-compensation']) {
+    const item = run(['attention', 'add', '--stdin'], { ...base, applicationId: `handoff-kind-${pauseKind}`, stage: 'questions', blocker: 'judgment', requiredActions: ['provide-judgment'], pauseKind });
+    assert.equal('handoff' in item, false, pauseKind);
+  }
   // A ledger entry already submitted: no "nothing sent" claim, and its channel names the site.
   await writeFile(join(directory, 'applications.ndjson'), `${JSON.stringify({ id: 'handoff-sent', company: 'Acme', role: 'Engineer', status: 'submitted', applicationChannel: 'greenhouse' })}\n`, { flag: 'a' });
   const sent = run(['attention', 'add', '--stdin'], { ...base, applicationId: 'handoff-sent', blocker: 'captcha', requiredActions: ['complete-captcha'] });
   assert.match(sent.handoff.message, /^Greenhouse wants to check you're a person\./);
   assert.doesNotMatch(sent.handoff.message, /Nothing has been submitted/);
+  // Any status past drafted drops the claim; a draft keeps it.
+  await writeFile(join(directory, 'applications.ndjson'), [
+    JSON.stringify({ id: 'handoff-confirmed', company: 'Acme', role: 'Engineer', status: 'confirmed' }),
+    JSON.stringify({ id: 'handoff-draft', company: 'Acme', role: 'Engineer', status: 'drafted' }),
+  ].join('\n') + '\n', { flag: 'a' });
+  const confirmed = run(['attention', 'add', '--stdin'], { ...base, applicationId: 'handoff-confirmed', blocker: 'captcha', requiredActions: ['complete-captcha'] });
+  assert.doesNotMatch(confirmed.handoff.message, /Nothing has been submitted/);
+  const draft = run(['attention', 'add', '--stdin'], { ...base, applicationId: 'handoff-draft', blocker: 'captcha', requiredActions: ['complete-captcha'] });
+  assert.match(draft.handoff.message, /Nothing has been submitted yet\.$/);
   const stored = await readFile(join(directory, 'attention.ndjson'), 'utf8');
   assert.doesNotMatch(stored, /"handoff"|browser tab I opened|pauseKind/);
 });
