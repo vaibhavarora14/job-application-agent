@@ -46,7 +46,7 @@ test('firstJobGuide is absent after an assessment and names resume recovery befo
 
 test('formatFirstJobGuide never includes a file name, company name, or résumé body', () => {
   const text = formatFirstJobGuide(firstJobGuide('3.8.10', null, { resumeImported: false }));
-  assert.match(text, /Next: complete one first job/);
+  assert.match(text, /First run: get one job scored in this sitting\./);
   assert.match(text, /resume import --stdin/);
   assert.match(text, /https:\/\/jobappagent\.com\/jobs/);
   assert.doesNotMatch(text, /\/Users\//);

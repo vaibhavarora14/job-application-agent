@@ -164,7 +164,7 @@ export function createMcpTools({
         const activation = await activationSnapshot({ env, homeDir });
         const guide = firstJobGuide(status.installedVersion ?? version, null, activation);
         if (!guide) return 'A job has already been assessed on this machine. Keep using review-each mode: stop before Submit until the candidate approves.';
-        const text = formatFirstJobGuide(guide, { heading: 'No job has been assessed yet. Next: complete one first job in review-each.' });
+        const text = formatFirstJobGuide(guide, { heading: 'No job has been assessed yet. Get one job scored in this sitting.' });
         return status.installed === true ? text : `JobAppAgent is not installed on this machine. Ask the candidate to run: ${INSTALL_COMMAND}\n\n${text}`;
       },
     },
