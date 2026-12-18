@@ -295,3 +295,58 @@ for (const stream of ['delivery', 'discovery']) {
     assert.equal(stored.records[0].value.evidence, [first, competing][successfulIndex].evidence);
   });
 }
+
+// hosted#73: whole-stream reads are memoised per isolate, keyed by stream_stats.
+const FULL_STREAM_READ = /SELECT r\.sequence, r\.payload_json FROM records r WHERE r\.stream = \?/;
+
+function countFullStreamReads(env, onRead = () => {}) {
+  const reads = [];
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!FULL_STREAM_READ.test(sql)) return statement;
+    const bind = statement.bind.bind(statement);
+    statement.bind = (...values) => { reads.push(values[0]); onRead(values[0]); return bind(...values); };
+    return statement;
+  };
+  return reads;
+}
+
+sqliteTest('accounting validation reuses unchanged whole-stream reads instead of re-reading D1', async () => {
+  const env = await setup();
+  await seedApplication(env, { failed: false });
+  const reads = countFullStreamReads(env);
+  const orphan = (id) => worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: envelope(failure({ id, attemptId: 'unknown-attempt' })) }), env);
+  assert.equal((await orphan('orphan-1')).status, 400);
+  assert.deepEqual(reads.sort(), ['applications', 'delivery']);
+  reads.length = 0;
+  assert.equal((await orphan('orphan-2')).status, 400);
+  assert.deepEqual(reads, [], 'unchanged streams must not be read again');
+  // An append changes the delivery version only; applications stays memoised.
+  assert.equal((await worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: envelope(failure()) }), env)).status, 201);
+  reads.length = 0;
+  assert.equal((await orphan('orphan-3')).status, 400);
+  assert.deepEqual(reads, ['delivery']);
+});
+
+sqliteTest('stream memo never files a concurrent append under the older version, so a later correction is seen', async () => {
+  const env = { ...(await setup()), STATE_ADMIN_TOKEN: 'admin-token-with-sufficient-length-aaaa' };
+  await seedApplication(env, { failed: false });
+  const app2 = { id: 'app2', source: 'email', company: 'Example', role: 'Engineer', url: canonicalUrl, status: 'submitted', submittedAt: new Date().toISOString() };
+  let injected = false;
+  countFullStreamReads(env, (stream) => {
+    // Lands after streamValues read stream_stats (1 visible row) but before it reads the rows.
+    if (stream !== 'applications' || injected) return;
+    injected = true;
+    const now = new Date().toISOString();
+    env.DB.database.prepare('INSERT INTO records (stream, record_key, idempotency_key, payload_json, occurred_at, received_at, client_id, provenance) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('applications', 'app2', 'app2', JSON.stringify(app2), now, now, 'client-mac', 'synthetic-test');
+  });
+  const forApp2 = (id) => envelope(failure({ id, applicationId: 'app2', attemptId: 'initial:app2' }));
+  assert.equal((await worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: forApp2('app2-failure-1') }), env)).status, 201);
+  const { sequence } = await env.DB.prepare("SELECT sequence FROM records WHERE stream = 'applications' AND record_key = 'app2'").first();
+  const corrected = await worker.fetch(request('/v2/admin/record-corrections', { method: 'POST', token: 'admin-token-with-sufficient-length-aaaa', body: { records: [{ sequence, reason: 'test-fixture' }] } }), env);
+  assert.equal(corrected.status, 201);
+  // stream_stats is back to the pre-append (count, latest) pair; the memo must not answer with app2.
+  assert.equal((await worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: forApp2('app2-failure-2') }), env)).status, 400);
+});

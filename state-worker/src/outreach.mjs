@@ -2,8 +2,15 @@ import { initialOutreach, mutateOutreach, readOutreach, OUTREACH_TABLES } from '
 import { stableJson } from '../../job-application-agent/scripts/application-accounting.mjs';
 import { createHash } from 'node:crypto';
 
+// Migrations only add tables, so once outreach_meta exists for a D1 binding it stays.
+// Remembering that skips a sqlite_master scan (~45 rows read) on every request (hosted#73).
+const outreachReady = new WeakSet();
 export async function outreachAvailable(db) {
-  return Boolean(await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'outreach_meta'").first());
+  const memoable = db !== null && typeof db === 'object';
+  if (memoable && outreachReady.has(db)) return true;
+  const available = Boolean(await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'outreach_meta'").first());
+  if (available && memoable) outreachReady.add(db);
+  return available;
 }
 export async function loadOutreach(db) {
   const fresh = initialOutreach();

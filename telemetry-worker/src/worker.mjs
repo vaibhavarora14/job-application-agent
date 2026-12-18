@@ -758,7 +758,8 @@ async function listJobs(request, env) {
     if (lastGood) return lastGood;
     // LIVE_JOBS_SNAPSHOT is refreshed by cron and contains the same published,
     // reviewed rows; it can serve this older page API without touching D1.
-    const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT);
+    // Any age is acceptable here: D1 already failed, and the alternative is a 503.
+    const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT, Date.now(), { allowStale: true });
     if (snapshot) {
       const page = pageSnapshot(snapshot, query);
       const jobs = page.jobs.map(({ livenessStatus, lastCheckedAt, closedAt, ...job }) => job);
@@ -815,7 +816,25 @@ async function listLiveJobs(request, env, ctx) {
     }
     return resultResponse;
   } catch {
-    return (await lastGoodJobResponse(request, cache)) ?? response({ error: 'jobs_unavailable' }, 503);
+    const lastGood = await lastGoodJobResponse(request, cache);
+    if (lastGood) return lastGood;
+    // Fresh isolate and D1 failing (e.g. the free-tier daily row-read limit, hosted#73):
+    // an older KV snapshot keeps /jobs populated. Never cached, so the next healthy
+    // request serves current data.
+    const stale = await readSnapshot(env.LIVE_JOBS_SNAPSHOT, Date.now(), { allowStale: true });
+    if (stale) {
+      const page = pageSnapshot(stale, query);
+      const fallback = response({
+        version: 1,
+        jobs: page.jobs,
+        nextCursor: page.hasMore ? encodeJobCursor(page.jobs.at(-1)) : null,
+        meta: { newestLastCheckedAt: stale.newestLastCheckedAt ?? null },
+      }, 200, 'no-store');
+      fallback.headers.set('x-last-good', '1');
+      fallback.headers.set('x-live-jobs-source', 'snapshot-stale');
+      return fallback;
+    }
+    return response({ error: 'jobs_unavailable' }, 503);
   }
 }
 
