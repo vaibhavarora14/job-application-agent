@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import worker, { sha256Hex } from '../src/worker.mjs';
+import worker, { resetStreamValuesMemo, sha256Hex } from '../src/worker.mjs';
 import { deliveryProjection } from '../../job-application-agent/scripts/application-accounting.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 import { createMemoryR2 } from './r2-mock.mjs';
@@ -359,4 +359,50 @@ sqliteTest('a database without stream_stats (before migration 0004) is read ever
   assert.equal((await orphan('orphan-1')).status, 400);
   assert.equal((await orphan('orphan-2')).status, 400);
   assert.deepEqual(reads.sort(), ['applications', 'applications', 'delivery', 'delivery']);
+});
+
+// #436: the per-binding memo cap (8M chars in production) is injectable for tests.
+async function streamChars(env) {
+  const rows = (await env.DB.prepare('SELECT stream, SUM(LENGTH(payload_json)) AS chars FROM records GROUP BY stream').all()).results;
+  return Object.fromEntries(rows.map(row => [row.stream, Number(row.chars)]));
+}
+
+sqliteTest('a stream larger than the per-binding memo cap is never memoised and evicts nothing', async () => {
+  const env = await setup();
+  await seedApplication(env, { failed: true });
+  const chars = await streamChars(env);
+  resetStreamValuesMemo({ maxChars: Math.min(chars.applications, chars.delivery) - 1 });
+  try {
+    const reads = countFullStreamReads(env);
+    const orphan = (id) => worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: envelope(failure({ id, attemptId: 'unknown-attempt' })) }), env);
+    assert.equal((await orphan('orphan-1')).status, 400);
+    assert.equal((await orphan('orphan-2')).status, 400);
+    assert.deepEqual(reads.sort(), ['applications', 'applications', 'delivery', 'delivery']);
+  } finally { resetStreamValuesMemo(); }
+});
+
+sqliteTest('streams that fit the cap alone but not together evict each other instead of exceeding it', async () => {
+  const env = await setup();
+  await seedApplication(env, { failed: true });
+  const chars = await streamChars(env);
+  assert.ok(chars.applications > 0 && chars.delivery > 0);
+  resetStreamValuesMemo({ maxChars: chars.applications + chars.delivery - 1 });
+  try {
+    const reads = countFullStreamReads(env);
+    const orphan = (id) => worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: envelope(failure({ id, attemptId: 'unknown-attempt' })) }), env);
+    assert.equal((await orphan('orphan-1')).status, 400);
+    assert.equal(reads.length, 2);
+    const [first] = reads;
+    reads.length = 0;
+    // Storing the second stream cleared the first, so the first is read again first
+    // (and storing it in turn clears the second: the memo never holds over the cap).
+    assert.equal((await orphan('orphan-2')).status, 400);
+    assert.equal(reads[0], first);
+    // One char more and both fit: nothing is read again.
+    resetStreamValuesMemo({ maxChars: chars.applications + chars.delivery });
+    assert.equal((await orphan('orphan-3')).status, 400);
+    reads.length = 0;
+    assert.equal((await orphan('orphan-4')).status, 400);
+    assert.deepEqual(reads, []);
+  } finally { resetStreamValuesMemo(); }
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { outreachD1 as createMemoryD1 } from './outreach-d1-helper.mjs';
-import { cloudOutreachMutation, loadOutreach, loadOutreachHistory } from '../src/outreach.mjs';
+import { cloudOutreachMutation, loadOutreach, loadOutreachHistory, outreachAvailable, resetOutreachMemo } from '../src/outreach.mjs';
 import { fixture, assessment, handoff } from '../../job-application-agent/tests/fixtures/outreach.mjs';
 import { OUTREACH_SCHEMA, withLocalOutreach } from '../../job-application-agent/scripts/outreach-store.mjs';
 import { mutateOutreach, readOutreach } from '../../job-application-agent/scripts/outreach-domain.mjs';
@@ -172,4 +172,78 @@ test('a linked outcome written during handoff invalidates the batch and rechecks
   } };
   await assert.rejects(cloudOutreachMutation(racingDatabase, 'handoff', handoff(), linkedContext), /hiring outcome/);
   assert.deepEqual((await loadOutreach(DB)).reservations, {});
+});
+
+// #436: per-binding memos must cut D1 reads without ever serving changed state.
+function countingDb(db, pattern) {
+  const seen = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql) => { if (pattern.test(sql)) seen.push(sql); return prepare(sql); };
+  return seen;
+}
+
+test('the outreach_meta check runs once per binding, and on every call while the table is absent', async () => {
+  const base = await readFile(new URL('../migrations/0001_private_state.sql', import.meta.url), 'utf8');
+  const bare = createMemoryD1(base);
+  const bareChecks = countingDb(bare, /sqlite_master/);
+  assert.equal(await outreachAvailable(bare), false);
+  assert.equal(await outreachAvailable(bare), false);
+  assert.equal(bareChecks.length, 2, 'absent table is re-checked every call');
+  await bare.exec(OUTREACH_SCHEMA);
+  assert.equal(await outreachAvailable(bare), true);
+  assert.equal(await outreachAvailable(bare), true);
+  assert.equal(bareChecks.length, 3, 'present table is checked once, then remembered');
+  const other = createMemoryD1(base + OUTREACH_SCHEMA);
+  const otherChecks = countingDb(other, /sqlite_master/);
+  assert.equal(await outreachAvailable(other), true);
+  assert.equal(await outreachAvailable(other), true);
+  assert.equal(otherChecks.length, 1, 'memo is per binding');
+});
+
+test('full outreach loads are memoised by revision and re-read after every mutation', async () => {
+  resetOutreachMemo();
+  const db = createMemoryD1(OUTREACH_SCHEMA);
+  const tableReads = countingDb(db, /^SELECT id, payload_json FROM outreach_/);
+  const run = (action, input) => cloudOutreachMutation(db, action, input, context);
+  await run('policy-enable', { operationId: 'enable', timezone: 'UTC' });
+  await run('assess', assessment('first'));
+  tableReads.length = 0;
+  const first = await loadOutreach(db);
+  assert.ok(tableReads.length > 0, 'revision changed since the last load: tables are read');
+  tableReads.length = 0;
+  const second = await loadOutreach(db);
+  assert.equal(tableReads.length, 0, 'unchanged revision: no table is read again');
+  assert.deepEqual(second, first);
+  // Callers get independent copies, so a caller mutating one never alters the memo.
+  second.opportunities.injected = { id: 'injected' };
+  assert.equal(Object.hasOwn((await loadOutreach(db)).opportunities, 'injected'), false);
+  await run('draft', { operationId: 'draft-first', id: 'first', text: 'Hello', claimRefs: [], purpose: 'initial' });
+  tableReads.length = 0;
+  const third = await loadOutreach(db);
+  assert.ok(tableReads.length > 0, 'a mutation bumps the revision, so the next load reads D1');
+  assert.equal(third.meta.revision, first.meta.revision + 1);
+  assert.equal(readOutreach(third, 'show', { id: 'first' }, now).content.drafts.length, 1);
+});
+
+test('an outreach load that races a write is not memoised under the older revision', async () => {
+  resetOutreachMemo();
+  const db = createMemoryD1(OUTREACH_SCHEMA);
+  await cloudOutreachMutation(db, 'policy-enable', { operationId: 'enable', timezone: 'UTC' }, context);
+  const prepare = db.prepare.bind(db);
+  let raced = false;
+  db.prepare = (sql) => {
+    // Lands after loadOutreach read the revision but before it read the tables.
+    if (!raced && /^SELECT id, payload_json FROM outreach_opportunities/.test(sql)) {
+      raced = true;
+      db.prepare = prepare;
+      return { all: async () => { await cloudOutreachMutation(db, 'assess', assessment('raced'), context); return prepare(sql).all(); } };
+    }
+    return prepare(sql);
+  };
+  const state = await loadOutreach(db);
+  assert.ok(raced);
+  assert.ok(Object.values(state.opportunities).length >= 1);
+  const again = await loadOutreach(db);
+  assert.deepEqual(again, await (async () => { resetOutreachMemo(); return loadOutreach(db); })());
+  assert.equal(again.meta.revision, state.meta.revision);
 });
