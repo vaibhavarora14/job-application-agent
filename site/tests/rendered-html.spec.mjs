@@ -106,7 +106,7 @@ test("server-renders human-readable privacy and terms pages", async () => {
   assert.match(privacyHtml, /Cloud waitlist/);
   assert.match(privacyHtml, /Unconfirmed sign-ups are deleted after 7 days\./);
   // #421: the waitlist keeps link-expiry timestamps and resends only on request.
-  assert.match(privacyHtml, /timestamps for sign-up, confirmation and link expiry/);
+  assert.match(privacyHtml, /timestamps for sign-up, the last confirmation email, confirmation and link expiry/);
   assert.match(privacyHtml, /a confirmation email \(sent again only if you ask\)/);
   assert.match(privacyHtml, /mailto:founders@jobappagent\.com/);
   assert.match(privacyHtml, /cloud\.google\.com\/terms\/service-terms/);
@@ -124,6 +124,8 @@ test("homepage waitlist note and labelled pricing group (#421)", async () => {
   // The waitlist error is read through the field's aria-describedby, not also as an alert.
   const form = await (await import("node:fs/promises")).readFile(new URL("../app/components/WaitlistForm.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(form, /waitlist-error" role="alert"/);
+  // Enter in the field keeps focus there, so a live region speaks the error instead.
+  assert.match(form, /<p className="visually-hidden" role="alert">\{announcement\}<\/p>/);
   assert.match(form, /aria-describedby=\{error \? errorId : undefined\}/);
 });
 

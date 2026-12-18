@@ -14,6 +14,9 @@ export function WaitlistForm() {
   const [email, setEmail] = useState("");
   const [trap, setTrap] = useState("");
   const [error, setError] = useState("");
+  // Spoken only when focus is already on the field (Enter in the field): there the
+  // field's aria-describedby is not read again, so this live region says it once.
+  const [announcement, setAnnouncement] = useState("");
   const [busy, setBusy] = useState(false);
   const analytics = useLandingAnalytics();
   const fieldId = useId();
@@ -22,17 +25,18 @@ export function WaitlistForm() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   /**
-   * Show an error and put focus on the field. The field's aria-describedby reads the
-   * error once on focus; the message has no role="alert", so it is not announced twice.
-   * Blur first when the field already has focus, so the focus (and the message) is announced.
+   * Show an error once for screen readers. When focus is elsewhere (a click on the
+   * button, which is disabled while sending), focus moves to the field and its
+   * aria-describedby reads the error. When the field already has focus, focus does
+   * not move, so the live region speaks it instead. Never both.
    */
   function showError(message: string) {
+    const fieldHasFocus = document.activeElement === inputRef.current;
     setError(message);
+    setAnnouncement("");
     requestAnimationFrame(() => {
-      const input = inputRef.current;
-      if (!input) return;
-      if (document.activeElement === input) input.blur();
-      input.focus();
+      if (fieldHasFocus && document.activeElement === inputRef.current) setAnnouncement(message);
+      else inputRef.current?.focus();
     });
   }
 
@@ -92,11 +96,12 @@ export function WaitlistForm() {
       maxLength={254}
       aria-invalid={error ? true : undefined}
       aria-describedby={error ? errorId : undefined}
-      onChange={(event) => { setEmail(event.target.value); if (error) setError(""); }}
+      onChange={(event) => { setEmail(event.target.value); if (error) { setError(""); setAnnouncement(""); } }}
     />
     {/* Honeypot for bots; hidden from people and assistive tech. */}
     <input className="waitlist-trap" type="text" name="hp_extra" tabIndex={-1} autoComplete="new-password" aria-hidden="true" value={trap} onChange={(event) => setTrap(event.target.value)} />
     <button className="button" type="submit" disabled={busy}>{busy ? "Joining…" : "Join the free waitlist"}</button>
     {error ? <p id={errorId} className="waitlist-error">{error}</p> : null}
+    <p className="visually-hidden" role="alert">{announcement}</p>
   </form></>;
 }

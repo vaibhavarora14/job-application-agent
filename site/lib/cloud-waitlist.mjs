@@ -230,8 +230,9 @@ export async function joinWaitlist(store, mailer, input) {
   if (existing && input.now < nextResendAt(existing)) return { ok: true, state: "pending" };
 
   const nowIso = new Date(input.now).toISOString();
-  const createdAt = existing?.createdAt || nowIso;
-  // A resent link never outlives the row: it expires no later than the 7-day purge.
+  const createdAt = existing && Number.isFinite(Date.parse(existing.createdAt)) ? existing.createdAt : nowIso;
+  // A resent link never outlives the row: it expires no later than the 7-day purge,
+  // so a first resend late in the week gets a link that lasts only until then.
   const confirmExpiresAt = Math.min(input.now + CONFIRM_TTL_MS, Date.parse(createdAt) + PENDING_RETENTION_MS);
   const confirmToken = newAlertToken();
   const row = {

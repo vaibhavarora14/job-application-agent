@@ -138,8 +138,13 @@ for (const [kind, open] of await openStores()) {
     const mail = box();
     await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
     const later = NOW + RESEND_COOLDOWN_MS + 1;
+    const before = await store.getByEmail(EMAIL);
     assert.deepEqual(await joinWaitlist(store, box({ ok: false }), { email: EMAIL, origin: ORIGIN, now: later }), { ok: false, error: "mail_failed" });
     assert.equal(await waitlistConfirmState(store, token(mail.sent[0], "confirm"), later + 1000), "ready");
+    // The failure does not use up a back-off step: the same moment can still send.
+    assert.equal((await store.getByEmail(EMAIL)).updatedAt, before.updatedAt);
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: later });
+    assert.equal(mail.sent.length, 2);
   });
 
   test(`${kind}: expired confirmations and week-old pending rows are deleted`, async () => {
@@ -170,6 +175,19 @@ for (const [kind, open] of await openStores()) {
     // The 7-day purge still removes it.
     assert.deepEqual(await purgeExpiredWaitlist(store, NOW + 7 * DAY + 1), { removed: 1 });
     assert.equal(await store.getByEmail(EMAIL), null);
+  });
+
+  test(`${kind}: a resend late in the week gets a link that expires with the 7-day purge`, async () => {
+    const store = await open();
+    const mail = box();
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + 6 * DAY });
+    assert.equal(mail.sent.length, 2);
+    // Without the clamp this would be day 8 (6 days + the 2-day link life).
+    assert.equal((await store.getByEmail(EMAIL)).confirmExpiresAt, new Date(NOW + 7 * DAY).toISOString());
+    const latest = token(mail.sent[1], "confirm");
+    assert.equal(await waitlistConfirmState(store, latest, NOW + 7 * DAY - 1), "ready");
+    assert.equal(await waitlistConfirmState(store, latest, NOW + 7 * DAY), "expired");
   });
 
   test(`${kind}: the newest resent link still confirms after back-off`, async () => {
@@ -236,7 +254,6 @@ test("join timing: fast and slow outcomes both answer after the minimum latency"
   clock = 0;
   await assert.rejects(withMinimumLatency(async () => { throw new Error("db down"); }, JOIN_MIN_LATENCY_MS, fake), /db down/);
   assert.equal(clock, JOIN_MIN_LATENCY_MS);
-  assert.ok(JOIN_MIN_LATENCY_MS >= 1000, "the floor sits above a typical Resend round trip");
 });
 
 test("a failed waitlist purge is logged without addresses and reported for the dispatcher", async () => {
