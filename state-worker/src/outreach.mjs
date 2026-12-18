@@ -12,15 +12,49 @@ export async function outreachAvailable(db) {
   if (available && memoable) outreachReady.add(db);
   return available;
 }
+/**
+ * Full outreach loads read every row of every outreach table (outreach_events and
+ * outreach_operations alone were ~39k rows in one busy hour on 18 Dec, #436). Memoise
+ * the tables per isolate and D1 binding, keyed by outreach_meta's revision.
+ *
+ * Soundness: every write to an outreach table goes through cloudOutreachMutation, which
+ * changes the rows and bumps outreach_meta.revision in one transactional batch guarded
+ * by the old revision, so equal revision (and meta payload) means equal tables. An entry
+ * is stored only when the revision was unchanged across the whole read (the same check
+ * loadOutreach already uses for consistency). Entries also expire after
+ * OUTREACH_MEMO_TTL_MS and hold JSON text that is parsed per call, so callers never
+ * share mutable objects. restoreBackup writes outreach only into an empty destination,
+ * which has no meta row and so no memo entry. After any manual edit of outreach tables,
+ * redeploy the Worker to drop every isolate's memo.
+ */
+const OUTREACH_MEMO_TTL_MS = 5 * 60 * 1000;
+const OUTREACH_MEMO_MAX_CHARS = 4 * 1024 * 1024;
+/** @type {WeakMap<object, { at: number, revision: number, meta: string, tables: string }>} */
+let outreachMemo = new WeakMap();
+/** Test hook: drop memoised outreach state. */
+export function resetOutreachMemo() { outreachMemo = new WeakMap(); }
+
 export async function loadOutreach(db) {
   const fresh = initialOutreach();
   await db.prepare('INSERT OR IGNORE INTO outreach_meta (id, revision, payload_json) VALUES (1, 0, ?)').bind(JSON.stringify(fresh.meta)).run();
+  const memoable = db !== null && typeof db === 'object';
   for (let retry = 0; retry < 5; retry++) {
     const before = await db.prepare('SELECT revision, payload_json FROM outreach_meta WHERE id = 1').first();
-    const state = { meta: JSON.parse(before.payload_json) };
-    for (const table of OUTREACH_TABLES) state[table] = Object.fromEntries((await db.prepare(`SELECT id, payload_json FROM outreach_${table}`).all()).results.map(r => [r.id, JSON.parse(r.payload_json)]));
+    const memo = memoable ? outreachMemo.get(db) : undefined;
+    if (memo && Date.now() - memo.at < OUTREACH_MEMO_TTL_MS && memo.revision === before.revision && memo.meta === before.payload_json) {
+      return { meta: JSON.parse(before.payload_json), ...JSON.parse(memo.tables) };
+    }
+    const tables = {};
+    for (const table of OUTREACH_TABLES) tables[table] = Object.fromEntries((await db.prepare(`SELECT id, payload_json FROM outreach_${table}`).all()).results.map(r => [r.id, JSON.parse(r.payload_json)]));
     const after = await db.prepare('SELECT revision FROM outreach_meta WHERE id = 1').first();
-    if (before.revision === after.revision) return state;
+    if (before.revision === after.revision) {
+      if (memoable) {
+        const text = JSON.stringify(tables);
+        if (text.length <= OUTREACH_MEMO_MAX_CHARS) outreachMemo.set(db, { at: Date.now(), revision: before.revision, meta: before.payload_json, tables: text });
+        else outreachMemo.delete(db);
+      }
+      return { meta: JSON.parse(before.payload_json), ...tables };
+    }
   }
   throw new Error('Outreach changed concurrently; retry read');
 }

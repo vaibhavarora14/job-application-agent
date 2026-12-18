@@ -6,7 +6,7 @@
  * Prints counts only. Never prints emails, tokens, or the cron secret.
  */
 import { planDigest } from "../lib/job-alerts.mjs";
-import { collectLiveJobs } from "../lib/job-alerts-jobs.mjs";
+import { collectLiveJobs, StaleLiveJobsError } from "../lib/job-alerts-jobs.mjs";
 import { loadJobsBoard } from "../lib/load-jobs-board.mjs";
 import { waitlistPurgeWarning } from "../lib/cloud-waitlist.mjs";
 
@@ -100,6 +100,13 @@ try {
   console.log(JSON.stringify(counts));
   if (counts.failed > 0) process.exit(1);
 } catch (error) {
+  if (error instanceof StaleLiveJobsError) {
+    // D1 is failing and the relay served an old board (#436). Nothing was advanced or
+    // sent; the next healthy run delivers by watermark, so a deferral loses no match.
+    console.log("::warning::job alerts deferred: live jobs feed is a stale fallback");
+    console.log(JSON.stringify({ ...counts, deferred: true }));
+    process.exit(0);
+  }
   console.error(error instanceof Error ? error.message : "job alerts failed");
   process.exit(1);
 }
