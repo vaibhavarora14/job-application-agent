@@ -22,7 +22,7 @@ export default async function LeaveWaitlistPage({ searchParams }: Props) {
         {params.error === "retry" ? (
           <>
             <h1>Something went wrong.</h1>
-            <p>Your email is still on the list. Open the link in your email again to retry.</p>
+            <p>Your email is still on the list. Open the link in your email again to retry. <Link href="/">Back to JobAppAgent</Link></p>
           </>
         ) : isWaitlistToken(token) ? (
           <>

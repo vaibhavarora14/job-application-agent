@@ -12,7 +12,7 @@ function pricingRequest(path, { host = "jobappagent.com", method = "GET" } = {})
   return new Request(`${WORKER_ORIGIN}${path}`, { method, headers: { "x-forwarded-host": host } });
 }
 
-test("/pricing and /pricing/ permanently redirect to the Cloud founding reservation", () => {
+test("/pricing and /pricing/ permanently redirect to the homepage Cloud section", () => {
   for (const path of ["/pricing", "/pricing/"]) {
     for (const method of ["GET", "HEAD"]) {
       const response = pricingRedirect(pricingRequest(path, { method }));

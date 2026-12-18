@@ -13,10 +13,20 @@ import {
   newAlertToken,
   normalizeAlertEmail,
 } from "./job-alerts.mjs";
+import { redactLogDetail } from "./log-redaction.mjs";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /** A pending sign-up gets at most one confirmation email per window. */
 export const RESEND_COOLDOWN_MS = 10 * 60 * 1000;
+/**
+ * Each wait before another confirmation email is at least this many times the
+ * time between sign-up and the last email. With a 10-minute first wait and a
+ * 7-day life for an unconfirmed row, a pending row gets at most 3 resends
+ * (10 min, ~2 h, ~20 h after sign-up), using only the timestamps we already keep.
+ */
+export const RESEND_BACKOFF_FACTOR = 10;
+/** Every accepted join answers in at least this long, so the timing does not show who got an email. */
+export const JOIN_MIN_LATENCY_MS = 1200;
 const SANS = "'DM Sans', system-ui, sans-serif";
 
 export const WAITLIST_SCHEMA = Object.freeze([
@@ -74,10 +84,13 @@ export function createSqlWaitlistStore(db) {
         row.confirmExpiresAt, row.createdAt, row.confirmedAt, row.updatedAt,
       ]);
     },
-    /** Compare-and-set on the current confirm hash, so only one of several simultaneous requests wins. */
+    /**
+     * Compare-and-set on the current confirm hash, so only one of several simultaneous requests wins.
+     * created_at is never rewritten, so a re-requested row is still purged 7 days after sign-up.
+     */
     async replacePending(row, expectedHash) {
-      return await changes("UPDATE cloud_waitlist SET status = 'pending', confirm_token_hash = ?, confirm_expires_at = ?, created_at = ?, confirmed_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND confirm_token_hash = ?", [
-        row.confirmTokenHash, row.confirmExpiresAt, row.createdAt, row.updatedAt, row.id, expectedHash,
+      return await changes("UPDATE cloud_waitlist SET status = 'pending', confirm_token_hash = ?, confirm_expires_at = ?, confirmed_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND confirm_token_hash = ?", [
+        row.confirmTokenHash, row.confirmExpiresAt, row.updatedAt, row.id, expectedHash,
       ]) === 1;
     },
     async activate(id, confirmTokenHash, confirmedAt) {
@@ -104,7 +117,7 @@ export function createMemoryWaitlistStore() {
     async replacePending(row, expectedHash) {
       const existing = rows.get(row.id);
       if (!existing || existing.status !== "pending" || existing.confirmTokenHash !== expectedHash) return false;
-      rows.set(row.id, { ...existing, ...row, status: "pending", confirmedAt: null });
+      rows.set(row.id, { ...existing, ...row, status: "pending", confirmedAt: null, createdAt: existing.createdAt });
       return true;
     },
     async activate(id, confirmTokenHash, confirmedAt) {
@@ -157,6 +170,46 @@ export function renderWaitlistConfirmEmail(input) {
 }
 
 /**
+ * When a pending row may get its next confirmation email: 10 minutes after the
+ * first one, then a wait 10 times the time from sign-up to the last email.
+ * @param {{ createdAt: string, updatedAt: string }} row
+ */
+export function nextResendAt(row) {
+  const created = Date.parse(row.createdAt);
+  const lastSent = Date.parse(row.updatedAt);
+  if (!Number.isFinite(created) || !Number.isFinite(lastSent)) return lastSent + RESEND_COOLDOWN_MS;
+  return lastSent + Math.max(RESEND_COOLDOWN_MS, RESEND_BACKOFF_FACTOR * (lastSent - created));
+}
+
+/**
+ * Run a join and answer no sooner than `minMs` after it started, whatever the
+ * outcome, so a new or re-sent address and a confirmed or cooling-down one look
+ * the same from outside. A failure is delayed too, then thrown again.
+ * @template T
+ * @param {() => Promise<T>} task
+ * @param {number} [minMs]
+ * @param {{ now?: () => number, sleep?: (ms: number) => Promise<void> }} [clock]
+ * @returns {Promise<T>}
+ */
+export async function withMinimumLatency(task, minMs = JOIN_MIN_LATENCY_MS, clock = {}) {
+  const now = clock.now ?? Date.now;
+  const sleep = clock.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  const started = now();
+  const pad = async () => {
+    const left = minMs - (now() - started);
+    if (left > 0) await sleep(left);
+  };
+  try {
+    const result = await task();
+    await pad();
+    return result;
+  } catch (error) {
+    await pad();
+    throw error;
+  }
+}
+
+/**
  * @param {ReturnType<typeof createSqlWaitlistStore>} store
  * @param {{ enabled: boolean, send: Function }} mailer
  * @param {{ email: unknown, trap?: unknown, origin: string, now: number }} input
@@ -176,9 +229,16 @@ export async function joinWaitlist(store, mailer, input) {
   // Already confirmed: same answer, no email.
   if (existing?.status === "active") return { ok: true, state: "pending" };
   // Pending and emailed recently: same answer, no new email, so the form cannot flood an inbox.
-  if (existing && input.now - Date.parse(existing.updatedAt) < RESEND_COOLDOWN_MS) return { ok: true, state: "pending" };
+  // Accepted trade-off of the 3-resend cap: someone who used all three and let the last link
+  // expire gets no new email until the 7-day purge, unless they open the expired link (which
+  // deletes the row so they can join again at once).
+  if (existing && input.now < nextResendAt(existing)) return { ok: true, state: "pending" };
 
   const nowIso = new Date(input.now).toISOString();
+  const createdAt = existing && Number.isFinite(Date.parse(existing.createdAt)) ? existing.createdAt : nowIso;
+  // A resent link never outlives the row: it expires no later than the 7-day purge,
+  // so a first resend late in the week gets a link that lasts only until then.
+  const confirmExpiresAt = Math.min(input.now + CONFIRM_TTL_MS, Date.parse(createdAt) + PENDING_RETENTION_MS);
   const confirmToken = newAlertToken();
   const row = {
     id: existing?.id || crypto.randomUUID(),
@@ -186,8 +246,8 @@ export async function joinWaitlist(store, mailer, input) {
     status: "pending",
     confirmTokenHash: await hashAlertToken(confirmToken),
     unsubscribeToken: existing?.unsubscribeToken || newAlertToken(),
-    confirmExpiresAt: new Date(input.now + CONFIRM_TTL_MS).toISOString(),
-    createdAt: nowIso,
+    confirmExpiresAt: new Date(confirmExpiresAt).toISOString(),
+    createdAt,
     confirmedAt: null,
     updatedAt: nowIso,
   };
@@ -244,6 +304,39 @@ export async function leaveWaitlist(store, token) {
 /** Daily purge (job-alerts cron): drop unconfirmed sign-ups older than 7 days. */
 export async function purgeExpiredWaitlist(store, now) {
   return { removed: await store.deleteExpiredPending(new Date(now - PENDING_RETENTION_MS).toISOString()) };
+}
+
+/**
+ * The cron's waitlist step. Never throws, so a waitlist problem cannot block the
+ * job-alert digest, but a failure is logged (scrubbed of email addresses) and
+ * reported as `{ error }` so the dispatcher can raise a warning: the privacy page
+ * promises unconfirmed sign-ups are deleted after 7 days.
+ * @param {() => Promise<{ store: any, ready?: Promise<unknown> }>} open
+ * @param {number} now
+ * @param {{ error?: Function }} [logger]
+ */
+export async function runWaitlistPurge(open, now, logger = console) {
+  try {
+    const runtime = await open();
+    await runtime.ready;
+    return await purgeExpiredWaitlist(runtime.store, now);
+  } catch (error) {
+    const detail = redactLogDetail(error instanceof Error ? `${error.name}: ${error.message}` : "unknown");
+    logger.error?.(`[cloud-waitlist] purge failed: ${detail}`);
+    return { error: "purge_failed" };
+  }
+}
+
+/**
+ * GitHub Actions warning line for the daily dispatcher when the Worker reports a
+ * failed waitlist purge, or "" when the purge ran. Carries no addresses.
+ * @param {unknown} response the JSON answer of the `purge` action
+ */
+export function waitlistPurgeWarning(response) {
+  const waitlist = /** @type {{ waitlist?: { error?: unknown } } | null} */ (response)?.waitlist;
+  if (!waitlist?.error) return "";
+  const code = String(waitlist.error).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unknown";
+  return `::warning title=Cloud waitlist purge failed::Unconfirmed waitlist sign-ups were not deleted today (${code}). The privacy page promises deletion after 7 days; check the site Worker logs.`;
 }
 
 export function isWaitlistToken(token) {

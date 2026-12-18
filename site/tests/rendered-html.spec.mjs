@@ -105,6 +105,9 @@ test("server-renders human-readable privacy and terms pages", async () => {
   assert.match(privacyHtml, /we delete your workspace within 30 days/);
   assert.match(privacyHtml, /Cloud waitlist/);
   assert.match(privacyHtml, /Unconfirmed sign-ups are deleted after 7 days\./);
+  // #421: the waitlist keeps link-expiry timestamps and resends only on request.
+  assert.match(privacyHtml, /timestamps for sign-up, the last confirmation email, confirmation and link expiry/);
+  assert.match(privacyHtml, /a confirmation email \(sent again only if you ask\)/);
   assert.match(privacyHtml, /mailto:founders@jobappagent\.com/);
   assert.match(privacyHtml, /cloud\.google\.com\/terms\/service-terms/);
   assert.doesNotMatch(privacyHtml, /\[DECISION|download your data|GitHub profile|fulfill founding hosted access/i);
@@ -112,6 +115,28 @@ test("server-renders human-readable privacy and terms pages", async () => {
   assert.match(termsHtml, /credited as 3 months of Pro when cloud access launches/);
   assert.doesNotMatch(termsHtml, /90-day access period|Hosted continuity is open|separate product surfaces|60 days|automatically request a full refund|Activation and refund promise|pre-launch reservation|money-back|money back/i);
   assert.doesNotMatch(privacyHtml, /60-day activation promise|support refunds/i);
+});
+
+test("homepage waitlist note and labelled pricing group (#421)", async () => {
+  const html = await (await render("/")).text();
+  assert.match(html, /<div class="offer-panel" role="group" aria-label="Planned Cloud pricing">/);
+  assert.match(html, /We keep only your email address and what we need to confirm it\. A confirmation email \(sent again only if you ask\), then one when Cloud launches\./);
+  // The waitlist error is read through the field's aria-describedby, not also as an alert.
+  const form = await (await import("node:fs/promises")).readFile(new URL("../app/components/WaitlistForm.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(form, /waitlist-error" role="alert"/);
+  // Enter in the field keeps focus there, so a live region speaks the error instead.
+  assert.match(form, /<p className="visually-hidden" role="alert">\{announcement\}<\/p>/);
+  // Error state is on the page before focus moves or the live region is filled.
+  assert.match(form, /flushSync\(\(\) => \{\s*setError\(message\);\s*setAnnouncement\(""\);\s*\}\);/);
+  assert.match(form, /aria-describedby=\{error \? errorId : undefined\}/);
+});
+
+test("waitlist unsubscribe retry state links back home (#421)", async () => {
+  const response = await render("/waitlist/unsubscribe?error=retry");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /Your email is still on the list\./);
+  assert.match(html, /<a[^>]*href="\/"[^>]*>Back to JobAppAgent<\/a>/);
 });
 
 test("waitlist confirmed page says Cloud launches, never opens", async () => {
@@ -162,7 +187,9 @@ test("server-renders a design-only checkout success fixture without claiming pai
   const html = await response.text();
   assert.match(html, /Success preview|founding reservation is confirmed/i);
   assert.match(html, /email a reservation confirmation/i);
-  assert.match(html, /Your access window does not start at payment/i);
+  // #421: same promise as the homepage and terms.
+  assert.match(html, /credited as 3 months of Pro when Cloud launches/i);
+  assert.match(html, /The 3 months do not start at payment/i);
   assert.match(html, /no instant self-serve dashboard/i);
   assert.match(html, /Design fixture only/i);
   assert.match(html, /Back home/);
@@ -727,7 +754,7 @@ test("homepage: free path first, free Cloud waitlist next, no dates or scarcity"
   assert.match(html, /COMING SOON/);
   assert.ok(html.indexOf('id="waitlist"') < html.indexOf('id="founding"'));
   assert.match(html, /type="email"/);
-  assert.match(html, /We keep only your email address and whether you confirmed it\./);
+  assert.match(html, /We keep only your email address and what we need to confirm it\./);
   assert.doesNotMatch(html, /countdown timer|lifetime access|spots left/i);
   assert.doesNotMatch(html, /interview/i);
 });

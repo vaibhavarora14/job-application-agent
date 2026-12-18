@@ -13,7 +13,7 @@ const paymentEvents = new Set([
  */
 export const FOUNDING_DODO_PRODUCT_DISPLAY = Object.freeze({
   name: "Job Application Agent — Founding Hosted Access",
-  description: "Founding reservation for hosted access when it launches — not instant access. Hosted remains coming soon; no launch date promised. Listed at $49 USD; when billing to India, checkout shows the intentional India founding price plus GST.",
+  description: "Founding reservation: a one-time payment, credited as 3 months of Pro when Cloud launches — not instant access. Hosted remains coming soon; no launch date promised. Listed at $49 USD; when billing to India, checkout shows the intentional India founding price plus GST.",
 });
 
 /** Sitewide founding CTA + Dodo pay-button label (homepage, stats/community, checkout). */
