@@ -105,7 +105,7 @@ export default function Home() {
             <p>Cloud runs the search for you. Leave your email, confirm it, and we write when Cloud launches. Nothing to pay, and no launch date is set yet.</p>
             <p className="founding-limits">You stay in the loop. Some applications pause for a CAPTCHA or an employer question, and the agent waits for a quick step from you before it carries on.</p>
             <WaitlistForm />
-            <p className="waitlist-note">We keep only your email address and whether you confirmed it. A confirmation email (sent again only if you ask), then one when Cloud launches. Leave any time. Not ready for Cloud? <Link href="/#agent">Try the free agent first</Link>.</p>
+            <p className="waitlist-note">We keep only your email address and what we need to confirm it. A confirmation email (sent again only if you ask), then one when Cloud launches. Leave any time. Not ready for Cloud? <Link href="/#agent">Try the free agent first</Link>.</p>
           </div>
           <div className="offer-panel" role="group" aria-label="Planned Cloud pricing">
             <div><span>CLOUD PRO · PLANNED PRICE</span><strong>$29</strong><small>a month, or $69 a quarter · ₹999 a month in India</small></div>

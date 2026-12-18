@@ -120,12 +120,14 @@ test("server-renders human-readable privacy and terms pages", async () => {
 test("homepage waitlist note and labelled pricing group (#421)", async () => {
   const html = await (await render("/")).text();
   assert.match(html, /<div class="offer-panel" role="group" aria-label="Planned Cloud pricing">/);
-  assert.match(html, /A confirmation email \(sent again only if you ask\), then one when Cloud launches\./);
+  assert.match(html, /We keep only your email address and what we need to confirm it\. A confirmation email \(sent again only if you ask\), then one when Cloud launches\./);
   // The waitlist error is read through the field's aria-describedby, not also as an alert.
   const form = await (await import("node:fs/promises")).readFile(new URL("../app/components/WaitlistForm.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(form, /waitlist-error" role="alert"/);
   // Enter in the field keeps focus there, so a live region speaks the error instead.
   assert.match(form, /<p className="visually-hidden" role="alert">\{announcement\}<\/p>/);
+  // Error state is on the page before focus moves or the live region is filled.
+  assert.match(form, /flushSync\(\(\) => \{\s*setError\(message\);\s*setAnnouncement\(""\);\s*\}\);/);
   assert.match(form, /aria-describedby=\{error \? errorId : undefined\}/);
 });
 
@@ -752,7 +754,7 @@ test("homepage: free path first, free Cloud waitlist next, no dates or scarcity"
   assert.match(html, /COMING SOON/);
   assert.ok(html.indexOf('id="waitlist"') < html.indexOf('id="founding"'));
   assert.match(html, /type="email"/);
-  assert.match(html, /We keep only your email address and whether you confirmed it\./);
+  assert.match(html, /We keep only your email address and what we need to confirm it\./);
   assert.doesNotMatch(html, /countdown timer|lifetime access|spots left/i);
   assert.doesNotMatch(html, /interview/i);
 });

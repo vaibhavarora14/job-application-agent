@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { readUtmFromLocation } from "../../lib/landing-analytics.mjs";
 import { useLandingAnalytics } from "./LandingAnalytics";
 
@@ -29,11 +30,16 @@ export function WaitlistForm() {
    * button, which is disabled while sending), focus moves to the field and its
    * aria-describedby reads the error. When the field already has focus, focus does
    * not move, so the live region speaks it instead. Never both.
+   * flushSync writes the error and the emptied live region to the page first, also
+   * after an awaited fetch, so focus lands on a field that already describes the
+   * error and a repeated identical message is still a change the live region speaks.
    */
   function showError(message: string) {
     const fieldHasFocus = document.activeElement === inputRef.current;
-    setError(message);
-    setAnnouncement("");
+    flushSync(() => {
+      setError(message);
+      setAnnouncement("");
+    });
     requestAnimationFrame(() => {
       if (fieldHasFocus && document.activeElement === inputRef.current) setAnnouncement(message);
       else inputRef.current?.focus();
@@ -54,6 +60,7 @@ export function WaitlistForm() {
     }
     setBusy(true);
     setError("");
+    setAnnouncement("");
     try {
       const response = await fetch("/api/waitlist", {
         method: "POST",

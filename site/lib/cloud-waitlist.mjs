@@ -84,8 +84,10 @@ export function createSqlWaitlistStore(db) {
         row.confirmExpiresAt, row.createdAt, row.confirmedAt, row.updatedAt,
       ]);
     },
-    /** Compare-and-set on the current confirm hash, so only one of several simultaneous requests wins. */
-    /** created_at is never rewritten, so a re-requested row is still purged 7 days after sign-up. */
+    /**
+     * Compare-and-set on the current confirm hash, so only one of several simultaneous requests wins.
+     * created_at is never rewritten, so a re-requested row is still purged 7 days after sign-up.
+     */
     async replacePending(row, expectedHash) {
       return await changes("UPDATE cloud_waitlist SET status = 'pending', confirm_token_hash = ?, confirm_expires_at = ?, confirmed_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND confirm_token_hash = ?", [
         row.confirmTokenHash, row.confirmExpiresAt, row.updatedAt, row.id, expectedHash,
@@ -227,6 +229,9 @@ export async function joinWaitlist(store, mailer, input) {
   // Already confirmed: same answer, no email.
   if (existing?.status === "active") return { ok: true, state: "pending" };
   // Pending and emailed recently: same answer, no new email, so the form cannot flood an inbox.
+  // Accepted trade-off of the 3-resend cap: someone who used all three and let the last link
+  // expire gets no new email until the 7-day purge, unless they open the expired link (which
+  // deletes the row so they can join again at once).
   if (existing && input.now < nextResendAt(existing)) return { ok: true, state: "pending" };
 
   const nowIso = new Date(input.now).toISOString();
