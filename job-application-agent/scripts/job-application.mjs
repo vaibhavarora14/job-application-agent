@@ -4452,7 +4452,8 @@ async function ledgerCloseStale() {
   const events = await withStateLock('outcomes', async (dir) => {
     const file = join(dir, 'outcomes.ndjson');
     const outcomes = await jsonLines(file);
-    const skips = await readPrivateJson(join(dir, ASSESSMENT_SKIPS_FILE), null).catch(() => null);
+    // Fails closed: an unreadable skips file must not let a skipped job be closed.
+    const skips = await readPrivateJson(join(dir, ASSESSMENT_SKIPS_FILE), null);
     const stale = staleApplications({
       applications: await jsonLines(join(dir, 'applications.ndjson')),
       outcomes,
@@ -4857,7 +4858,7 @@ async function executeCommand(argv, telemetry, session, community) {
     if (result.completionRecorded) {
       await emitDomainEvent(telemetry, session, await roundCompletedTelemetry(result));
       // #405: local only, added after the round_completed event is built so it never reaches telemetry.
-      const outcomeCheckIn = await readOutcomeCheckIn({ dir: await ensureStateDir() });
+      const outcomeCheckIn = await readOutcomeCheckIn({ dir: stateDir() });
       if (outcomeCheckIn) result = { ...result, outcomeCheckIn };
     }
   } else if (area === 'sources' && action === 'list' && value == null) {

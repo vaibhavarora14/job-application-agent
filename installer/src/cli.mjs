@@ -131,7 +131,11 @@ async function printFirstJobGuide({ homeDir, env, version, output, heading }) {
 
 async function printFollowUps({ homeDir, agentHome, env, output }) {
   const script = await installedSkillCli(agentHome);
+  // An installed skill older than #405 has no `ledger close-stale`, so it is offered only when the
+  // printed script has it.
+  const offerCloseStale = script ? (await readFile(script, 'utf8').catch(() => '')).includes("'close-stale'") : false;
   const followUps = await readDueFollowUps({
+    offerCloseStale,
     dir: resolveStateDir({ env: env || process.env, home: homeDir }),
     // An unquotable script path falls back to the skill-relative command rather than print an unsafe one.
     cli: script && shellArgument(script) !== null ? `node ${shellArgument(script)}` : SKILL_CLI,

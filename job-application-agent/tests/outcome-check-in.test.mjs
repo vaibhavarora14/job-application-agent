@@ -52,7 +52,7 @@ test('one question, with the exact command for each answer and skip recording no
   assert.equal(result.dueCount, 1);
   assert.equal(result.remaining, 0);
   assert.deepEqual(result.items, [{
-    id: 'acme-1', company: 'Acme', role: 'Engineer', daysWaiting: 10, noReplyAfter21Days: false,
+    id: 'acme-1', company: 'Acme', role: 'Engineer', daysWaiting: 10, stale: false,
     record: {
       interview: 'node scripts/job-application.mjs ledger outcome acme-1 --status interview',
       rejected: 'node scripts/job-application.mjs ledger outcome acme-1 --status rejected',
@@ -75,7 +75,7 @@ test('the check-in lists the longest waits first, caps the list, and offers the 
   assert.equal(result.items.length, MAX_LISTED_FOLLOW_UPS);
   assert.equal(result.remaining, 2);
   assert.deepEqual(result.items.map((item) => item.daysWaiting), [23, 22, 21, 20, 19]);
-  assert.deepEqual(result.items.map((item) => item.noReplyAfter21Days), [true, true, true, false, false]);
+  assert.deepEqual(result.items.map((item) => item.stale), [true, true, true, false, false]);
   assert.equal(result.staleCount, 3);
   assert.equal(result.closeStale, 'node scripts/job-application.mjs ledger close-stale');
   assert.match(result.instruction, /none of the 3 sent 21\+ days ago got a reply, run closeStale once/);
@@ -115,6 +115,39 @@ test('the nudge offers the one-step close only when something waited 21+ days', 
   assert.equal(lines.at(-2), 'No reply after 21+ days on 1? Close it in one step: node scripts/job-application.mjs ledger close-stale');
   const two = dueFollowUps({ applications: [entry({ submittedAt: ago(30 * DAY) }), entry({ submittedAt: ago(25 * DAY) })], now: NOW, cli: 'node /x/cli.mjs' });
   assert.match(formatFollowUps(two), /\nNo reply after 21\+ days on 2\? Close all of them in one step: node \/x\/cli\.mjs ledger close-stale\n/);
+});
+
+test('a printed CLI that may predate close-stale is not offered it', () => {
+  const old = dueFollowUps({ applications: [entry({ submittedAt: ago(30 * DAY) })], now: NOW, offerCloseStale: false });
+  assert.equal(old.dueCount, 1);
+  assert.equal(Object.hasOwn(old, 'staleCount'), false);
+  assert.equal(Object.hasOwn(old, 'closeStale'), false);
+  assert.doesNotMatch(old.instruction, /closeStale/);
+  assert.doesNotMatch(formatFollowUps(old), /close-stale/);
+});
+
+test('a row without an id is never counted or closed as stale', () => {
+  const noId = entry({ id: undefined, submittedAt: ago(30 * DAY) });
+  const emptyId = entry({ id: '', submittedAt: ago(30 * DAY) });
+  const real = entry({ submittedAt: ago(30 * DAY) });
+  assert.deepEqual(staleApplications({ applications: [noId, emptyId, real], now: NOW }).map((item) => item.entry.id), [real.id]);
+  assert.equal(checkIn([noId, emptyId, real]).staleCount, 1);
+  assert.equal(Object.hasOwn(checkIn([noId]), 'staleCount'), false);
+});
+
+test('when the one-step close also covers unlisted applications, the agent must say so first', () => {
+  const fresh = Array.from({ length: MAX_LISTED_FOLLOW_UPS }, (_, index) => entry({ submittedAt: ago((60 - index) * DAY), id: `long-${index}` }));
+  const extra = [entry({ submittedAt: ago(22 * DAY) }), entry({ submittedAt: ago(21 * DAY) })];
+  const result = checkIn([...fresh, ...extra]);
+  assert.equal(result.items.length, MAX_LISTED_FOLLOW_UPS);
+  assert.equal(result.staleCount, MAX_LISTED_FOLLOW_UPS + 2);
+  assert.match(result.instruction, /; first tell them it also closes 2 not listed here\. /);
+  assert.doesNotMatch(checkIn(fresh).instruction, /not listed here/);
+});
+
+test('on Windows the check-in commands are quoted for cmd and PowerShell, not sh', () => {
+  const item = checkIn([entry({ id: 'acme 1' })], { plat: 'win32' }).items[0];
+  assert.match(item.record.interview, /ledger outcome "acme 1" --status interview$/);
 });
 
 async function stateFixture(t) {
@@ -173,7 +206,7 @@ test('round complete asks once about due applications, and ledger close-stale cl
   const completed = run(['round', 'complete', '--stdin'], completion);
   assert.equal(completed.completionRecorded, true);
   const { outcomeCheckIn: asked } = completed;
-  assert.deepEqual(asked.items.map((item) => [item.id, item.noReplyAfter21Days]), [['stale-1', true], ['due-1', false]]);
+  assert.deepEqual(asked.items.map((item) => [item.id, item.stale]), [['stale-1', true], ['due-1', false]]);
   assert.equal(asked.staleCount, 1);
   assert.match(asked.closeStale, /ledger close-stale$/);
   // Asked once: a repeated completion records nothing and does not ask again.
@@ -208,4 +241,21 @@ test('round complete asks once about due applications, and ledger close-stale cl
   assert.equal(queued.match(/"outcome_recorded"/g)?.length, 1);
   for (const text of ['Zyxcorp', 'stale-1', 'closed-stale']) assert.equal(queued.includes(text), false, text);
   assert.equal(run(['ledger', 'review']).followUps.dueCount, 0);
+});
+
+test('ledger close-stale fails closed and writes nothing when the skip list cannot be read', async (t) => {
+  const directory = await stateFixture(t);
+  await writeFile(join(directory, 'applications.ndjson'), ndjson([entry({ id: 'stale-2', submittedAt: new Date(Date.now() - 30 * DAY).toISOString() })]));
+  await writeFile(join(directory, 'assessment-skips.json'), '{"broken');
+  const env = {
+    ...process.env,
+    JOB_APPLICATION_AGENT_STATE_DIR: directory,
+    JOB_APPLICATION_AGENT_HOME: join(directory, 'home'),
+    JOB_APPLICATION_AGENT_NO_UPDATE_CHECK: '1',
+    JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(directory, 'absent-cloud.json'),
+    JOB_APPLICATION_AGENT_TELEMETRY: '0',
+  };
+  const result = spawnSync(process.execPath, [script, 'ledger', 'close-stale'], { env, encoding: 'utf8', input: '' });
+  assert.notEqual(result.status, 0);
+  assert.equal(await readFile(join(directory, 'outcomes.ndjson'), 'utf8').catch(() => ''), '');
 });

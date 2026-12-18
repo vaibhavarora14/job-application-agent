@@ -131,9 +131,10 @@ export function collectDue({ applications = [], outcomes = [], deliveryEvents = 
 }
 
 /** Due follow-ups, longest wait first, as listed by `status`, `updates check` and `ledger review`. */
-export function dueFollowUps({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI, plat = process.platform, ...state }) {
+// `offerCloseStale: false` leaves out the one-step close, for a printed CLI that may predate `ledger close-stale`.
+export function dueFollowUps({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI, plat = process.platform, offerCloseStale = true, ...state }) {
   const due = collectDue(state);
-  const staleCount = due.filter((item) => item.daysWaiting >= NO_REPLY_DAYS).length;
+  const staleCount = offerCloseStale ? due.filter((item) => item.daysWaiting >= NO_REPLY_DAYS).length : 0;
   const items = due.slice(0, limit).map(({ entry, sentMs, daysWaiting }) => ({
     id: terminalPlain(String(entry.id ?? '')),
     company: clip(entry.company),
@@ -151,10 +152,15 @@ export function dueFollowUps({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI, p
   };
 }
 
-/** Due applications with no reply after NO_REPLY_DAYS, oldest first. `ledger close-stale` closes exactly these. */
+/**
+ * Due applications with no reply after NO_REPLY_DAYS, oldest first. `ledger close-stale` closes exactly
+ * these. A row without a string id cannot carry an outcome, so it is never offered or closed.
+ */
 export function staleApplications(state) {
-  return collectDue(state).filter((item) => item.daysWaiting >= NO_REPLY_DAYS);
+  return collectDue(state).filter((item) => item.daysWaiting >= NO_REPLY_DAYS && hasId(item.entry));
 }
+
+const hasId = (entry) => typeof entry?.id === 'string' && entry.id.length > 0;
 
 // #405: the answers offered for each application. `skip` records nothing.
 export const CHECK_IN_ANSWERS = Object.freeze(['interview', 'rejected', 'no-reply', 'skip']);
@@ -169,7 +175,7 @@ export const CLOSE_STALE_COMMAND = 'ledger close-stale';
 export function outcomeCheckIn({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI, plat = process.platform, ...state }) {
   const due = collectDue(state);
   if (!due.length) return null;
-  const staleCount = due.filter((item) => item.daysWaiting >= NO_REPLY_DAYS).length;
+  const staleCount = due.filter((item) => item.daysWaiting >= NO_REPLY_DAYS && hasId(item.entry)).length;
   const items = due.slice(0, limit).map(({ entry, daysWaiting }) => {
     const record = {};
     for (const status of ['interview', 'rejected', 'no-reply']) {
@@ -181,10 +187,12 @@ export function outcomeCheckIn({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI,
       company: clip(entry.company),
       role: clip(entry.role),
       daysWaiting,
-      noReplyAfter21Days: daysWaiting >= NO_REPLY_DAYS,
+      stale: daysWaiting >= NO_REPLY_DAYS,
       ...(Object.keys(record).length ? { record } : { recordWith: `${cli} ledger outcome --stdin` }),
     };
   });
+  // Oldest first, so stale items are listed first; any stale ones past the list are named as a count.
+  const unlistedStale = staleCount - items.filter((item) => item.stale).length;
   return {
     question: `Any news on ${due.length === 1 ? 'this application' : 'these applications'}? For each: interview, rejected, no reply, or skip.`,
     answers: CHECK_IN_ANSWERS,
@@ -192,7 +200,7 @@ export function outcomeCheckIn({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI,
     items,
     remaining: due.length - items.length,
     ...(staleCount ? { staleCount, closeStale: `${cli} ${CLOSE_STALE_COMMAND}` } : {}),
-    instruction: `Ask this once, as one question, after the round summary. Run the command for each answer the candidate gives; skip records nothing. ${staleCount ? `If they say none of the ${staleCount} sent ${NO_REPLY_DAYS}+ days ago got a reply, run closeStale once instead of one command each. ` : ''}Never guess an answer, never run closeStale without their say-so, and never send a message for them. In an unattended run, do not ask: list the items in the summary and record nothing.`,
+    instruction: `Ask this once, as one question, after the round summary. Run the command for each answer the candidate gives; skip records nothing. ${staleCount ? `If they say none of the ${staleCount} sent ${NO_REPLY_DAYS}+ days ago got a reply, run closeStale once instead of one command each${unlistedStale > 0 ? `; first tell them it also closes ${unlistedStale} not listed here` : ''}. ` : ''}Never guess an answer, never run closeStale without their say-so, and never send a message for them. In an unattended run, do not ask: list the items in the summary and record nothing.`,
   };
 }
 
