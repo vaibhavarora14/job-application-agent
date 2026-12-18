@@ -41,13 +41,14 @@ export function handoffSiteName(ats) {
 
 /**
  * @param {{ blocker?: string, pauseKind?: string }} input
- * @returns {"sign-in" | "account-creation" | "email-verification" | "captcha" | null}
+ * @returns {"sign-in" | "account-creation" | "email-verification" | "code" | "captcha" | null}
  */
 function handoffKind({ blocker, pauseKind }) {
   if (pauseKind === "account-creation") return "account-creation";
   if (pauseKind === "email-verification") return "email-verification";
   if (blocker === "authentication" || pauseKind === "sign-in") return "sign-in";
-  if (blocker === "mfa") return "email-verification";
+  // A bare "mfa" blocker may be an authenticator-app code, not one the site sent.
+  if (blocker === "mfa") return "code";
   if (blocker === "captcha" || pauseKind === "captcha") return "captcha";
   return null;
 }
@@ -69,9 +70,10 @@ export function buildHandoff(input = {}) {
     ? " Workday accounts are separate for each employer, so you may need a new one here."
     : "";
   const lead = {
-    "sign-in": `${site} needs you to sign in. In ${tab}, sign in with your own account, or create one if it asks. Never send me your password.`,
+    "sign-in": `${site} needs you to sign in.${workdayAccount} In ${tab}, sign in with your own account, or create one if it asks. Never send me your password.`,
     "account-creation": `${site} needs an account for this job.${workdayAccount} In ${tab}, create one or sign in, and confirm your email if it asks. Never send me your password.`,
     "email-verification": `${site} sent you a code. Type it in ${tab}, not here. If it expired, ask the site for a new one.`,
+    code: `${site} is asking for a code. Type it in ${tab}, not here. If it expired, get a new one.`,
     captcha: `${site} wants to check you're a person. Finish the check in ${tab}; I can't do it for you.`,
   }[kind];
   const status = mightBeSent ? "" : " Nothing has been submitted yet.";
@@ -80,6 +82,7 @@ export function buildHandoff(input = {}) {
     "sign-in": `${site} still shows the sign-in page in ${tab}. Finish signing in there, ${retry}`,
     "account-creation": `${site} still shows the account page in ${tab}. Finish it there, ${retry}`,
     "email-verification": `${site} is still waiting for the code in ${tab}. Type it there, ${retry}`,
+    code: `${site} is still waiting for the code in ${tab}. Type it there, ${retry}`,
     captcha: `${site} still shows the check in ${tab}. Finish it there, ${retry}`,
   }[kind];
   return {

@@ -19,7 +19,7 @@ const SKILL_COPIES = [
 ];
 
 test('sign-in, code and CAPTCHA hand-offs say what, where, how to resume and how to skip', () => {
-  for (const [blocker, kind] of [['authentication', 'sign-in'], ['mfa', 'email-verification'], ['captcha', 'captcha']]) {
+  for (const [blocker, kind] of [['authentication', 'sign-in'], ['mfa', 'code'], ['captcha', 'captcha']]) {
     const handoff = buildHandoff({ blocker, ats: 'workable', stage: 'application' });
     assert.equal(handoff.kind, kind);
     assert.match(handoff.message, /^Workable /);
@@ -36,7 +36,8 @@ test('sign-in, code and CAPTCHA hand-offs say what, where, how to resume and how
     assert.doesNotMatch(handoff.message, /send me (?:the|your) (?:code|answer)|paste (?:the|your) (?:code|password)/i);
   }
   assert.match(buildHandoff({ blocker: 'authentication' }).message, /Never send me your password\./);
-  assert.match(buildHandoff({ blocker: 'mfa' }).message, /not here\. If it expired, ask the site for a new one\./);
+  assert.match(buildHandoff({ blocker: 'mfa' }).message, /^The job site is asking for a code\. Type it in the browser tab I opened, not here\. If it expired, get a new one\./);
+  assert.match(buildHandoff({ blocker: 'mfa', pauseKind: 'email-verification' }).message, /sent you a code\..*If it expired, ask the site for a new one\./);
   assert.deepEqual(HANDOFF_BLOCKERS, ['authentication', 'mfa', 'captcha']);
 });
 
@@ -78,6 +79,9 @@ test('Workday sign-in, account, email-code and CAPTCHA pauses carry the hand-off
   }
   const account = planWorkdayFill({ ...fixtures.createAccount, pageHtml: fixtures.createAccount.html, profile: {} });
   assert.match(account.handoff.message, /Workday accounts are separate for each employer/);
+  const signIn = planWorkdayFill({ ...fixtures.signIn, pageHtml: fixtures.signIn.html, profile: {} });
+  assert.match(signIn.handoff.message, /^Workday needs you to sign in\. Workday accounts are separate for each employer, so you may need a new one here\. In the browser tab I opened/);
+  assert.doesNotMatch(buildHandoff({ blocker: 'authentication', ats: 'greenhouse' }).message, /separate for each employer/);
   assert.doesNotMatch(buildHandoff({ blocker: 'authentication', pauseKind: 'account-creation', ats: 'workable' }).message, /separate for each employer/);
   const legal = planWorkdayFill({ ...fixtures.legal, pageHtml: fixtures.legal.html, profile: {} });
   assert.equal(legal.action, 'pause');
