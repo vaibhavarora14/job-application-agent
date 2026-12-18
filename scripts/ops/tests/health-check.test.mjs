@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { probeOrigin, REQUESTS, ORIGINS, FORBIDDEN_HOMEPAGE, isBreach, previousConclusion } from '../health-check.mjs';
 
-function fetcherFor({ home = 'COMING SOON Founding reservation · $49 Reserve for $49', statuses = {} } = {}) {
+function fetcherFor({ home = 'COMING SOON $49 = 3 months of Pro Reserve for $49', statuses = {} } = {}) {
   return async (url, options) => {
     const path = new URL(url).pathname, method = options.method;
     const status = statuses[`${method} ${path}`] ?? (path === '/api/health' ? 200 : path === '/api/founding/intent' ? 410 : path === '/api/webhooks/dodo' ? 401 : path === '/api/payments/webhook' ? 404 : 200);
@@ -55,7 +55,7 @@ test('body read failures are recorded as probe mismatches, not thrown', async ()
       return { status: 200, text: async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); } };
     }
     const status = path === '/api/founding/intent' ? 410 : path === '/api/webhooks/dodo' ? 401 : path === '/api/payments/webhook' ? 404 : 200;
-    return { status, text: async () => path === '/' ? 'COMING SOON Founding reservation · $49 Reserve for $49' : '' };
+    return { status, text: async () => path === '/' ? 'COMING SOON $49 = 3 months of Pro Reserve for $49' : '' };
   });
   assert.equal(calls, 2);
   assert.ok(result.outcomes.some(x => x.check === 'GET /api/health' && /network/.test(x.got)));
