@@ -289,11 +289,16 @@ async function streamValues(env, stream) {
     if (!perDb) { perDb = new Map(); streamValuesMemo.set(db, perDb); }
     perDb.delete(stream);
     const chars = payloads.reduce((sum, payload) => sum + String(payload).length, 0);
-    let held = 0;
-    for (const other of perDb.values()) held += other.chars;
-    if (held + chars > STREAM_VALUES_MAX_CHARS) perDb.clear();
+    // A stream too large to keep is simply not stored; it never evicts the others.
     if (chars <= STREAM_VALUES_MAX_CHARS) {
-      perDb.set(stream, { at: Date.now(), count: payloads.length, latest: Number(result.results.at(-1)?.sequence ?? 0), chars, payloads });
+      const now = Date.now();
+      let held = 0;
+      for (const [key, other] of perDb) {
+        if (now - other.at >= STREAM_VALUES_TTL_MS) perDb.delete(key);
+        else held += other.chars;
+      }
+      if (held + chars > STREAM_VALUES_MAX_CHARS) perDb.clear();
+      perDb.set(stream, { at: now, count: payloads.length, latest: Number(result.results.at(-1)?.sequence ?? 0), chars, payloads });
     }
   }
   return payloads.map(payload => JSON.parse(payload));
