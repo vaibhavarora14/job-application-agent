@@ -206,13 +206,19 @@ export function validateCommunityJobContributionEnvelope(input) {
   };
 }
 
-export function validateCommunityJobList(input) {
+/**
+ * Validates a feed page. By default one invalid entry rejects the page. With `skipInvalidEntries`
+ * (the reading client), an invalid entry is left out and the rest of the page is kept, so one bad
+ * published row cannot hide the feed (#449). The page envelope is always strict, and a page whose
+ * entries are all invalid is still rejected: that is a broken response, not an empty feed.
+ */
+export function validateCommunityJobList(input, { skipInvalidEntries = false } = {}) {
   const value = record(input, 'community job list');
   const allowed = new Set(['version', 'jobs', 'nextCursor']);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`Unknown community job list property: ${key}.`);
   if (value.version !== 1 || !Array.isArray(value.jobs) || value.jobs.length > 100) throw new Error('Invalid community job list.');
   if (value.nextCursor != null && (typeof value.nextCursor !== 'string' || !value.nextCursor || value.nextCursor.length > 1024)) throw new Error('community job list.nextCursor is invalid.');
-  const jobs = value.jobs.map((entry) => {
+  const validEntry = (entry) => {
     const job = record(entry, 'community job entry');
     const entryAllowed = new Set(['jobId', 'url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl', 'firstSeenAt', 'lastSeenAt', 'contributionCount']);
     for (const key of Object.keys(job)) if (!entryAllowed.has(key)) throw new Error(`Unknown community job entry property: ${key}.`);
@@ -223,7 +229,16 @@ export function validateCommunityJobList(input) {
     }
     const normalized = normalizeCommunityJob(Object.fromEntries(['url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl'].filter((key) => job[key] != null).map((key) => [key, job[key]])));
     return { jobId: job.jobId, ...normalized, firstSeenAt: job.firstSeenAt, lastSeenAt: job.lastSeenAt, contributionCount: job.contributionCount };
-  });
+  };
+  const jobs = [];
+  let firstError = null;
+  for (const entry of value.jobs) {
+    try { jobs.push(validEntry(entry)); } catch (error) {
+      if (!skipInvalidEntries) throw error;
+      firstError ??= error;
+    }
+  }
+  if (firstError && jobs.length === 0) throw firstError;
   return { version: 1, jobs, nextCursor: value.nextCursor ?? null };
 }
 

@@ -117,6 +117,30 @@ test('validates paginated public community job responses without accepting extra
   assert.throws(() => validateCommunityJobList({ ...response, jobs: [{ ...response.jobs[0], score: 90 }] }), /Unknown community job entry property/i);
 });
 
+test('a reading client can leave out an invalid feed entry and keep the rest of the page (#449)', async () => {
+  const good = {
+    jobId: await communityJobId(job),
+    ...normalizeCommunityJob(job),
+    firstSeenAt: '2026-08-24T10:00:00.000Z',
+    lastSeenAt: '2026-08-24T11:00:00.000Z',
+    contributionCount: 2,
+  };
+  // The live failure: the job URL was corrected during review and the stored provider URL kept the old site.
+  const staleProvider = { ...good, jobId: 'community-job-00000000000000aa', providerUrl: 'https://remoteok.com' };
+  const page = { version: 1, jobs: [good, staleProvider, { ...good, score: 90 }, 'not-an-entry', good], nextCursor: 'opaque-cursor' };
+
+  assert.throws(() => validateCommunityJobList(page), /providerUrl must match the derived provider URL/);
+  assert.deepEqual(validateCommunityJobList(page, { skipInvalidEntries: true }), { version: 1, jobs: [good, good], nextCursor: 'opaque-cursor' });
+  // A page with no valid entry at all is a broken response, not an empty feed; an empty page is fine.
+  assert.throws(() => validateCommunityJobList({ version: 1, jobs: [staleProvider, 'not-an-entry'] }, { skipInvalidEntries: true }), /providerUrl must match the derived provider URL/);
+  assert.deepEqual(validateCommunityJobList({ version: 1, jobs: [] }, { skipInvalidEntries: true }), { version: 1, jobs: [], nextCursor: null });
+  // The page envelope stays strict: only entries can be left out.
+  assert.throws(() => validateCommunityJobList({ ...page, installationId: 'private' }, { skipInvalidEntries: true }), /Unknown community job list property/i);
+  assert.throws(() => validateCommunityJobList({ ...page, version: 2 }, { skipInvalidEntries: true }), /Invalid community job list/);
+  assert.throws(() => validateCommunityJobList({ ...page, jobs: Array(101).fill(good) }, { skipInvalidEntries: true }), /Invalid community job list/);
+  assert.throws(() => validateCommunityJobList({ ...page, nextCursor: 7 }, { skipInvalidEntries: true }), /nextCursor is invalid/);
+});
+
 test('rejects known ATS and network job-detail routes', () => {
   const detailUrls = [
     'https://example.wd5.myworkdayjobs.com/en-US/jobs/job/Bengaluru/Senior-Engineer_R-12345',

@@ -342,7 +342,8 @@ export class SourceCommunityClient {
       if (cursor !== null) query.set('cursor', cursor);
       const response = await this.fetch(`${this.endpoint}/v1/jobs?${query}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(this.timeoutMs) });
       if (!response.ok) return { version: 1, jobs: [], nextCursor: null };
-      const list = validateCommunityJobList(await response.json());
+      // One invalid row is left out; it must not make the whole feed unreadable (#449).
+      const list = validateCommunityJobList(await response.json(), { skipInvalidEntries: true });
       this.lastJobRead = { ok: true };
       return list;
     } catch {

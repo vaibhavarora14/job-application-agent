@@ -116,3 +116,21 @@ SET publication_status = 'rejected',
 WHERE job_id = 'community-job-0000000000000000'
   AND publication_status <> 'rejected';
 ```
+
+## Correct a job link during review, and what the client feed serves
+
+A maintainer may correct `canonical_url` (for example from a job board page to the employer's own posting) while reviewing a job. `provider_url` does not need to be edited with it: `GET /v1/jobs` always sends the provider URL derived from `canonical_url`, never the stored column. Before this (#449), 29 published jobs whose link had been corrected kept the old provider URL, and every installed client dropped each feed page that contained one.
+
+Every installed client checks each feed row and, up to 3.8.25, drops the whole page when one row fails. So `GET /v1/jobs` runs the same check (`validateCommunityJobList`) on each published row and leaves out a row that fails it:
+
+- The row is not changed or deleted. It stays `published` in D1 and stays on `GET /v1/jobs/live` (the site job board).
+- The response carries `x-jobs-withheld: <count>` for that page, and paging continues past the row.
+- A page of rows that all fail comes back empty with a `nextCursor`. The new-jobs check at session start stops reading at an empty page, so correct such rows soon.
+
+After publishing, or after correcting a link, check that the feed serves every published job:
+
+```text
+curl -sD - -o /dev/null "https://job-application-agent-telemetry.varora1406.workers.dev/v1/jobs?limit=100" | grep -i x-jobs-withheld
+```
+
+No output means the page has no withheld row (repeat with each `nextCursor` for later pages). To serve a withheld job to clients, correct its `canonical_url` to a link that passes the check: HTTPS, a public hostname, and no personal data in the address (a long run of digits in the path is read as a phone number).
