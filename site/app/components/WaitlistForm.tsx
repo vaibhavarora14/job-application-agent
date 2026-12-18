@@ -21,6 +21,21 @@ export function WaitlistForm() {
   const statusRef = useRef<HTMLParagraphElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  /**
+   * Show an error and put focus on the field. The field's aria-describedby reads the
+   * error once on focus; the message has no role="alert", so it is not announced twice.
+   * Blur first when the field already has focus, so the focus (and the message) is announced.
+   */
+  function showError(message: string) {
+    setError(message);
+    requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (!input) return;
+      if (document.activeElement === input) input.blur();
+      input.focus();
+    });
+  }
+
   // Move focus to the confirmation so keyboard and screen reader users land on it.
   useEffect(() => {
     if (phase === "sent") statusRef.current?.focus();
@@ -30,8 +45,7 @@ export function WaitlistForm() {
     event.preventDefault();
     const entered = email.trim();
     if (!EMAIL_PATTERN.test(entered) || entered.length > 254) {
-      setError("Enter a valid email address.");
-      inputRef.current?.focus();
+      showError("Enter a valid email address.");
       return;
     }
     setBusy(true);
@@ -44,8 +58,7 @@ export function WaitlistForm() {
       });
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) {
-        setError(typeof data.error === "string" ? data.error : "Couldn't join the waitlist. Try again.");
-        requestAnimationFrame(() => inputRef.current?.focus());
+        showError(typeof data.error === "string" ? data.error : "Couldn't join the waitlist. Try again.");
         return;
       }
       // Never send the email itself to analytics: only that a request went through.
@@ -53,9 +66,8 @@ export function WaitlistForm() {
       setEmail(entered);
       setPhase("sent");
     } catch {
-      setError("Couldn't join the waitlist. Try again.");
-      // The button was disabled while sending; put focus back where the user can retry.
-      requestAnimationFrame(() => inputRef.current?.focus());
+      // The button was disabled while sending; showError puts focus back where the user can retry.
+      showError("Couldn't join the waitlist. Try again.");
     } finally {
       setBusy(false);
     }
@@ -85,6 +97,6 @@ export function WaitlistForm() {
     {/* Honeypot for bots; hidden from people and assistive tech. */}
     <input className="waitlist-trap" type="text" name="hp_extra" tabIndex={-1} autoComplete="new-password" aria-hidden="true" value={trap} onChange={(event) => setTrap(event.target.value)} />
     <button className="button" type="submit" disabled={busy}>{busy ? "Joining…" : "Join the free waitlist"}</button>
-    {error ? <p id={errorId} className="waitlist-error" role="alert">{error}</p> : null}
+    {error ? <p id={errorId} className="waitlist-error">{error}</p> : null}
   </form></>;
 }

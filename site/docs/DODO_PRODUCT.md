@@ -9,7 +9,7 @@ Update the live founding product in the Dodo Payments dashboard (ops only — si
 | Field | Required value |
 | --- | --- |
 | **Product name** | `Job Application Agent — Founding Hosted Access` |
-| **Product description** | `Founding reservation for hosted access when it launches — not instant access. Hosted remains coming soon; no launch date promised. Listed at $49 USD; when billing to India, checkout shows the intentional India founding price plus GST.` |
+| **Product description** | `Founding reservation: a one-time payment, credited as 3 months of Pro when Cloud launches — not instant access. Hosted remains coming soon; no launch date promised. Listed at $49 USD; when billing to India, checkout shows the intentional India founding price plus GST.` |
 
 Do **not** use “Founding Cloud Access”, “founding cloud access”, or any wording that implies Cloud is what the buyer purchased while marketing still shows Cloud **COMING SOON**.
 

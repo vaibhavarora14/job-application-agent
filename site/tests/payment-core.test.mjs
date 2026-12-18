@@ -39,6 +39,8 @@ test("requires an explicit Dodo environment and HTTPS public site URL", () => {
 test("documents hosted founding product display copy for Dodo ops", () => {
   assert.match(FOUNDING_DODO_PRODUCT_DISPLAY.name, /Founding Hosted Access/i);
   assert.match(FOUNDING_DODO_PRODUCT_DISPLAY.description, /founding reservation/i);
+  // #421: same promise as the homepage, terms and return page.
+  assert.match(FOUNDING_DODO_PRODUCT_DISPLAY.description, /credited as 3 months of Pro when Cloud launches/);
   assert.match(FOUNDING_DODO_PRODUCT_DISPLAY.description, /Listed at \$49 USD/i);
   assert.match(FOUNDING_DODO_PRODUCT_DISPLAY.description, /India founding price plus GST/i);
   assert.doesNotMatch(FOUNDING_DODO_PRODUCT_DISPLAY.name, /cloud/i);

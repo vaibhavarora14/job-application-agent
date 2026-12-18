@@ -8,10 +8,16 @@ import {
   joinWaitlist,
   leaveWaitlist,
   purgeExpiredWaitlist,
+  JOIN_MIN_LATENCY_MS,
+  nextResendAt,
   RESEND_COOLDOWN_MS,
   renderWaitlistConfirmEmail,
+  runWaitlistPurge,
   waitlistConfirmState,
+  waitlistPurgeWarning,
+  withMinimumLatency,
 } from "../lib/cloud-waitlist.mjs";
+import { readFile } from "node:fs/promises";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse("2026-12-18T09:00:00.000Z");
@@ -148,6 +154,36 @@ for (const [kind, open] of await openStores()) {
     assert.equal((await store.getByEmail("second@example.com")).status, "pending");
   });
 
+  test(`${kind}: resends back off to at most 3 and keep the sign-up time, so the row is still purged`, async () => {
+    const store = await open();
+    const mail = box();
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    const signedUp = (await store.getByEmail(EMAIL)).createdAt;
+    // Someone re-requests every 10 minutes for the whole week.
+    for (let at = NOW + RESEND_COOLDOWN_MS; at < NOW + 7 * DAY; at += RESEND_COOLDOWN_MS) {
+      await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: at });
+      const row = await store.getByEmail(EMAIL);
+      assert.equal(row.createdAt, signedUp, "a resend never moves the sign-up time");
+      assert.ok(Date.parse(row.confirmExpiresAt) <= NOW + 7 * DAY, "a resent link never outlives the 7-day purge");
+    }
+    assert.equal(mail.sent.length, 4, "one confirmation plus at most 3 resends");
+    // The 7-day purge still removes it.
+    assert.deepEqual(await purgeExpiredWaitlist(store, NOW + 7 * DAY + 1), { removed: 1 });
+    assert.equal(await store.getByEmail(EMAIL), null);
+  });
+
+  test(`${kind}: the newest resent link still confirms after back-off`, async () => {
+    const store = await open();
+    const mail = box();
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW });
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + RESEND_COOLDOWN_MS });
+    // Second resend waits 10x the time from sign-up to the last email: not yet at +20 min.
+    await joinWaitlist(store, mail, { email: EMAIL, origin: ORIGIN, now: NOW + 2 * RESEND_COOLDOWN_MS });
+    assert.equal(mail.sent.length, 2);
+    const latest = mail.sent.at(-1);
+    assert.deepEqual(await confirmWaitlist(store, token(latest, "confirm"), NOW + 3 * RESEND_COOLDOWN_MS), { ok: true });
+  });
+
   test(`${kind}: invalid email, honeypot, disabled mail and failed mail store nothing`, async () => {
     const store = await open();
     const mail = box();
@@ -168,4 +204,73 @@ test("confirmation email links to confirm and to leave the list", () => {
   assert.match(message.html, new RegExp(`href="${ORIGIN}/waitlist/unsubscribe\\?token=${"b".repeat(43)}"`));
   assert.match(message.text, /Leave the list: https:\/\/jobappagent\.com\/waitlist\/unsubscribe\?token=/);
   assert.doesNotMatch(message.html + message.text, /when Cloud opens/i);
+});
+
+test("resend back-off: 10 minutes first, then 10x the time since sign-up", () => {
+  const at = (minutes) => new Date(NOW + minutes * 60_000).toISOString();
+  const created = at(0);
+  assert.equal(nextResendAt({ createdAt: created, updatedAt: created }), NOW + RESEND_COOLDOWN_MS);
+  assert.equal(nextResendAt({ createdAt: created, updatedAt: at(10) }), NOW + 110 * 60_000);
+  assert.equal(nextResendAt({ createdAt: created, updatedAt: at(110) }), NOW + 1210 * 60_000);
+  // A fourth resend would fall after the 7-day purge.
+  assert.ok(nextResendAt({ createdAt: created, updatedAt: at(1210) }) > NOW + 7 * DAY);
+});
+
+test("join timing: fast and slow outcomes both answer after the minimum latency", async () => {
+  let clock = 0;
+  const slept = [];
+  const fake = { now: () => clock, sleep: async (ms) => { slept.push(ms); clock += ms; } };
+  // A cooled-down or confirmed address answers at once: padded to the floor.
+  assert.deepEqual(await withMinimumLatency(async () => ({ ok: true }), JOIN_MIN_LATENCY_MS, fake), { ok: true });
+  assert.equal(clock, JOIN_MIN_LATENCY_MS);
+  // An address that sends an email already took 400 ms: padded to the same floor.
+  clock = 0;
+  await withMinimumLatency(async () => { clock += 400; return { ok: true }; }, JOIN_MIN_LATENCY_MS, fake);
+  assert.equal(clock, JOIN_MIN_LATENCY_MS);
+  // Slower than the floor: no extra wait.
+  clock = 0;
+  slept.length = 0;
+  await withMinimumLatency(async () => { clock += JOIN_MIN_LATENCY_MS + 5; return null; }, JOIN_MIN_LATENCY_MS, fake);
+  assert.deepEqual(slept, []);
+  // A failure is padded too, then thrown again.
+  clock = 0;
+  await assert.rejects(withMinimumLatency(async () => { throw new Error("db down"); }, JOIN_MIN_LATENCY_MS, fake), /db down/);
+  assert.equal(clock, JOIN_MIN_LATENCY_MS);
+  assert.ok(JOIN_MIN_LATENCY_MS >= 1000, "the floor sits above a typical Resend round trip");
+});
+
+test("a failed waitlist purge is logged without addresses and reported for the dispatcher", async () => {
+  const logged = [];
+  const logger = { error: (line) => logged.push(line) };
+  const result = await runWaitlistPurge(async () => ({ ready: Promise.reject(new Error("D1 failed near reader@example.com")), store: null }), NOW, logger);
+  assert.deepEqual(result, { error: "purge_failed" });
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /\[cloud-waitlist\] purge failed: Error: D1 failed near \[email\]/);
+  assert.doesNotMatch(logged[0], /@example\.com/);
+  // A working purge returns its count and logs nothing.
+  const store = createMemoryWaitlistStore();
+  assert.deepEqual(await runWaitlistPurge(async () => ({ ready: Promise.resolve(), store }), NOW, logger), { removed: 0 });
+  assert.equal(logged.length, 1);
+  // Even a runtime that throws while opening does not throw out of the cron step.
+  assert.deepEqual(await runWaitlistPurge(async () => { throw new Error("no binding"); }, NOW, logger), { error: "purge_failed" });
+});
+
+test("dispatcher warning: only when the purge reports an error, and never with addresses", () => {
+  assert.equal(waitlistPurgeWarning({ ok: true, waitlist: { removed: 2 } }), "");
+  assert.equal(waitlistPurgeWarning({ ok: true }), "");
+  assert.equal(waitlistPurgeWarning(null), "");
+  const line = waitlistPurgeWarning({ ok: true, waitlist: { error: "purge_failed" } });
+  assert.match(line, /^::warning title=Cloud waitlist purge failed::/);
+  assert.match(line, /\(purge_failed\)/);
+  assert.doesNotMatch(waitlistPurgeWarning({ waitlist: { error: "x@y.com\n::error::" } }), /@|\n|::error/);
+});
+
+test("routes wire the purge warning and the even join timing", async () => {
+  const cron = await readFile(new URL("../app/api/internal/job-alerts/route.ts", import.meta.url), "utf8");
+  assert.match(cron, /runWaitlistPurge\(/);
+  assert.doesNotMatch(cron, /catch \{\s*waitlistPurge/);
+  const dispatcher = await readFile(new URL("../scripts/dispatch-job-alerts.mjs", import.meta.url), "utf8");
+  assert.match(dispatcher, /waitlistPurgeWarning\(purged\)/);
+  const join = await readFile(new URL("../app/api/waitlist/route.ts", import.meta.url), "utf8");
+  assert.match(join, /withMinimumLatency\(\(\) => joinWaitlist\(/);
 });

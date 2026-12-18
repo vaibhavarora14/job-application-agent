@@ -1,6 +1,7 @@
 /**
- * `/pricing` has no page of its own: the Cloud founding reservation lives on the
- * homepage (`/#cloud`). Answered in the Worker entry, before edge cache and SSR.
+ * `/pricing` has no page of its own: planned Cloud pricing, the free waitlist and
+ * the optional $49 founding offer live on the homepage (`/#cloud`). Answered in the
+ * Worker entry, before edge cache and SSR.
  */
 
 import { publicSecurityHeaders } from "./public-boundary.mjs";
