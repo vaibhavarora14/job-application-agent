@@ -221,12 +221,7 @@ async function streamList(url, env, stream) {
   const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit") ?? 500) || 500));
   // Auth happens before dispatch to this handler. All authenticated clients see
   // the same global stream, so versioned pages can safely be shared per isolate.
-  let version = null;
-  try {
-    version = await env.DB.prepare("SELECT row_count, latest_revision FROM stream_stats WHERE stream = ?").bind(stream).first();
-  } catch (error) {
-    if (!/no such table:\s*stream_stats/i.test(error.message ?? "")) throw error;
-  }
+  const version = (await streamVersion(env, stream)) ?? null;
   // Older databases can serve correct pages before migration 0004 is applied.
   // Do not cache their pages because no correction-aware version is available.
   const key = JSON.stringify([stream, after, limit, version?.row_count ?? 0, version?.latest_revision ?? 0]);
@@ -258,14 +253,13 @@ async function streamList(url, env, stream) {
  * can never be filed under an older version. A lookup hits only when the current
  * stream_stats row equals that key; any drift just misses. Entries also expire after
  * STREAM_VALUES_TTL_MS. Payloads are kept as JSON text and parsed per call, so
- * callers never share mutable objects.
+ * callers never share mutable objects. All streams of one binding together keep at
+ * most STREAM_VALUES_MAX_CHARS of JSON text; storing past that drops the others.
  */
 const STREAM_VALUES_TTL_MS = 5 * 60 * 1000;
 const STREAM_VALUES_MAX_CHARS = 8 * 1024 * 1024;
-/** @type {WeakMap<object, Map<string, { at: number, count: number, latest: number, payloads: string[] }>>} */
-let streamValuesMemo = new WeakMap();
-
-export function resetStreamValuesMemo() { streamValuesMemo = new WeakMap(); }
+/** @type {WeakMap<object, Map<string, { at: number, count: number, latest: number, chars: number, payloads: string[] }>>} */
+const streamValuesMemo = new WeakMap();
 
 async function streamVersion(env, stream) {
   try {
@@ -293,10 +287,14 @@ async function streamValues(env, stream) {
   if (version !== undefined) {
     let perDb = streamValuesMemo.get(db);
     if (!perDb) { perDb = new Map(); streamValuesMemo.set(db, perDb); }
+    perDb.delete(stream);
     const chars = payloads.reduce((sum, payload) => sum + String(payload).length, 0);
+    let held = 0;
+    for (const other of perDb.values()) held += other.chars;
+    if (held + chars > STREAM_VALUES_MAX_CHARS) perDb.clear();
     if (chars <= STREAM_VALUES_MAX_CHARS) {
-      perDb.set(stream, { at: Date.now(), count: payloads.length, latest: Number(result.results.at(-1)?.sequence ?? 0), payloads });
-    } else perDb.delete(stream);
+      perDb.set(stream, { at: Date.now(), count: payloads.length, latest: Number(result.results.at(-1)?.sequence ?? 0), chars, payloads });
+    }
   }
   return payloads.map(payload => JSON.parse(payload));
 }

@@ -12,10 +12,10 @@ const TOKEN_B = 'accounting-vps-token-with-sufficient-length-bbbb';
 const sqliteTest = hasNodeSqlite ? test : test.skip;
 const canonicalUrl = 'https://jobs.example.com/app';
 
-async function setup() {
+async function setup({ streamStats = true } = {}) {
   const schema = await readFile(new URL('../migrations/0001_private_state.sql', import.meta.url), 'utf8');
   const DB = createMemoryD1(schema);
-  await DB.exec(await readFile(new URL('../migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
+  if (streamStats) await DB.exec(await readFile(new URL('../migrations/0004_stream_stats_and_read_indexes.sql', import.meta.url), 'utf8'));
   const now = new Date().toISOString();
   for (const [id, token] of [['client-mac', TOKEN_A], ['client-vps', TOKEN_B]]) {
     await DB.prepare('INSERT INTO clients (client_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
@@ -349,4 +349,14 @@ sqliteTest('stream memo never files a concurrent append under the older version,
   assert.equal(corrected.status, 201);
   // stream_stats is back to the pre-append (count, latest) pair; the memo must not answer with app2.
   assert.equal((await worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: forApp2('app2-failure-2') }), env)).status, 400);
+});
+
+sqliteTest('a database without stream_stats (before migration 0004) is read every time and never memoised', async () => {
+  const env = await setup({ streamStats: false });
+  await seedApplication(env, { failed: false });
+  const reads = countFullStreamReads(env);
+  const orphan = (id) => worker.fetch(request('/v2/streams/delivery', { method: 'POST', body: envelope(failure({ id, attemptId: 'unknown-attempt' })) }), env);
+  assert.equal((await orphan('orphan-1')).status, 400);
+  assert.equal((await orphan('orphan-2')).status, 400);
+  assert.deepEqual(reads.sort(), ['applications', 'applications', 'delivery', 'delivery']);
 });

@@ -271,8 +271,11 @@ test('live jobs serve a stale KV snapshot (no-store) instead of 503 when D1 fail
   assert.equal(body.meta.newestLastCheckedAt, '2026-12-03T00:00:00.000Z');
 });
 
-test('a stale snapshot is still not used while D1 is healthy', async () => {
+test('a stale snapshot is still not used while D1 is healthy, even right after a stale fallback', async () => {
   const env = bindings(null, staleSnapshotKv());
+  env.JOB_STORE = { listLive: d1LimitError, newestLastCheckedAt: d1LimitError };
+  assert.equal((await getJson(env, '/v1/jobs/live?limit=8&status=open')).response.headers.get('x-live-jobs-source'), 'snapshot-stale');
+  // Same isolate, snapshot memo still warm: once D1 recovers, D1 serves again.
   env.JOB_STORE = { async listLive() { return { jobs: [], hasMore: false }; }, async newestLastCheckedAt() { return null; } };
   const { response, body } = await getJson(env, '/v1/jobs/live?limit=8&status=open');
   assert.equal(response.status, 200);
