@@ -12,6 +12,7 @@ import {
   LAST_RUN_FILE,
   MAX_LISTED_NEW_ROLES,
   NEW_ROLES_MAX_PAGES,
+  appliedKeys,
   formatSince,
   newMatchingRoles,
   newRolesLine,
@@ -26,10 +27,11 @@ const NOW = new Date('2026-12-18T12:00:00.000Z');
 const LAST = '2026-12-12T09:00:00.000Z';
 const PROFILE = { roleFamilies: ['backend', 'ai'], seniority: ['senior', 'staff'], excludedCompanies: ['Initech'] };
 
+// The relay stores firstSeenAt and lastSeenAt as a UTC day (midnight), so the fixtures do too.
 let next = 0;
 function row(overrides = {}) {
   next += 1;
-  const at = overrides.firstSeenAt ?? '2026-12-15T10:00:00.000Z';
+  const at = overrides.firstSeenAt ?? '2026-12-15T00:00:00.000Z';
   return {
     jobId: `community-job-${String(next).padStart(16, '0')}`,
     url: `https://boards.greenhouse.io/acme/jobs/${1000 + next}`,
@@ -51,15 +53,15 @@ async function stateDir(t) {
 }
 
 /** A fake feed: pages of rows, newest lastSeenAt first, like the relay. */
-function feed(pages, { fail = false } = {}) {
+function feed(pages, { fail = false, failFrom = Infinity } = {}) {
   const calls = [];
   return {
     calls,
     lastJobRead: { ok: false },
     async listJobs({ limit, cursor }) {
       calls.push({ limit, cursor });
-      if (fail) { this.lastJobRead = { ok: false }; return { version: 1, jobs: [], nextCursor: null }; }
       const index = cursor === null ? 0 : Number(cursor);
+      if (fail || index >= failFrom) { this.lastJobRead = { ok: false }; return { version: 1, jobs: [], nextCursor: null }; }
       this.lastJobRead = { ok: true };
       return { version: 1, jobs: pages[index] ?? [], nextCursor: index + 1 < pages.length ? String(index + 1) : null };
     },
@@ -81,20 +83,42 @@ test('a title fits on role family and seniority; an excluded company or another 
   assert.equal(fits('Senior Frontend Engineer'), false, 'another role family is left out');
   assert.equal(fits('Account Executive'), false);
   assert.equal(fits('Senior Backend Engineer', 'initech'), false, 'excluded company, case-insensitive');
+  assert.equal(fits('Senior Backend Engineer', 'Initech Labs'), false, 'excluded name inside the company name, like score');
   assert.equal(fits('Senior Product Manager', 'Acme', { roleFamilies: ['product manager'], seniority: ['senior'] }), true, 'free-text family matches as a phrase');
   assert.equal(fits('Senior Backend Engineer', 'Acme', { roleFamilies: ['other'], seniority: ['senior'] }), false);
   assert.deepEqual(titleSeniorities('Senior Staff Engineer'), ['senior', 'staff']);
+  assert.deepEqual(titleSeniorities('Member of Technical Staff'), [], '"technical staff" is not the staff level');
+  assert.deepEqual(titleSeniorities('Founding Engineer'), ['founding']);
+  assert.deepEqual(titleSeniorities('Engineering Manager, Platform'), ['manager']);
+  const managers = { roleFamilies: ['engineering-management'], seniority: ['manager'] };
+  assert.equal(fits('Engineering Manager, Platform', 'Acme', managers), true);
+  assert.equal(fits('Senior Staff Engineering Manager', 'Acme', { roleFamilies: ['engineering-management'], seniority: ['junior'] }), false);
+  assert.equal(fits('Founding Engineer, AI', 'Acme', { roleFamilies: ['ai'], seniority: ['founding'] }), true);
+  assert.equal(fits('Member of Technical Staff', 'Acme', { roleFamilies: ['product-engineering'], seniority: ['mid'] }), true, 'no level word: passes');
+  const broad = { roleFamilies: ['ai', 'data', 'security', 'platform'], seniority: [] };
+  for (const title of ['Account Executive, AI', 'Data Entry Specialist', 'Security Officer', 'Platform Marketing Manager', 'AI Product Manager', 'Technical Recruiter, Data', 'Customer Support Lead, Platform']) {
+    assert.equal(fits(title, 'Acme', broad), false, `${title} is not an engineering role`);
+  }
+  for (const title of ['Data Engineer', 'Security Engineer', 'Platform Engineer', 'AI Research Scientist', 'Head of Data']) {
+    assert.equal(fits(title, 'Acme', broad), true, title);
+  }
 });
 
-test('only rows first seen after the last run count, newest first, without jobs already applied to', () => {
-  const old = row({ firstSeenAt: '2026-12-10T00:00:00.000Z', lastSeenAt: '2026-12-16T00:00:00.000Z' });
+test('only rows first seen since the last run count, newest first, without jobs already applied to', () => {
+  const old = row({ firstSeenAt: '2026-12-11T00:00:00.000Z', lastSeenAt: '2026-12-16T00:00:00.000Z' });
   const applied = row({ firstSeenAt: '2026-12-16T00:00:00.000Z' });
   const appliedByName = row({ firstSeenAt: '2026-12-16T00:00:00.000Z', company: 'Globex', role: 'Staff Backend Engineer' });
   const fresh = row({ firstSeenAt: '2026-12-14T00:00:00.000Z' });
   const newest = row({ firstSeenAt: '2026-12-17T00:00:00.000Z' });
-  const keys = new Set([`boards.greenhouse.io${new URL(applied.url).pathname}`, 'globex\u0000staff backend engineer']);
-  const result = newMatchingRoles([old, applied, appliedByName, fresh, newest, { ...newest }], { since: LAST, profile: PROFILE, aliases: ROLE_FAMILY_ALIASES, applied: keys });
-  assert.deepEqual(result.map((item) => item.url), [newest.url, fresh.url]);
+  const sameDay = row({ firstSeenAt: '2026-12-12T00:00:00.000Z' });
+  const countedSameDay = row({ firstSeenAt: '2026-12-12T00:00:00.000Z' });
+  // The ledger link has another host case, a trailing slash, tracking parameters and a hash.
+  const ledgerUrl = `${applied.url.replace('boards.greenhouse.io', 'Boards.Greenhouse.io')}/?utm_source=linkedin&gh_src=abc#app`;
+  const keys = appliedKeys([{ url: ledgerUrl }, { company: 'Globex', role: 'Staff Backend Engineer', url: 'https://jobs.example.com/9' }]);
+  const result = newMatchingRoles([old, applied, appliedByName, fresh, newest, { ...newest }, sameDay, countedSameDay], {
+    since: LAST, profile: PROFILE, aliases: ROLE_FAMILY_ALIASES, applied: keys, counted: new Set([countedSameDay.jobId]),
+  });
+  assert.deepEqual(result.map((item) => item.url), [newest.url, fresh.url, sameDay.url], 'a job first seen on the day of the last run counts unless it was already counted');
 });
 
 test('the line uses the Design-approved wording', () => {
@@ -118,9 +142,28 @@ test('new roles since the stored last run, then the last run moves forward', asy
   assert.equal(result.remaining, 2);
   assert.deepEqual(Object.keys(result.items[0]).sort(), ['company', 'role', 'url'], 'public feed fields only');
   assert.match(result.instruction, /title only/);
-  assert.deepEqual(JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8')), { version: 1, lastRunAt: NOW.toISOString() });
+  assert.deepEqual(JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8')), { version: 1, lastRunAt: NOW.toISOString() }, 'no job first seen today, so no IDs kept');
   if (process.platform !== 'win32') assert.equal((statSync(join(dir, LAST_RUN_FILE)).mode & 0o777).toString(8), '600');
   assert.equal(await readNewRoles(options(dir, feed([rows]))), null, 'the same rows are not new on the next run');
+});
+
+test('a job the feed first sees later on the same day as the last run still counts, once', async (t) => {
+  const dir = await stateDir(t);
+  const today = '2026-12-18T00:00:00.000Z';
+  const morning = row({ firstSeenAt: today });
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: '2026-12-18T08:00:00.000Z', seenJobIds: [morning.jobId] }));
+  const afternoon = row({ firstSeenAt: today });
+  const result = await readNewRoles(options(dir, feed([[afternoon, morning, row({ firstSeenAt: '2026-12-17T00:00:00.000Z' })]])));
+  assert.equal(result.count, 1);
+  assert.equal(result.items[0].url, afternoon.url);
+  assert.equal(result.line, '1 new job matches your target roles since your last run earlier today. Ask to see it.');
+  const stored = JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8'));
+  assert.deepEqual(stored.seenJobIds.sort(), [afternoon.jobId, morning.jobId].sort(), 'only public job IDs first seen today are kept');
+  assert.equal(await readNewRoles(options(dir, feed([[afternoon, morning]]))), null, 'not shown again later the same day');
+  const tomorrow = () => new Date('2026-12-19T09:00:00.000Z');
+  const next = row({ firstSeenAt: '2026-12-19T00:00:00.000Z' });
+  assert.equal((await readNewRoles(options(dir, feed([[next, afternoon, morning]]), { now: tomorrow }))).count, 1, 'yesterday\'s IDs are not needed once the day has passed');
+  assert.deepEqual(JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8')).seenJobIds, [next.jobId]);
 });
 
 test('silent when the profile is missing or the feed is unreachable, and the last run does not move', async (t) => {
@@ -162,6 +205,17 @@ test('pages stop at the last run, and a capped read says N+', async (t) => {
   assert.equal(capped.calls.length, NEW_ROLES_MAX_PAGES);
   assert.equal(result.atLeast, true);
   assert.match(result.line, /^2\+ new jobs match/);
+
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const boundary = feed([page(12), page(12), page(11)]);
+  assert.equal((await readNewRoles(options(dir, boundary))).count, 2, 'pages on the day of the last run are still read');
+  assert.equal(boundary.calls.length, 2);
+
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const partial = await readNewRoles(options(dir, feed([page(17), page(16)], { failFrom: 1 })));
+  assert.equal(partial.count, 1);
+  assert.equal(partial.atLeast, true, 'a failed later page makes the count a lower bound');
+  assert.match(partial.line, /^1\+ new jobs match/);
 });
 
 test('updates check returns newRoles from a local feed, sends nothing private, and stays quiet when the feed is down', async (t) => {

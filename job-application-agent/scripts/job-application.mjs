@@ -4985,7 +4985,8 @@ async function main(rawArgs) {
     return print(await runOutreach(args.slice(1)));
   }
   // Notify-only update check: reads the public npm registry, never installs, and
-  // stays outside telemetry and community sync.
+  // stays outside telemetry and community sync. It also reads the local follow-ups and
+  // the public community job feed (#406, a plain GET with no body) to show new matching jobs.
   if (area === 'updates') {
     if (action === 'check' && args.length === 2) {
       const { checkForUpdate } = await import('./update-check.mjs');
@@ -4995,13 +4996,16 @@ async function main(rawArgs) {
       const followUps = await readDueFollowUps({ dir: stateDir() });
       // #406: new feed jobs that match the saved profile since the last run. The feed read is a public
       // GET; filtering is local and nothing is sent or recorded in telemetry. Silent on any failure.
-      const { readNewRoles } = await import('./new-roles.mjs');
-      const newRoles = await readNewRoles({
-        dir: stateDir(),
-        readProfile: storedProfileRawUnnormalized,
-        community: new SourceCommunityClient({ stateDir: stateDir(), historicalApplicationsAtStart: false }),
-        aliases: ROLE_FAMILY_ALIASES,
-      });
+      let newRoles = null;
+      try {
+        const { readNewRoles } = await import('./new-roles.mjs');
+        newRoles = await readNewRoles({
+          dir: stateDir(),
+          readProfile: storedProfileRawUnnormalized,
+          community: new SourceCommunityClient({ stateDir: stateDir(), historicalApplicationsAtStart: false }),
+          aliases: ROLE_FAMILY_ALIASES,
+        });
+      } catch { newRoles = null; }
       return print({ ...result, ...(followUps ? { followUps } : {}), ...(newRoles ? { newRoles } : {}) });
     }
     throw usageError(['updates', action]);

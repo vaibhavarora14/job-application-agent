@@ -17,6 +17,9 @@ const HOUR_MS = 60 * 60 * 1000;
 const run = promisify(execFile);
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'job-application.mjs');
 
+// CLI runs read follow-ups and new matching jobs from the state directory and profile store: keep both in the temp home.
+const cliState = (f) => ({ JOB_APPLICATION_AGENT_STATE_DIR: path.join(f.root, 'state'), JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE: `com.vaibhavarora.job-application-agent.test-${process.pid}-update-check` });
+
 async function home(config) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'jaa-update-check-'));
   const agentHome = path.join(root, '.agents');
@@ -91,7 +94,7 @@ test('an existing auto-update install gets the keep-or-disable notice once and k
 
 test('the CLI exposes updates check and never reaches the registry in test runs', async () => {
   const f = await home(null);
-  const { stdout } = await run(process.execPath, [CLI, 'updates', 'check'], { env: { ...process.env, JAA_TEST: '1', JOB_APPLICATION_AGENT_HOME: f.agentHome, JOB_APPLICATION_AGENT_UPDATE_CHECK_URL: '' } });
+  const { stdout } = await run(process.execPath, [CLI, 'updates', 'check'], { env: { ...process.env, JAA_TEST: '1', ...cliState(f), JOB_APPLICATION_AGENT_HOME: f.agentHome, JOB_APPLICATION_AGENT_UPDATE_CHECK_URL: '' } });
   const result = JSON.parse(stdout);
   assert.equal(result.checked, false);
   assert.equal(result.reason, 'test-run');
@@ -267,7 +270,7 @@ async function serveVersion(version) {
 test('the CLI prints the nudge once and reuses the daily cache', async () => {
   const f = await home(null);
   const server = await serveVersion('9.9.9');
-  const env = { ...process.env, JAA_TEST: '1', JOB_APPLICATION_AGENT_HOME: f.agentHome, JOB_APPLICATION_AGENT_UPDATE_CHECK_URL: server.url };
+  const env = { ...process.env, JAA_TEST: '1', ...cliState(f), JOB_APPLICATION_AGENT_HOME: f.agentHome, JOB_APPLICATION_AGENT_UPDATE_CHECK_URL: server.url };
   delete env.JOB_APPLICATION_AGENT_NO_UPDATE_CHECK;
   try {
     const first = await run(process.execPath, [CLI, 'updates', 'check'], { env });

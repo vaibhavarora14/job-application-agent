@@ -5,15 +5,22 @@
 // local state directory. Nothing about the profile, the matches or the count is sent anywhere or
 // recorded in telemetry. Every failure (no profile, feed unreachable, unreadable state) returns
 // null so the caller shows nothing.
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+//
+// "New" means first seen by the feed since the last run. The feed stores firstSeenAt as a UTC day
+// (midnight), so the day of the last run is compared inclusively and the job IDs already counted on
+// that day are kept in last-run.json to avoid showing them twice.
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { restrictMode } from './file-mode.mjs';
+import { normalizeCommunityJobUrl } from './source-community-schema.mjs';
 
 export const LAST_RUN_FILE = 'last-run.json';
 export const NEW_ROLES_PAGE_SIZE = 100;
 export const NEW_ROLES_MAX_PAGES = 2;
 export const MAX_LISTED_NEW_ROLES = 5;
+// Job IDs remembered for the day of the last run (the feed adds far fewer per day).
+export const MAX_BOUNDARY_JOB_IDS = 1000;
 // Local activity that marks an earlier run when no last-run file exists yet (first session on this version).
 export const ACTIVITY_FILES = Object.freeze(['assessment-decisions.json', 'applications.ndjson', 'rounds.ndjson', 'outcomes.ndjson']);
 
@@ -33,15 +40,22 @@ const FAMILY_PATTERNS = Object.freeze({
   data: [/\bdata\b/, /\banalytics engineer\b/],
 });
 
+// A known role family's broad words ("ai", "data", "platform", "security") also appear in sales,
+// marketing and support titles, so those matches also need an engineering word and none of these.
+const ENGINEERING_TITLE = /\b(?:engineers?|engineering|developers?|scientists?|science|architects?|researchers?|programmers?|sre|devops|analysts?|mle|swe|technical staff|lead|manager|director|head of)\b/;
+const NON_ENGINEERING_TITLE = /\b(?:sales|account executive|account manager|marketing|recruit\w*|talent|designer|counsel|legal|customer success|support|officer|clerk|specialist|representative|business development|writer|product manager|program manager|project manager)\b/;
+
 // Seniority words in a title. A title with none of them is "unspecified" and passes.
 const SENIORITY_PATTERNS = Object.freeze({
   junior: /\b(?:junior|jr\.?|intern|internship|entry[- ]level|new grad|graduate)\b/,
   mid: /\bmid[- ]level\b/,
   senior: /\b(?:senior|sr\.?)(?=\s|$|[^a-z])/,
-  staff: /\bstaff\b(?! accountant)/,
+  staff: /(?<!technical )\bstaff\b(?! accountant)/,
   principal: /\bprincipal\b/,
   lead: /\blead\b/,
+  manager: /\bmanager\b/,
   director: /\b(?:director|head of|vp|vice president)\b/,
+  founding: /\bfounding\b/,
 });
 
 function lower(value) {
@@ -52,17 +66,28 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Title patterns for the profile's role families: known families use FAMILY_PATTERNS, free text matches as a phrase. */
-export function familyPatterns(roleFamilies = [], aliases = {}) {
-  const patterns = [];
+/** Title patterns for the profile's role families: `known` from FAMILY_PATTERNS, `custom` free text matched as a phrase. */
+export function familyMatchers(roleFamilies = [], aliases = {}) {
+  const known = [];
+  const custom = [];
   for (const raw of Array.isArray(roleFamilies) ? roleFamilies : []) {
     const term = lower(raw);
     if (!term || term === 'other') continue;
     const family = Object.hasOwn(aliases, term) ? aliases[term] : term;
-    if (Object.hasOwn(FAMILY_PATTERNS, family)) patterns.push(...FAMILY_PATTERNS[family]);
-    else patterns.push(new RegExp(`\\b${escapeRegExp(term).replace(/[-_ ]+/g, '[-_ ]?')}\\b`));
+    if (Object.hasOwn(FAMILY_PATTERNS, family)) known.push(...FAMILY_PATTERNS[family]);
+    else custom.push(new RegExp(`\\b${escapeRegExp(term).replace(/[-_ ]+/g, '[-_ ]?')}\\b`));
   }
-  return patterns;
+  return { known, custom };
+}
+
+export function familyPatterns(roleFamilies = [], aliases = {}) {
+  const { known, custom } = familyMatchers(roleFamilies, aliases);
+  return [...known, ...custom];
+}
+
+function titleMatchesFamilies(title, { known, custom }) {
+  if (custom.some((pattern) => pattern.test(title))) return true;
+  return known.some((pattern) => pattern.test(title)) && ENGINEERING_TITLE.test(title) && !NON_ENGINEERING_TITLE.test(title);
 }
 
 export function titleSeniorities(title) {
@@ -74,48 +99,70 @@ export function titleSeniorities(title) {
 export function roleFitsProfile(row, profile, { aliases = {} } = {}) {
   const title = lower(row?.role);
   if (!title) return false;
-  const patterns = familyPatterns(profile?.roleFamilies, aliases);
-  if (!patterns.length || !patterns.some((pattern) => pattern.test(title))) return false;
+  if (!titleMatchesFamilies(title, familyMatchers(profile?.roleFamilies, aliases))) return false;
   const wanted = new Set((Array.isArray(profile?.seniority) ? profile.seniority : []).map(lower).filter(Boolean));
   const levels = titleSeniorities(title);
   if (wanted.size && levels.length && !levels.some((level) => wanted.has(level))) return false;
   const company = lower(row?.company);
   const excluded = (Array.isArray(profile?.excludedCompanies) ? profile.excludedCompanies : []).map(lower).filter(Boolean);
-  if (company && excluded.some((name) => company === name)) return false;
+  // Same rule as score: an excluded name anywhere in the company name.
+  if (company && excluded.some((name) => company.includes(name))) return false;
   return true;
 }
 
-function urlKey(value) {
+/** The feed's canonical URL, so a ledger link with tracking parameters still matches its feed row. */
+export function jobUrlKey(value) {
+  try { return normalizeCommunityJobUrl(String(value)); } catch { /* not a feed-shaped URL: plain form below */ }
   try {
     const url = new URL(String(value));
     url.hash = '';
-    return `${url.hostname.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+    return `${url.protocol}//${url.hostname.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
   } catch {
     return null;
   }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Midnight UTC of the day of `value`, in ms: the feed's firstSeenAt resolution. */
+export function floorUtcDay(value) {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? Math.floor(ms / DAY_MS) * DAY_MS : NaN;
+}
+
+function rowId(row) {
+  return typeof row?.jobId === 'string' && row.jobId ? row.jobId : jobUrlKey(row?.url);
 }
 
 /** URL and company+role keys of jobs already in the local ledger, so they are not counted as new. */
 export function appliedKeys(applications = []) {
   const keys = new Set();
   for (const entry of applications) {
-    const key = urlKey(entry?.url);
+    const key = jobUrlKey(entry?.url);
     if (key) keys.add(key);
     if (entry?.company && entry?.role) keys.add(`${lower(entry.company)}\u0000${lower(entry.role)}`);
   }
   return keys;
 }
 
-/** The new fitting rows from feed pages: first seen after `since`, not already applied to, newest first, one per URL. */
-export function newMatchingRoles(rows, { since, profile, aliases = {}, applied = new Set() }) {
-  const sinceMs = Date.parse(since);
-  if (!Number.isFinite(sinceMs)) return [];
+/**
+ * The new fitting rows from feed pages: first seen on or after the UTC day of `since` (the feed's
+ * resolution) and not among `counted` (IDs already seen on that day), not already applied to,
+ * newest first, one per URL.
+ */
+export function newMatchingRoles(rows, { since, profile, aliases = {}, applied = new Set(), counted = new Set() }) {
+  const sinceDay = floorUtcDay(since);
+  if (!Number.isFinite(sinceDay)) return [];
   const seen = new Set();
   return rows
-    .filter((row) => Date.parse(row?.firstSeenAt) > sinceMs)
+    .filter((row) => {
+      const firstSeen = Date.parse(row?.firstSeenAt);
+      if (!(firstSeen >= sinceDay)) return false;
+      return !(floorUtcDay(row.firstSeenAt) === sinceDay && counted.has(rowId(row)));
+    })
     .filter((row) => roleFitsProfile(row, profile, { aliases }))
     .filter((row) => {
-      const key = urlKey(row.url);
+      const key = jobUrlKey(row.url);
       if (!key || seen.has(key) || applied.has(key) || applied.has(`${lower(row.company)}\u0000${lower(row.role)}`)) return false;
       seen.add(key);
       return true;
@@ -144,7 +191,7 @@ export function newRolesLine(count, since, { atLeast = false, now = new Date(), 
   return `${count}${atLeast ? '+' : ''} new ${one ? 'job matches' : 'jobs match'} your target roles since your last run ${formatSince(since, now, timeZone)}. Ask to see ${one ? 'it' : 'them'}.`;
 }
 
-export const NEW_ROLES_INSTRUCTION = 'Show line to the candidate once, verbatim, at the start of the session, then continue with what they asked. Do not ask a question about it or wait for an answer. If they ask to see them, list items (company, role, link); when remaining is above 0, add "and N more". These match by title only: do not call one a good fit until score has run on it, and score a job with score --stdin before applying to it.';
+export const NEW_ROLES_INSTRUCTION = 'Show `line` to the candidate once, verbatim, at the start of the session, then continue with what they asked. Do not ask a question about it or wait for an answer. If they ask to see them, list items (company, role, link); when remaining is above 0, add "and N more". These match by title only: do not call one a good fit until score has run on it, and score a job with score --stdin before applying to it.';
 
 async function readJson(file) {
   try {
@@ -164,10 +211,19 @@ async function readApplications(dir) {
   }
 }
 
-/** The stored last-run time, else the newest local activity time, else null (no earlier run on this machine). */
+function storedIds(value) {
+  return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id).slice(0, MAX_BOUNDARY_JOB_IDS) : [];
+}
+
+/**
+ * The stored last-run time (with the job IDs first seen on its UTC day that were already read), else
+ * the newest local activity time, else null (no earlier run on this machine).
+ */
 export async function lastRunBaseline(dir) {
   const stored = await readJson(join(dir, LAST_RUN_FILE));
-  if (stored?.version === 1 && Number.isFinite(Date.parse(stored.lastRunAt))) return { since: new Date(stored.lastRunAt).toISOString(), stored: true };
+  if (stored?.version === 1 && Number.isFinite(Date.parse(stored.lastRunAt))) {
+    return { since: new Date(stored.lastRunAt).toISOString(), stored: true, counted: new Set(storedIds(stored.seenJobIds)) };
+  }
   let newest = null;
   for (const name of ACTIVITY_FILES) {
     try {
@@ -175,15 +231,22 @@ export async function lastRunBaseline(dir) {
       if (details.isFile() && (newest === null || details.mtimeMs > newest)) newest = details.mtimeMs;
     } catch { /* missing file: no activity there */ }
   }
-  return newest === null ? null : { since: new Date(newest).toISOString(), stored: false };
+  return newest === null ? null : { since: new Date(newest).toISOString(), stored: false, counted: new Set() };
 }
 
-export async function writeLastRun(dir, at) {
+/** Saves the run time and the public feed job IDs first seen on its UTC day, so they are not new next time. */
+export async function writeLastRun(dir, at, seenJobIds = []) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, LAST_RUN_FILE);
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, lastRunAt: at.toISOString() })}\n`, { mode: 0o600 });
-  await rename(temporary, file);
+  const ids = storedIds([...new Set(seenJobIds)]);
+  try {
+    await writeFile(temporary, `${JSON.stringify({ version: 1, lastRunAt: at.toISOString(), ...(ids.length ? { seenJobIds: ids } : {}) })}\n`, { mode: 0o600 });
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
   await restrictMode(file, 0o600);
 }
 
@@ -199,6 +262,7 @@ export async function readNewRoles({ dir, readProfile, community, aliases = {}, 
     try { profile = await readProfile(); } catch { return null; }
     if (!profile || typeof profile !== 'object' || !familyPatterns(profile.roleFamilies, aliases).length) return null;
     const baseline = await lastRunBaseline(dir);
+    const sinceDay = baseline ? floorUtcDay(baseline.since) : NaN;
     const startedAt = now();
     const rows = [];
     let cursor = null;
@@ -207,18 +271,24 @@ export async function readNewRoles({ dir, readProfile, community, aliases = {}, 
       const result = await community.listJobs({ limit: NEW_ROLES_PAGE_SIZE, cursor });
       if (community.lastJobRead?.ok !== true) {
         if (page === 0) return null;
+        // A later page failed: what was read is shown, as a lower bound.
+        truncated = true;
         break;
       }
       rows.push(...result.jobs);
       cursor = result.nextCursor;
       const oldest = Date.parse(result.jobs.at(-1)?.lastSeenAt);
-      // The feed is ordered by lastSeenAt, newest first, and firstSeenAt <= lastSeenAt: past the baseline, nothing is new.
-      if (!cursor || !baseline || !(oldest > Date.parse(baseline.since))) break;
+      // The feed is ordered by lastSeenAt, newest first, and firstSeenAt <= lastSeenAt: before the baseline's day, nothing is new.
+      if (!cursor || !baseline || !(oldest >= sinceDay)) break;
       if (page === NEW_ROLES_MAX_PAGES - 1) truncated = true;
     }
-    await writeLastRun(dir, startedAt);
+    // Rows first seen today (UTC) are remembered by ID: the next run on the same day must not count them again.
+    const today = floorUtcDay(startedAt.toISOString());
+    const carried = baseline?.stored && sinceDay === today ? [...baseline.counted] : [];
+    const seenToday = rows.filter((row) => floorUtcDay(row?.firstSeenAt) === today).map(rowId).filter(Boolean);
+    await writeLastRun(dir, startedAt, [...seenToday, ...carried]);
     if (!baseline) return null;
-    const matches = newMatchingRoles(rows, { since: baseline.since, profile, aliases, applied: appliedKeys(await readApplications(dir)) });
+    const matches = newMatchingRoles(rows, { since: baseline.since, profile, aliases, applied: appliedKeys(await readApplications(dir)), counted: baseline.counted });
     if (!matches.length) return null;
     return {
       count: matches.length,

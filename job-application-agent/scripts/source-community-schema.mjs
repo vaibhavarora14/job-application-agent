@@ -136,11 +136,8 @@ function providerUrl(url) {
   return url.origin;
 }
 
-export function normalizeCommunityJob(input) {
-  const value = record(input, 'community job');
-  const allowed = new Set(['url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl']);
-  for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`Unknown community job property: ${key}.`);
-  const url = new URL(boundedString(value.url, 'community job.url', 2048));
+function canonicalCommunityJobUrl(raw) {
+  const url = new URL(boundedString(raw, 'community job.url', 2048));
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('community job.url must be a public HTTPS URL.');
   url.hostname = url.hostname.replace(/\.+$/, '').toLowerCase();
   if (!isPublicHostname(url.hostname)) throw new Error('community job.url must use a public HTTPS hostname.');
@@ -154,6 +151,19 @@ export function normalizeCommunityJob(input) {
   url.search = '';
   for (const [key, identifier] of identifiers) url.searchParams.append(key, identifier);
   url.hash = '';
+  return url;
+}
+
+/** The canonical public URL of a community job (https, lowercase host, stable job query, no hash or trailing slash). Throws on a URL the feed would reject. */
+export function normalizeCommunityJobUrl(raw) {
+  return canonicalCommunityJobUrl(raw).toString().replace(/\/+$/, '');
+}
+
+export function normalizeCommunityJob(input) {
+  const value = record(input, 'community job');
+  const allowed = new Set(['url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl']);
+  for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`Unknown community job property: ${key}.`);
+  const url = canonicalCommunityJobUrl(value.url);
   const applicationChannel = boundedString(value.applicationChannel, 'community job.applicationChannel', 40).toLowerCase();
   if (!COMMUNITY_JOB_CHANNELS.has(applicationChannel)) throw new Error('community job.applicationChannel is invalid.');
   const discoverySource = value.discoverySource == null ? null : boundedString(value.discoverySource, 'community job.discoverySource', 40).toLowerCase();

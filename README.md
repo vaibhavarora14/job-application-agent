@@ -251,14 +251,14 @@ Rounds require recorded attempts across at least three distinct discovery source
 
 The installer places the skill at `~/.agents/skills/job-application-agent`. Compatible vendor skill directories are also supported when they already exist.
 
-New installs are notify-only: at the start of a workflow the agent runs `updates check`, which only reads the latest version from npm, caches a successful result for a day, and caches a failed check for about an hour. When this install is behind, it shows one line with the exact upgrade command (`npx job-application-agent@latest update --source=readme`). Nothing is installed until you ask. An offline, timed-out, or declined check does not stop the workflow. Automatic background updates (at login and hourly) are an explicit opt-in with `updates enable`. Installs that already had automatic updates on keep them and show a one-time notice explaining how to keep or turn them off.
+New installs are notify-only: at the start of a workflow the agent runs `updates check`, which reads the latest version from npm, caches a successful result for a day, and caches a failed check for about an hour. When this install is behind, it shows one line with the exact upgrade command (`npx job-application-agent@latest update --source=readme`). Nothing is installed until you ask. The same check reads the public community job feed (a plain request that sends nothing) and, matching on your machine by job title against your saved target roles, tells you how many jobs the feed first saw since your last run. An offline, timed-out, or declined check does not stop the workflow. Automatic background updates (at login and hourly) are an explicit opt-in with `updates enable`. Installs that already had automatic updates on keep them and show a one-time notice explaining how to keep or turn them off.
 
 ```bash
 npx job-application-agent@latest status --source=readme
 npx job-application-agent@latest update --source=readme            # install the latest version now
 npx job-application-agent@latest updates enable --source=readme    # opt in to automatic background updates
 npx job-application-agent@latest updates disable --source=readme   # back to notify-only
-node ~/.agents/skills/job-application-agent/scripts/job-application.mjs updates check   # read-only version check
+node ~/.agents/skills/job-application-agent/scripts/job-application.mjs updates check   # read-only version and new-jobs check
 ```
 
 Set `JOB_APPLICATION_AGENT_NO_UPDATE_CHECK=1` to skip the version check entirely.
