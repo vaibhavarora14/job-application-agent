@@ -11,6 +11,13 @@
  * Workday is review-each only (#195): Submit is clicked only after the
  * candidate's explicit "submit" for that Review page, and confirmation counts
  * only after that click. Greenhouse, Ashby, and Lever are unchanged.
+ *
+ * SmartRecruiters and Workable (#407) get their own adapters so the probe never
+ * points at a bare `button[type="submit"]`: on both sites that also matches
+ * page chrome (Workable's "Search for jobs" and "Cancel", SmartRecruiters'
+ * phone country-code picker). Selectors come from public apply pages that were
+ * looked at only (nothing filled or sent); confirmation wording is tested on
+ * owned fixtures only.
  */
 
 import { FIXTURE_HOSTS } from "./apply-url-gate.mjs";
@@ -34,6 +41,10 @@ export const ABSOLUTE_BLOCKER_HINTS = Object.freeze([
  *   confirmationSelectors: string[],
  *   confirmationUrlPatterns: RegExp[],
  *   blockerSelectors?: string[],
+ *   avoidSelectors?: string[],
+ *   nextSelectors?: string[],
+ *   chromeTextPatterns?: RegExp[],
+ *   notes?: string[],
  * }} AtsSubmitAdapter
  */
 
@@ -137,7 +148,104 @@ export const WORKDAY_ADAPTER = Object.freeze({
   ],
 });
 
-export const ATS_ADAPTERS = Object.freeze([ASHBY_ADAPTER, WORKDAY_ADAPTER, GENERIC_ADAPTER]);
+/**
+ * SmartRecruiters one-click apply (jobs.smartrecruiters.com/oneclick-ui/...).
+ * Multi-step: the footer button reads Next until the last step, which reads
+ * Submit. Its form controls sit in custom elements (oc-button / spl-button),
+ * and the phone country-code picker is a type="submit" button.
+ * @type {AtsSubmitAdapter & { matchPaths: RegExp[] }}
+ */
+export const SMARTRECRUITERS_ADAPTER = Object.freeze({
+  id: "smartrecruiters",
+  matchHosts: [/(^|\.)smartrecruiters\.com$/i, /(^|\.)smartr\.me$/i],
+  matchPaths: [/^\/fixtures\/smartrecruiters(?:\/|$)/i],
+  submitSelectors: [
+    'oc-button[data-test^="footer"]:has-text("Submit") button',
+    'oc-button[data-test^="footer"]:has-text("Submit")',
+    'spl-button:has-text("Submit")',
+    'button:has-text("Submit application")',
+  ],
+  nextSelectors: [
+    'oc-button[data-test="footer-next"] button',
+    'oc-button[data-test="footer-next"]',
+  ],
+  avoidSelectors: [
+    'button[aria-label="Country code"]',
+    'button:has-text("Apply With Indeed")',
+    'oc-apply-with-linked-in button',
+    'oc-apply-with-indeed button',
+  ],
+  confirmationSelectors: [
+    "text=/thank you for applying/i",
+    "text=/application (has been )?submitted/i",
+    "text=/we.?ve received your application/i",
+  ],
+  confirmationUrlPatterns: [/\/confirmation\b/i],
+  blockerSelectors: [
+    "iframe[src*='recaptcha']",
+    "iframe[src*='hcaptcha']",
+    "iframe[src*='challenges.cloudflare.com']",
+    ".g-recaptcha",
+    ".cf-turnstile",
+  ],
+  notes: [
+    "SmartRecruiters apply is multi-step: while the footer button reads Next, click Next (nextSelectors) and re-probe; Submit is only on the last step.",
+    "Never click Apply With Indeed or LinkedIn, or the phone country-code picker (avoidSelectors).",
+  ],
+});
+
+/**
+ * Workable apply (apply.workable.com/<company>/j/<id>/apply and the
+ * jobs.workable.com job view). One page; the submit button has
+ * data-ui="apply-button" (or "application-form-submit" in the sticky footer).
+ * The page header shows "Log in / Sign up" for Workable's own job-seeker
+ * account; that is page chrome, not a sign-in the application needs.
+ * @type {AtsSubmitAdapter & { matchPaths: RegExp[] }}
+ */
+export const WORKABLE_ADAPTER = Object.freeze({
+  id: "workable",
+  matchHosts: [/(^|\.)workable\.com$/i],
+  matchPaths: [/^\/fixtures\/workable(?:\/|$)/i],
+  submitSelectors: [
+    'button[data-ui="apply-button"]',
+    'button[data-ui="application-form-submit"]',
+    'form[data-ui="application-form"] button:has-text("Submit application")',
+  ],
+  avoidSelectors: [
+    'button[data-ui="application-form-cancel"]',
+    'button[data-ui="search-for-jobs-button"]',
+    'button[data-ui="share-now"]',
+  ],
+  confirmationSelectors: [
+    "text=/thank you for applying/i",
+    "text=/application (has been )?submitted/i",
+    "text=/we.?ve received your application/i",
+  ],
+  confirmationUrlPatterns: [/\/confirmation\b/i],
+  blockerSelectors: [
+    "iframe[src*='recaptcha']",
+    "iframe[src*='hcaptcha']",
+    "iframe[src*='challenges.cloudflare.com']",
+    ".g-recaptcha",
+    ".cf-turnstile",
+  ],
+  // Whole line (or whole visibleTexts entry) only, so "Log in / Sign up to apply"
+  // on a real wall still reads as a sign-in. Used with String#replace only: the
+  // g flag makes RegExp#test stateful, so do not call .test() on it.
+  chromeTextPatterns: [/^[ \t]*log in[ \t]*\/[ \t]*sign up[ \t]*$/gim],
+  notes: [
+    "Workable: click only the Submit application button (data-ui=\"apply-button\"); Cancel and Search for jobs are also submit buttons (avoidSelectors).",
+    "The \"Log in / Sign up\" header is Workable's own job-seeker account; it is not a sign-in this application needs.",
+  ],
+});
+
+export const ATS_ADAPTERS = Object.freeze([
+  ASHBY_ADAPTER,
+  WORKDAY_ADAPTER,
+  SMARTRECRUITERS_ADAPTER,
+  WORKABLE_ADAPTER,
+  GENERIC_ADAPTER,
+]);
 
 /**
  * @param {string} pageUrl
@@ -176,10 +284,16 @@ export function resolveAtsAdapter(pageUrl) {
 export function detectAbsoluteBlockers(snapshot = {}, options = {}) {
   const mode = options.mode === "resume" ? "resume" : "pause";
   const blockers = new Set();
-  const haystack = [
-    String(snapshot.pageText ?? ""),
-    ...(Array.isArray(snapshot.visibleTexts) ? snapshot.visibleTexts : []),
-  ].join("\n");
+  // Site chrome that only looks like a blocker (Workable's "Log in / Sign up"
+  // header) is removed first, so it never pauses or blocks a resume (#407).
+  const chrome = resolveAtsAdapter(String(snapshot.pageUrl ?? "")).chromeTextPatterns ?? [];
+  const haystack = chrome.reduce(
+    (text, re) => text.replace(re, " "),
+    [
+      String(snapshot.pageText ?? ""),
+      ...(Array.isArray(snapshot.visibleTexts) ? snapshot.visibleTexts : []),
+    ].join("\n"),
+  );
 
   // On resume, prefer active challenge signals — static legal/"why us" copy often
   // remains visible after the candidate already acted in the live panel.
@@ -270,7 +384,10 @@ export function buildSubmitProbePlan(pageUrl) {
     confirmationSelectors: [...adapter.confirmationSelectors],
     blockerSelectors: [...(adapter.blockerSelectors ?? [])],
     confirmationUrlPatterns: adapter.confirmationUrlPatterns.map((re) => re.source),
+    ...(adapter.avoidSelectors ? { avoidSelectors: [...adapter.avoidSelectors] } : {}),
+    ...(adapter.nextSelectors ? { nextSelectors: [...adapter.nextSelectors] } : {}),
     notes: [
+      ...(adapter.notes ?? []),
       "Focus the same filled ATS tab from session binding (never a cold jobs listing).",
       "If absolute blockers remain, update attention honestly — do not submit.",
       "If clear, click submit (submit bias). Wait for a visible confirmation surface.",

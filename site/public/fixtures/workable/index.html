@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Platform Engineer (Fixture) | Workable Fixture Org | Jobs by Workable</title>
+  <style>
+    :root { --ink: #161616; --muted: #5a5a5a; --line: #e2e2e2; --accent: #111; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "DM Sans", "Segoe UI", sans-serif; background: linear-gradient(135deg, #f3f0ea, #e7ece8 50%, #f8f8f8); color: var(--ink); }
+    .shell { max-width: 40rem; margin: 0 auto; padding: 2rem 1.2rem 3rem; }
+    .badge { font-size: 0.72rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+    h1 { font-size: 1.7rem; margin: 0.45rem 0; }
+    .meta { color: var(--muted); margin-bottom: 1.25rem; }
+    form { background: #fff; border: 1px solid var(--line); padding: 1.2rem; }
+    label { display: block; margin: 0.85rem 0 0.3rem; font-size: 0.9rem; }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="file"], textarea { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--line); font: inherit; }
+    .yn { display: flex; gap: 1rem; margin-top: 0.35rem; font-size: 0.92rem; }
+    .row { display: flex; gap: 0.6rem; align-items: center; }
+    button { margin-top: 1.2rem; background: var(--accent); color: #fff; border: 0; padding: 0.7rem 1.15rem; font: inherit; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <form role="search" action="#" onsubmit="return false;"><button type="submit" class="secondary" data-ui="search-for-jobs-button">Search for jobs</button></form>
+      <a href="#" onclick="return false;">Log in / Sign up</a>
+    </header>
+    <div class="badge">JobAppAgent owned fixture · Workable-shaped</div>
+    <h1>Platform Engineer</h1>
+    <p class="meta">Workable Fixture Org · Remote · One-page apply</p>
+    <button type="submit" class="secondary" data-ui="share-now" onclick="return false;">Share job</button>
+    <form data-ui="application-form" id="workable-apply" action="./confirmation.html" method="get">
+      <h2>Personal information</h2>
+      <label for="firstname">First name *</label>
+      <input id="firstname" name="firstname" data-ui="firstname" required />
+      <label for="lastname">Last name *</label>
+      <input id="lastname" name="lastname" data-ui="lastname" required />
+      <label for="email">Email *</label>
+      <input id="email" name="email" type="email" data-ui="email" required />
+      <label for="input_phone">Phone *</label>
+      <input id="input_phone" name="phone" type="tel" autocomplete="tel" required />
+      <h2>Profile</h2>
+      <label for="resume">Resume *</label>
+      <input id="resume" name="resume" type="file" data-ui="resume" accept=".pdf,.doc,.docx" />
+      <h2>Details</h2>
+      <fieldset style="border:0;padding:0;margin:0.9rem 0 0;">
+        <legend style="font-size:0.9rem;">Are you authorized to work in this location? *</legend>
+        <div class="yn">
+          <label><input type="radio" name="QA_1001" value="yes" required /> Yes</label>
+          <label><input type="radio" name="QA_1001" value="no" /> No</label>
+        </div>
+      </fieldset>
+      <button type="submit" class="secondary" data-ui="application-form-cancel" formaction="./" formnovalidate>Cancel</button>
+      <button type="submit" data-ui="apply-button">Submit application</button>
+    </form>
+  </div>
+</body>
+</html>

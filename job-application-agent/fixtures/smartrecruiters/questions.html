@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Easy apply - Data Engineer (Fixture) - SmartRecruiters Fixture Org</title>
+  <style>
+    :root { --ink: #161616; --muted: #5a5a5a; --line: #e2e2e2; --accent: #111; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "DM Sans", "Segoe UI", sans-serif; background: linear-gradient(135deg, #f3f0ea, #e7ece8 50%, #f8f8f8); color: var(--ink); }
+    .shell { max-width: 40rem; margin: 0 auto; padding: 2rem 1.2rem 3rem; }
+    .badge { font-size: 0.72rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+    h1 { font-size: 1.7rem; margin: 0.45rem 0; }
+    .meta { color: var(--muted); margin-bottom: 1.25rem; }
+    form { background: #fff; border: 1px solid var(--line); padding: 1.2rem; }
+    label { display: block; margin: 0.85rem 0 0.3rem; font-size: 0.9rem; }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="file"], textarea { width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--line); font: inherit; }
+    .yn { display: flex; gap: 1rem; margin-top: 0.35rem; font-size: 0.92rem; }
+    .row { display: flex; gap: 0.6rem; align-items: center; }
+    button { margin-top: 1.2rem; background: var(--accent); color: #fff; border: 0; padding: 0.7rem 1.15rem; font: inherit; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="badge">JobAppAgent owned fixture · SmartRecruiters-shaped · step 2 of 2</div>
+    <h1>Data Engineer</h1>
+    <p class="meta">SmartRecruiters Fixture Org · Screening questions</p>
+    <oc-oneclick-form>
+      <form id="smartrecruiters-apply-step-2" action="./confirmation.html" method="get">
+        <fieldset style="border:0;padding:0;margin:0.9rem 0 0;">
+          <legend style="font-size:0.9rem;">Are you legally authorized to work in this location? *</legend>
+          <div class="yn">
+            <label><input type="radio" name="work_auth" value="yes" required /> Yes</label>
+            <label><input type="radio" name="work_auth" value="no" /> No</label>
+          </div>
+        </fieldset>
+        <fieldset style="border:0;padding:0;margin:0.9rem 0 0;">
+          <legend style="font-size:0.9rem;">Will you now or in the future require visa sponsorship? *</legend>
+          <div class="yn">
+            <label><input type="radio" name="sponsorship" value="yes" required /> Yes</label>
+            <label><input type="radio" name="sponsorship" value="no" /> No</label>
+          </div>
+        </fieldset>
+        <oc-button data-test="footer-back"><button type="button" class="secondary" onclick="history.back()">Back</button></oc-button>
+        <oc-button data-test="footer-submit-application"><button type="submit">Submit</button></oc-button>
+      </form>
+    </oc-oneclick-form>
+  </div>
+</body>
+</html>
