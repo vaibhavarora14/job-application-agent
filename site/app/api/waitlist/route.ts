@@ -1,5 +1,5 @@
 import { readJsonRequest } from "../../../lib/public-boundary.mjs";
-import { joinWaitlist } from "../../../lib/cloud-waitlist.mjs";
+import { joinWaitlist, withMinimumLatency } from "../../../lib/cloud-waitlist.mjs";
 import { waitlistRuntime } from "../../../lib/cloud-waitlist-runtime.mjs";
 import { enforcePublicRateLimit } from "../../../lib/rate-limit";
 
@@ -19,12 +19,13 @@ export async function POST(request: Request) {
   const runtime = waitlistRuntime();
   try {
     await runtime.ready;
-    const result = await joinWaitlist(runtime.store, runtime.mailer, {
+    // Even out timing: an address that triggers an email must not answer slower than one that does not.
+    const result = await withMinimumLatency(() => joinWaitlist(runtime.store, runtime.mailer, {
       email: body.data?.email,
       trap: body.data?.hp_extra,
       origin: runtime.origin,
       now: Date.now(),
-    });
+    }));
     if (!result.ok) {
       const mapped = ERRORS[result.error] ?? ERRORS.mail_failed;
       return Response.json({ error: mapped.error }, { status: mapped.status, headers: noStore });

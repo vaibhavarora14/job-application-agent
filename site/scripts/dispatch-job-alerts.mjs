@@ -8,6 +8,7 @@
 import { planDigest } from "../lib/job-alerts.mjs";
 import { collectLiveJobs } from "../lib/job-alerts-jobs.mjs";
 import { loadJobsBoard } from "../lib/load-jobs-board.mjs";
+import { waitlistPurgeWarning } from "../lib/cloud-waitlist.mjs";
 
 const secret = process.env.JOB_ALERTS_CRON_SECRET ?? "";
 const site = (process.env.JOB_ALERTS_SITE_URL || "https://jobappagent.com").replace(/\/$/, "");
@@ -51,7 +52,11 @@ async function board() {
 }
 
 try {
-  if (!dryRun) await call("purge");
+  if (!dryRun) {
+    const purged = await call("purge");
+    const warning = waitlistPurgeWarning(purged);
+    if (warning) console.log(warning);
+  }
   for (let round = 0; round < 20; round += 1) {
     const listed = await call("due");
     const due = Array.isArray(listed.due) ? listed.due : [];

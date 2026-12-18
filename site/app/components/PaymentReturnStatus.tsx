@@ -16,7 +16,7 @@ function SuccessBody({ fixture }: { fixture: boolean }) {
     <p>Thank you. Here is what happens next:</p>
     <ul className="payment-return-next">
       <li>We email a reservation confirmation to the address collected at checkout, usually within 24 hours.</li>
-      <li>Cloud access is coming soon. Your access window does not start at payment.</li>
+      <li>Cloud access is coming soon. Your payment is credited as 3 months of Pro when Cloud launches. The 3 months do not start at payment.</li>
       <li>There is no instant self-serve dashboard yet.</li>
     </ul>
     {fixture
