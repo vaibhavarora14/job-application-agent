@@ -20,8 +20,12 @@ import {
   RESUME_IMPORT_RECOVERY,
   activationSnapshot,
   assertPastedResumeText,
+  FEED_READ_LIMIT,
+  FIRST_SCORE_SHOW_REASONS,
   firstJobGuide,
+  firstScoreStep,
   parseResumeImportInput,
+  pickSampleJobs,
   resumeImportFailure,
   RESUME_NOT_IMPORTED_MESSAGE,
 } from './first-job.mjs';
@@ -2581,6 +2585,23 @@ async function withFirstJob(result) {
   return guide ? { ...result, firstJob: guide } : result;
 }
 
+/**
+ * #404: after a successful résumé import on a first run (no job scored yet), add the next step:
+ * score one sample role from the reviewed community feed now. The feed read is a public GET that
+ * sends nothing private; when it fails, the step falls back to the jobs board. Never recorded as
+ * round evidence and never sent in telemetry.
+ */
+async function withFirstScore(result, community) {
+  if (!result?.firstJob) return result;
+  let samples = [];
+  try {
+    samples = pickSampleJobs(await community.listJobs({ limit: FEED_READ_LIMIT }));
+  } catch {
+    samples = [];
+  }
+  return { ...result, firstJob: { ...result.firstJob, firstScore: firstScoreStep(samples) } };
+}
+
 async function storeResumePdf(bytes, sourceLabel, { skipMinSize = false, sourceKind } = {}) {
   const header = bytes?.subarray(0, 4)?.toString('latin1');
   if (!bytes || header !== '%PDF' || (!skipMinSize && bytes.length < 1000)) {
@@ -4710,7 +4731,7 @@ async function executeCommand(argv, telemetry, session, community) {
     if (!PROFILE_FIELDS.includes(value)) throw invalidInputError(`Profile field is not allowed. Allowed: ${PROFILE_FIELDS.join(', ')}.`);
     if (argv.length > 3) throw invalidInputError('Profile field reads do not accept a value. Pipe JSON through profile migrate --stdin to update a profile field.');
     result = { [value]: storedProfileRaw()[value] ?? null };
-  } else if (area === 'resume' && action === 'import') result = await importResumeCommand(value);
+  } else if (area === 'resume' && action === 'import') result = await withFirstScore(await importResumeCommand(value), community);
   else if (area === 'resume' && action === 'path' && value == null) result = await withFirstJob(await canonicalResumePath());
   else if (area === 'score' && action === 'guard' && value == null) result = await assessmentGuard().status(writePrivateJson);
   else if (area === 'score' && action === 'guard-reset' && value == null) result = await assessmentGuard().reset(writePrivateJson);
@@ -4719,6 +4740,7 @@ async function executeCommand(argv, telemetry, session, community) {
     let ticket = null;
     let job;
     let profile;
+    let firstScore = false;
     try {
       let rawJob = await jsonStdin();
       if (Array.isArray(rawJob)) {
@@ -4745,6 +4767,7 @@ async function executeCommand(argv, telemetry, session, community) {
         };
       }
       result = scoreJob(job, profile);
+      firstScore = !(await activationSnapshot()).assessed;
     } catch (error) {
       if (isAssessmentGuardStop(error)) throw error;
       const status = await guard.failure(ticket, error, { invalidInput: telemetryErrorCode(error) === 'invalid_input' }, writePrivateJson).catch(() => null);
@@ -4774,6 +4797,8 @@ async function executeCommand(argv, telemetry, session, community) {
     }
     // Added after every store and telemetry call above: the fit lines go to the local agent only.
     Object.assign(result, withFitSummary(job, profile, result));
+    // #404: the first scored job shows its fit reasons right away. Local only, never in telemetry.
+    if (firstScore) result.firstScore = { instruction: FIRST_SCORE_SHOW_REASONS };
   } else if (area === 'ledger' && action === 'check' && value === '--stdin') result = await ledgerCheck(await jsonStdin());
   else if (area === 'ledger' && action === 'delivery' && value === '--stdin') result = await recordDelivery(await jsonStdin());
   else if (area === 'ledger' && action === 'retry' && value === '--stdin') result = await recordDelivery(await jsonStdin(), true);

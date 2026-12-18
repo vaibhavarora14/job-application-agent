@@ -125,9 +125,54 @@ export function firstJobGuide(currentVersion, previousSkillVersion, {
     resumeRecovery: resumeImported === true ? undefined : RESUME_IMPORT_RECOVERY,
     nextCommand: steps[0].command,
     steps,
-    instruction: `${resumeStep} Then run profile check (on a first run it returns stored: false, so run profile set --stdin). Ask the candidate to pick one live role at ${JOBS_BOARD_URL} or paste one employer application URL. Run that one job in review-each: open the posting, run score --stdin with its full text, open the employer form and run form open --stdin with the same job URL you gave score, fill it, and stop before Submit. Record it only after they confirm visible success. Do not auto-submit. Do not invent fill counts.`,
+    instruction: `${resumeStep} Then run profile check (on a first run it returns stored: false, so run profile set --stdin). ${resumeImported === true ? FIRST_SCORE_NOW : FIRST_SCORE_AFTER_IMPORT} To apply, run that one job in review-each: open the employer form and run form open --stdin with the same job URL you gave score, fill it, and stop before Submit. Record it only after they confirm visible success. Do not auto-submit. Do not invent fill counts.`,
   };
 }
+
+// #404: the first scored job happens in the same sitting as the résumé import. The CLI cannot
+// score on its own (must-haves are read against the résumé by the agent), so it picks sample
+// roles from the reviewed community feed and tells the agent to score one now, not to wait for
+// the candidate to choose. Only public feed fields (company, role, URL) are returned.
+export const SAMPLE_JOB_LIMIT = 3;
+export const FEED_READ_LIMIT = 20;
+const SUPPORTED_ATS_CHANNELS = new Set(['greenhouse', 'ashby', 'lever']);
+const FIRST_SCORE_JOB = `one sample role that resume import lists, or one live role at ${JOBS_BOARD_URL} (or an employer application URL the candidate pastes), without waiting for the candidate to pick. Open the posting, run score --stdin with its full text, and show the candidate its fitSummary lines (why it fits, and the gaps).`;
+const FIRST_SCORE_AFTER_IMPORT = `After the résumé is imported, score one job right away in this sitting: ${FIRST_SCORE_JOB}`;
+const FIRST_SCORE_NOW = `Score one job now, in this sitting: ${FIRST_SCORE_JOB}`;
+
+/** Up to SAMPLE_JOB_LIMIT reviewed feed rows: supported ATS first, then most recently seen. Public fields only. */
+export function pickSampleJobs(feed, limit = SAMPLE_JOB_LIMIT) {
+  const rows = Array.isArray(feed?.jobs) ? feed.jobs : [];
+  const seen = new Set();
+  return rows
+    .filter((row) => row && typeof row.url === 'string' && typeof row.company === 'string' && typeof row.role === 'string')
+    .map((row, index) => ({ row, index, ats: SUPPORTED_ATS_CHANNELS.has(row.applicationChannel) ? 0 : 1, seenAt: Date.parse(row.lastSeenAt) || 0 }))
+    .sort((a, b) => a.ats - b.ats || b.seenAt - a.seenAt || a.index - b.index)
+    .filter(({ row }) => (seen.has(row.url) ? false : (seen.add(row.url), true)))
+    .slice(0, limit)
+    .map(({ row }) => ({ company: row.company, role: row.role, url: row.url }));
+}
+
+/**
+ * The step that follows a successful résumé import on a first run (#404): score one sample job
+ * now and show its fit reasons. Falls back to the jobs board when the feed is unreachable.
+ */
+export function firstScoreStep(sampleJobs = []) {
+  const samples = Array.isArray(sampleJobs) ? sampleJobs.slice(0, SAMPLE_JOB_LIMIT) : [];
+  // Design review (#404): samples are ranked by ATS and recency, not relevance, so allow a closer
+  // jobs-board role; say "sample, not a recommendation" before the score, not after it.
+  const pick = samples.length
+    ? `Pick the one role in sampleJobs that best matches the résumé you just imported. If none is close to the résumé's field, pick one live role at ${JOBS_BOARD_URL} instead.`
+    : `The sample feed is unavailable, so pick one live role at ${JOBS_BOARD_URL} that best matches the résumé you just imported.`;
+  return {
+    sampleJobs: samples,
+    source: samples.length ? 'reviewed-feed' : 'jobs-board',
+    instruction: `Next, in this same sitting: run profile check (first run: profile set --stdin). ${pick} Do not wait for the candidate to choose. Open its posting and run score --stdin once with the full posting text. Tell the candidate this is a sample to show how scoring works, not a recommendation, then show the score and its fitSummary lines (why it fits, and the gaps). Then ask if they want to apply to it in review-each or pick another role.`,
+  };
+}
+
+/** One-line nudge on the first score result: show the fit reasons now (#404). */
+export const FIRST_SCORE_SHOW_REASONS = 'This is the first scored job. Show the candidate the score and the fitSummary lines (why it fits, and the gaps) now, then ask if they want to apply to it in review-each or pick another role.';
 
 /**
  * Ordered first-run steps (#338): the résumé import always comes before profile, score and
@@ -142,22 +187,28 @@ export function firstJobSteps({ resumeImported = false } = {}) {
   ];
 }
 
-export function formatFirstJobGuide(guide, { heading = 'Next: complete one first job in review-each.' } = {}) {
+export const NEXT_STEP_IMPORT_RESUME = 'Next step: import the résumé. After that, one sample job is scored in the same sitting, with why it fits and the gaps.';
+
+export const FIRST_RUN_HEADING = 'First run: get one job scored in this sitting.';
+
+export function formatFirstJobGuide(guide, { heading = FIRST_RUN_HEADING } = {}) {
   if (!guide) return '';
+  // #404: with no résumé, one clear next step comes right after the heading.
   const resumeLines = guide.resumeImported
     ? ['A résumé is already imported.']
     : [
-      'No résumé is imported yet. Import it first, before profile or score. Ask the candidate for one, then run:',
+      'Ask the candidate for a résumé, then run:',
       `  ${RESUME_IMPORT_COMMAND}`,
       `  echo '{"text":"<pasted résumé>"}' | ${RESUME_IMPORT_STDIN_COMMAND}`,
       'Use an absolute PDF path, a shareable Google Docs URL, or pasted text. Do not skip this and do not invent a résumé.',
     ];
   return [
     heading,
+    ...(guide.resumeImported ? [] : [NEXT_STEP_IMPORT_RESUME]),
     ...resumeLines,
-    `Then run: ${PROFILE_CHECK_COMMAND} (first run: ${PROFILE_SET_COMMAND}).`,
-    `Pick one live role at ${JOBS_BOARD_URL} or paste one employer application URL.`,
-    'Run that one job in review-each. Record it only after they confirm visible success.',
+    `${guide.resumeImported ? 'Next, run' : 'Then run'}: ${PROFILE_CHECK_COMMAND} (first run: ${PROFILE_SET_COMMAND}).`,
+    `${guide.resumeImported ? 'Score one job now' : 'Then score one job right away'}: a sample role from resume import, a live role at ${JOBS_BOARD_URL}, or one employer application URL. Show the candidate the score, why it fits, and the gaps.`,
+    'To apply, run that one job in review-each. Record it only after they confirm visible success.',
     'Do not auto-submit. Do not invent fill counts.',
   ].join('\n');
 }
