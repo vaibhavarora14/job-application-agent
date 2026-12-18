@@ -406,6 +406,15 @@ test('/v1/jobs withholds a row no client can read and keeps paging past it (#449
   assert.deepEqual(third.body.jobs.map((job) => job.jobId), [ids[2]]);
   assert.equal(third.body.nextCursor, null);
 
+  // Two rows per page, the second withheld: the cursor is taken from the withheld row, so the next page does not read it again.
+  const pair = await getJobs(bindings, 'limit=2');
+  assert.deepEqual(pair.body.jobs.map((job) => job.jobId), [ids[0]]);
+  assert.equal(pair.response.headers.get('x-jobs-withheld'), '1');
+  const rest = await getJobs(bindings, `limit=2&cursor=${encodeURIComponent(pair.body.nextCursor)}`);
+  assert.deepEqual(rest.body.jobs.map((job) => job.jobId), [ids[2]]);
+  assert.equal(rest.response.headers.get('x-jobs-withheld'), null);
+  assert.equal(rest.body.nextCursor, null);
+
   // Withheld, not removed: the row is still published and still on the site board feed.
   assert.equal(bindings.communityJobs.get(ids[1]).publicationStatus, 'published');
   const live = await (await worker.fetch(new Request('https://relay.example.com/v1/jobs/live?limit=10'), bindings)).json();

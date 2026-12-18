@@ -723,6 +723,10 @@ const LIVE_STATUSES = new Set(['open', 'closed', 'unknown']);
  *   contribution time and goes stale when a maintainer corrects the URL during review.
  * - a row that still fails the client check is withheld from this endpoint (not changed or
  *   deleted; it stays in D1 and on /v1/jobs/live). `withheld` counts them for the response header.
+ * The check here is the one in this repo, while installed clients up to 3.8.25 keep the check they
+ * shipped with and still drop a whole page. So do not loosen a rule in validateCommunityJobList
+ * (to serve a withheld row, for example) while those clients are supported: this endpoint would
+ * then serve a row that they reject, and #449 is back for them.
  */
 export function clientReadableJobs(rows) {
   const jobs = [];
@@ -736,7 +740,12 @@ export function clientReadableJobs(rows) {
   return { jobs, withheld: rows.length - jobs.length };
 }
 
-/** The page cursor comes from the last row read, served or withheld, so paging never repeats or stalls. */
+/**
+ * The page cursor comes from the last row read, served or withheld, so a withheld row is never read
+ * twice and never ends the feed early. (A stored row with a malformed jobId or lastSeenAt, which
+ * the contribution path cannot create, would still give a cursor that the next request refuses,
+ * as before #449.)
+ */
 function jobListResponse(rows, hasMore) {
   const { jobs, withheld } = clientReadableJobs(rows);
   const output = response({ version: 1, jobs, nextCursor: hasMore ? encodeJobCursor(rows.at(-1)) : null }, 200, 'no-store');

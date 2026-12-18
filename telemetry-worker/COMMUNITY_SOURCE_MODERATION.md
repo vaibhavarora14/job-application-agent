@@ -119,13 +119,14 @@ WHERE job_id = 'community-job-0000000000000000'
 
 ## Correct a job link during review, and what the client feed serves
 
-A maintainer may correct `canonical_url` (for example from a job board page to the employer's own posting) while reviewing a job. `provider_url` does not need to be edited with it: `GET /v1/jobs` always sends the provider URL derived from `canonical_url`, never the stored column. Before this (#449), 29 published jobs whose link had been corrected kept the old provider URL, and every installed client dropped each feed page that contained one.
+A maintainer may correct `canonical_url` (for example from a job board page to the employer's own posting) while reviewing a job. Then also set `provider_url`, to the `providerUrl` that `GET /v1/jobs` serves for that job after the correction (it is derived from the corrected link). The client feed does not depend on the stored value: `GET /v1/jobs` always sends the provider URL derived from `canonical_url`, never the stored column. But `GET /v1/jobs/live` (the site job board) still serves the stored column, and the site publishes it in the job page's structured data. Before this (#449), 29 published jobs whose link had been corrected kept the old provider URL, and every installed client dropped each feed page that contained one.
 
 Every installed client checks each feed row and, up to 3.8.25, drops the whole page when one row fails. So `GET /v1/jobs` runs the same check (`validateCommunityJobList`) on each published row and leaves out a row that fails it:
 
 - The row is not changed or deleted. It stays `published` in D1 and stays on `GET /v1/jobs/live` (the site job board).
 - The response carries `x-jobs-withheld: <count>` for that page, and paging continues past the row.
-- A page of rows that all fail comes back empty with a `nextCursor`. The new-jobs check at session start stops reading at an empty page, so correct such rows soon.
+- A page of rows that all fail comes back empty, with a `nextCursor` when more rows follow. The new-jobs check at session start stops reading at an empty page, so correct such rows soon.
+- The check is the one in this repo; installed clients keep the one they shipped with. Do not loosen a rule in `validateCommunityJobList` to serve a withheld row while clients up to 3.8.25 are supported: the feed would then serve a row that they reject, and they would drop the whole page again.
 
 After publishing, or after correcting a link, check that the feed serves every published job:
 
@@ -133,4 +134,6 @@ After publishing, or after correcting a link, check that the feed serves every p
 curl -sD - -o /dev/null "https://job-application-agent-telemetry.varora1406.workers.dev/v1/jobs?limit=100" | grep -i x-jobs-withheld
 ```
 
-No output means the page has no withheld row (repeat with each `nextCursor` for later pages). To serve a withheld job to clients, correct its `canonical_url` to a link that passes the check: HTTPS, a public hostname, and no personal data in the address (a long run of digits in the path is read as a phone number).
+For a later page, add `&cursor=<nextCursor>` with the `nextCursor` value from the body of the page before it (the command above discards the body; drop `-o /dev/null` to see it).
+
+No output means the page has no withheld row. To serve a withheld job to clients, correct its `canonical_url` to a link that passes the check: HTTPS, a public hostname, and no personal data in the address. One rule to know: a path part with 8 or more digits in total and 2 or more separators (hyphens, dots, brackets or spaces) is read as a phone number, which a numeric job ID followed by a slug with more digits can match.
