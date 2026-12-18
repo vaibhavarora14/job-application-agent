@@ -46,7 +46,7 @@ test('the check-in is null when nothing is due', () => {
 test('one question, with the exact command for each answer and skip recording nothing', () => {
   const app = entry({ id: 'acme-1', company: 'Acme' });
   const result = checkIn([app]);
-  assert.equal(result.question, 'Any news on this application? For each: interview, rejected, no reply, or skip.');
+  assert.equal(result.question, 'Any news on this application? Say interview, rejected, no reply (close it), or skip (still waiting).');
   assert.deepEqual(result.answers, CHECK_IN_ANSWERS);
   assert.deepEqual(CHECK_IN_ANSWERS, ['interview', 'rejected', 'no-reply', 'skip']);
   assert.equal(result.dueCount, 1);
@@ -70,7 +70,7 @@ test('one question, with the exact command for each answer and skip recording no
 test('the check-in lists the longest waits first, caps the list, and offers the one-step close only for 21+ days', () => {
   const apps = Array.from({ length: MAX_LISTED_FOLLOW_UPS + 2 }, (_, index) => entry({ id: `n-${index}`, submittedAt: ago((17 + index) * DAY) }));
   const result = checkIn(apps);
-  assert.match(result.question, /^Any news on these applications\?/);
+  assert.equal(result.question, 'Any news on these applications? For each: interview, rejected, no reply (close it), or skip (still waiting).');
   assert.equal(result.dueCount, MAX_LISTED_FOLLOW_UPS + 2);
   assert.equal(result.items.length, MAX_LISTED_FOLLOW_UPS);
   assert.equal(result.remaining, 2);
@@ -112,9 +112,9 @@ test('the nudge offers the one-step close only when something waited 21+ days', 
   assert.equal(one.closeStale, 'node scripts/job-application.mjs ledger close-stale');
   assert.match(one.instruction, /Run closeStale only if they say none of the 1 sent 21\+ days ago got a reply\. Never guess an outcome and never send a message for them\.$/);
   const lines = formatFollowUps(one).split('\n');
-  assert.equal(lines.at(-2), 'No reply after 21+ days on 1? Close it in one step: node scripts/job-application.mjs ledger close-stale');
+  assert.equal(lines.at(-2), '1 of these was sent 21+ days ago. If it got no reply, close it in one step: node scripts/job-application.mjs ledger close-stale');
   const two = dueFollowUps({ applications: [entry({ submittedAt: ago(30 * DAY) }), entry({ submittedAt: ago(25 * DAY) })], now: NOW, cli: 'node /x/cli.mjs' });
-  assert.match(formatFollowUps(two), /\nNo reply after 21\+ days on 2\? Close all of them in one step: node \/x\/cli\.mjs ledger close-stale\n/);
+  assert.match(formatFollowUps(two), /\n2 of these were sent 21\+ days ago\. If none got a reply, close them in one step: node \/x\/cli\.mjs ledger close-stale\n/);
 });
 
 test('a printed CLI that may predate close-stale is not offered it', () => {
@@ -251,7 +251,7 @@ test('round complete asks once about due applications, and ledger close-stale cl
   // Idempotent, and closing sends nothing: outcome_recorded stays at the one interview.
   const again = run(['ledger', 'close-stale']);
   assert.equal(again.closedCount, 0);
-  assert.match(again.message, /No application has gone 21\+ days/);
+  assert.match(again.message, /^Nothing to close\. No application sent 21\+ days ago is missing an outcome\.$/);
   const queued = await queue();
   assert.equal(queued.match(/"outcome_recorded"/g)?.length, 1);
   for (const text of ['Zyxcorp', 'stale-1', 'closed-stale']) assert.equal(queued.includes(text), false, text);

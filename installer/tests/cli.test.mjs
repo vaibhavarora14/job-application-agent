@@ -130,7 +130,7 @@ test('status lists due follow-ups with a command that runs from any directory, a
   const withClose = await readStatus();
   assert.equal(withClose.status.followUps.staleCount, 7);
   assert.ok(withClose.status.followUps.closeStale.endsWith('ledger close-stale'));
-  assert.match(withClose.text, /No reply after 21\+ days on 7\? Close all of them in one step: .*ledger close-stale$/m);
+  assert.match(withClose.text, /^7 of these were sent 21\+ days ago\. If none got a reply, close them in one step: .*ledger close-stale$/m);
 
   await writeFile(path.join(stateDir, 'outcomes.ndjson'), `${Array.from({ length: 7 }, (_, i) => JSON.stringify({ id: `a${i}`, status: 'closed' })).join('\n')}\n`);
   assert.doesNotMatch((await readStatus()).text, /no recorded outcome/);

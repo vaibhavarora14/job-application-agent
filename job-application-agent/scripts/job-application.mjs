@@ -4499,7 +4499,7 @@ async function ledgerCloseStale() {
     status: 'closed',
     occurredAt,
     closed: events.map(({ entry, daysWaiting }) => ({ id: terminalPlain(String(entry.id ?? '')), company: terminalPlain(String(entry.company ?? '')), role: terminalPlain(String(entry.role ?? '')), daysWaiting })),
-    ...(events.length ? {} : { message: `No application has gone ${NO_REPLY_DAYS}+ days without a reply or a recorded outcome.` }),
+    ...(events.length ? {} : { message: `Nothing to close. No application sent ${NO_REPLY_DAYS}+ days ago is missing an outcome.` }),
   };
 }
 

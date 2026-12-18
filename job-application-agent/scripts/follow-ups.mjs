@@ -198,7 +198,9 @@ export function outcomeCheckIn({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI,
   // Stale ones past the list are still closed by closeStale, so the agent names them as a count.
   const unlistedStale = due.slice(limit).filter(isStale).length;
   return {
-    question: `Any news on ${due.length === 1 ? 'this application' : 'these applications'}? For each: interview, rejected, no reply, or skip.`,
+    question: due.length === 1
+      ? 'Any news on this application? Say interview, rejected, no reply (close it), or skip (still waiting).'
+      : 'Any news on these applications? For each: interview, rejected, no reply (close it), or skip (still waiting).',
     answers: CHECK_IN_ANSWERS,
     dueCount: due.length,
     items,
@@ -262,7 +264,9 @@ export function formatFollowUps(followUps) {
     `${dueCount} ${dueCount === 1 ? 'application' : 'applications'} sent ${FOLLOW_UP_DAYS}+ days ago ${dueCount === 1 ? 'has' : 'have'} no recorded outcome.`,
     ...items.map((item) => `- ${item.company}, ${item.role} (${item.daysWaiting} days): ${item.nextStep}`),
     ...(remaining ? [`+${remaining} more.`] : []),
-    ...(staleCount && closeStale ? [`No reply after ${NO_REPLY_DAYS}+ days on ${staleCount}? Close ${staleCount === 1 ? 'it' : 'all of them'} in one step: ${closeStale}`] : []),
+    ...(staleCount && closeStale ? [staleCount === 1
+      ? `1 of these was sent ${NO_REPLY_DAYS}+ days ago. If it got no reply, close it in one step: ${closeStale}`
+      : `${staleCount} of these were sent ${NO_REPLY_DAYS}+ days ago. If none got a reply, close them in one step: ${closeStale}`] : []),
     instruction,
   ].join('\n');
 }

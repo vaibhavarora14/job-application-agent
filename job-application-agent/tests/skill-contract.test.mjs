@@ -206,7 +206,7 @@ test('every SKILL.md copy asks the round-end outcome question once and closes st
   for (const copy of ALL_SKILL_COPIES) {
     const skill = await readFile(new URL(copy, import.meta.url), 'utf8');
     assert.match(skill, /`outcomeCheckIn`/, copy);
-    assert.match(skill, /interview, rejected, no reply, or skip|`interview`, `rejected`, and `no-reply`/, copy);
+    assert.match(skill, /interview, rejected, no reply \(close it\), or skip \(still waiting\)|`no-reply` closes that application, and `skip` \(still waiting\) records nothing/, copy);
     assert.match(skill, /`ledger close-stale`/, copy);
     assert.match(skill, /only after they say so|without their say-so/, copy);
   }
