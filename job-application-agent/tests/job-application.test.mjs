@@ -1952,7 +1952,8 @@ test('form open emits application_started once (score no longer does) and attent
   assert.ok(pauseEvent, JSON.stringify(captured.slice(beforePause)));
   assert.equal(pauseEvent.properties.stage, 'review');
   assert.equal(pauseEvent.properties.reason, 'captcha');
-  assert.equal(pauseEvent.properties.ats, 'other');
+  // #407: with no recorded channel the site comes from the paused page URL (a company site), not "other".
+  assert.equal(pauseEvent.properties.ats, 'company');
 });
 
 test('CLI never attaches candidate name/email/phone to analytics events', async (t) => {
