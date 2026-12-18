@@ -1,16 +1,30 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { FX_AS_OF, UNITS_PER_USD } from '../lib/fx-rates.mjs';
 import {
   FX_MAX_AGE_DAYS,
+  FX_MAX_MONTHLY_RATIO,
+  assertPlausibleRates,
   fetchFirstBusinessDayRates,
+  fixtureFetch,
   fxTableAgeDays,
+  refreshFxRatesSource,
   renderFxRatesSource,
   selectRates,
   tableCurrencies,
+  tableRates,
 } from '../lib/fx-rates-refresh.mjs';
+
+const fixturePath = fileURLToPath(new URL('./fixtures/frankfurter-2027-01.json', import.meta.url));
+const scriptPath = fileURLToPath(new URL('../scripts/refresh-fx-rates.mjs', import.meta.url));
+const runScript = promisify(execFile);
 
 // Normalise CRLF so the line-level assertions below hold on Windows checkouts (autocrlf);
 // the CRLF test at the end covers the refresher on a CRLF file directly.
@@ -90,4 +104,52 @@ test('the refresher reads and rewrites a CRLF checkout of fx-rates.mjs, keeping 
   const next = renderFxRatesSource(crlf, '2026-11-02', selectRates(currencies, { ...UNITS_PER_USD, EUR: 0.89823 }));
   assert.ok(next.includes('\r\n  EUR: 0.89823,\r\n'));
   assert.equal(next.replace(/\r\n/g, '').includes('\n'), false);
+});
+
+test('tableRates reads the committed values back in table order', () => {
+  assert.deepEqual(tableRates(source), { ...UNITS_PER_USD });
+  assert.deepEqual(Object.keys(tableRates(source)), Object.keys(UNITS_PER_USD));
+});
+
+test('assertPlausibleRates refuses a jump beyond the monthly ratio either way', () => {
+  assert.doesNotThrow(() => assertPlausibleRates(UNITS_PER_USD, { ...UNITS_PER_USD, TRY: UNITS_PER_USD.TRY * 1.1, GBP: UNITS_PER_USD.GBP * 0.9 }));
+  assert.throws(() => assertPlausibleRates(UNITS_PER_USD, { ...UNITS_PER_USD, EUR: UNITS_PER_USD.EUR * (FX_MAX_MONTHLY_RATIO + 0.1) }), /EUR moved/);
+  assert.throws(() => assertPlausibleRates(UNITS_PER_USD, { ...UNITS_PER_USD, JPY: UNITS_PER_USD.JPY / 100 }), /JPY moved/);
+  assert.doesNotThrow(() => assertPlausibleRates({ USD: 1 }, { USD: 1, NEW: 3 }), 'a currency with no committed rate is not compared');
+});
+
+test('monthly refresh from a recorded fixture skips the holiday and weekend and ignores extra currencies (no network)', async () => {
+  const responses = JSON.parse(await readFile(fixturePath, 'utf8'));
+  const { date, next, changed } = await refreshFxRatesSource(source, '2027-01', { fetchImpl: fixtureFetch(responses) });
+  assert.equal(date, '2027-01-04');
+  assert.equal(changed, true);
+  assert.deepEqual(tableCurrencies(next), Object.keys(UNITS_PER_USD), 'same currencies, same order; ARS not added');
+  assert.equal(tableRates(next).GBP, responses['2027-01-04'].rates.GBP);
+  assert.equal(tableRates(next).USD, 1);
+  const again = await refreshFxRatesSource(next, '2027-01', { fetchImpl: fixtureFetch(responses) });
+  assert.equal(again.changed, false, 'a second run on the refreshed table is a no-op');
+  await assert.rejects(refreshFxRatesSource(source, '2027-02', { fetchImpl: fixtureFetch(responses) }), /HTTP 404/);
+});
+
+test('the refresh CLI rewrites a copy from a fixture, is a no-op on rerun, and --check fails a stale table', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fx-refresh-'));
+  try {
+    const copy = join(dir, 'fx-rates.mjs');
+    await writeFile(copy, source);
+    const first = await runScript(process.execPath, [scriptPath, '--month=2027-01', `--file=${copy}`, `--fixture=${fixturePath}`]);
+    assert.match(first.stdout, /refreshed to ECB reference rates of 2027-01-04/);
+    const refreshed = await readFile(copy, 'utf8');
+    assert.match(refreshed, /export const FX_AS_OF = '2027-01-04';/);
+    const second = await runScript(process.execPath, [scriptPath, '--month=2027-01', `--file=${copy}`, `--fixture=${fixturePath}`]);
+    assert.match(second.stdout, /already at 2027-01-04; no change/);
+    assert.equal(await readFile(copy, 'utf8'), refreshed);
+
+    await assert.rejects(runScript(process.execPath, [scriptPath, '--month=2027-02', `--file=${copy}`, `--fixture=${fixturePath}`]), /HTTP 404/);
+    assert.equal(await readFile(copy, 'utf8'), refreshed, 'a failed refresh leaves the file untouched');
+
+    await writeFile(copy, source.replace(/FX_AS_OF = '[^']*'/, "FX_AS_OF = '2020-01-01'"));
+    await assert.rejects(runScript(process.execPath, [scriptPath, '--check', `--file=${copy}`]), (error) => error.code === 1 && /older than 45 days/.test(error.stderr));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
