@@ -111,10 +111,14 @@ test('the nudge offers the one-step close only when something waited 21+ days', 
   const one = dueFollowUps({ applications: [entry({ submittedAt: ago(21 * DAY) })], now: NOW });
   assert.equal(one.staleCount, 1);
   assert.equal(one.closeStale, 'node scripts/job-application.mjs ledger close-stale');
-  assert.match(one.instruction, /Run closeStale only if they say none of the 1 sent 21\+ days ago got a reply\. Never guess an outcome and never send a message for them\.$/);
+  assert.match(one.instruction, /Run closeStale only if they say none of the 1 sent 21\+ days ago got a reply\. If they are still waiting on any of those, do not run closeStale: run the no-reply command for each one they want closed\. Never guess an outcome and never send a message for them\.$/);
   const lines = formatFollowUps(one).split('\n');
   assert.equal(lines.at(-2), '1 of these was sent 21+ days ago. If it got no reply, close it in one step: node scripts/job-application.mjs ledger close-stale');
   const two = dueFollowUps({ applications: [entry({ submittedAt: ago(30 * DAY) }), entry({ submittedAt: ago(25 * DAY) })], now: NOW, cli: 'node /x/cli.mjs' });
+  assert.doesNotMatch(two.instruction, /not listed here/);
+  const many = dueFollowUps({ applications: Array.from({ length: MAX_LISTED_FOLLOW_UPS + 2 }, (_, index) => entry({ submittedAt: ago((30 + index) * DAY) })), now: NOW });
+  assert.equal(many.staleCount, MAX_LISTED_FOLLOW_UPS + 2);
+  assert.match(many.instruction, /; first tell them it also closes 2 not listed here\. /);
   assert.match(formatFollowUps(two), /\n2 of these were sent 21\+ days ago\. If none got a reply, close them in one step: node \/x\/cli\.mjs ledger close-stale\n/);
 });
 
@@ -262,7 +266,6 @@ test('round complete asks once about due applications, and ledger close-stale cl
 test('ledger close-stale fails closed and writes nothing when the skip list cannot be read', async (t) => {
   const directory = await stateFixture(t);
   await writeFile(join(directory, 'applications.ndjson'), ndjson([entry({ id: 'stale-2', submittedAt: new Date(Date.now() - 30 * DAY).toISOString() })]));
-  await writeFile(join(directory, 'assessment-skips.json'), '{"broken');
   const env = {
     ...process.env,
     JOB_APPLICATION_AGENT_STATE_DIR: directory,
@@ -271,9 +274,13 @@ test('ledger close-stale fails closed and writes nothing when the skip list cann
     JOB_APPLICATION_AGENT_CLOUD_CONFIG: join(directory, 'absent-cloud.json'),
     JOB_APPLICATION_AGENT_TELEMETRY: '0',
   };
-  const result = spawnSync(process.execPath, [script, 'ledger', 'close-stale'], { env, encoding: 'utf8', input: '' });
-  assert.notEqual(result.status, 0);
-  assert.equal(await readFile(join(directory, 'outcomes.ndjson'), 'utf8').catch(() => ''), '');
+  // Unparseable, and valid JSON of the wrong shape, which must not read as "no skips".
+  for (const broken of ['{"broken', '"x"', '[]', '{"jobs":[]}']) {
+    await writeFile(join(directory, 'assessment-skips.json'), broken);
+    const result = spawnSync(process.execPath, [script, 'ledger', 'close-stale'], { env, encoding: 'utf8', input: '' });
+    assert.notEqual(result.status, 0, broken);
+    assert.equal(await readFile(join(directory, 'outcomes.ndjson'), 'utf8').catch(() => ''), '', broken);
+  }
 });
 
 test('ledger review lists due follow-ups but does not offer close-stale while the skip list is unreadable; an empty one is no skips', async (t) => {

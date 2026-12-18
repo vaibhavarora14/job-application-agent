@@ -4455,7 +4455,12 @@ async function readAssessmentSkipsStrict(dir) {
     throw new Error(`${ASSESSMENT_SKIPS_FILE} is missing or unreadable.`);
   });
   if (!text.trim()) return null;
-  try { return JSON.parse(text); } catch { throw new Error(`${ASSESSMENT_SKIPS_FILE} is missing or unreadable.`); }
+  let skips;
+  try { skips = JSON.parse(text); } catch { throw new Error(`${ASSESSMENT_SKIPS_FILE} is missing or unreadable.`); }
+  // Valid JSON of the wrong shape would read as "no skips" and let a skipped job be closed.
+  const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!isPlainObject(skips) || (skips.jobs !== undefined && !isPlainObject(skips.jobs))) throw new Error(`${ASSESSMENT_SKIPS_FILE} is missing or unreadable.`);
+  return skips;
 }
 
 async function ledgerCloseStale() {

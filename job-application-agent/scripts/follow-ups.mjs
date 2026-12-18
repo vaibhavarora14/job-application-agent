@@ -135,6 +135,7 @@ export function collectDue({ applications = [], outcomes = [], deliveryEvents = 
 export function dueFollowUps({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI, plat = process.platform, offerCloseStale = true, ...state }) {
   const due = collectDue(state);
   const staleCount = offerCloseStale ? due.filter(isStale).length : 0;
+  const unlistedStale = offerCloseStale ? due.slice(limit).filter(isStale).length : 0;
   const items = due.slice(0, limit).map(({ entry, sentMs, daysWaiting }) => ({
     id: terminalPlain(String(entry.id ?? '')),
     company: clip(entry.company),
@@ -148,7 +149,7 @@ export function dueFollowUps({ limit = MAX_LISTED_FOLLOW_UPS, cli = SKILL_CLI, p
     items,
     remaining: due.length - items.length,
     ...(staleCount ? { staleCount, closeStale: `${cli} ${CLOSE_STALE_COMMAND}` } : {}),
-    ...(due.length ? { instruction: `Ask the candidate what happened with each one. If they heard back, replace no-reply with response, interview, offer, rejected or withdrawn. If they are still waiting, record nothing.${staleCount ? ` Run closeStale only if they say none of the ${staleCount} sent ${NO_REPLY_DAYS}+ days ago got a reply.` : ''} Never guess an outcome and never send a message for them.` } : {}),
+    ...(due.length ? { instruction: `Ask the candidate what happened with each one. If they heard back, replace no-reply with response, interview, offer, rejected or withdrawn. If they are still waiting, record nothing.${staleCount ? ` Run closeStale only if they say none of the ${staleCount} sent ${NO_REPLY_DAYS}+ days ago got a reply${unlistedStale > 0 ? `; first tell them it also closes ${unlistedStale} not listed here` : ''}. If they are still waiting on any of those, do not run closeStale: run the no-reply command for each one they want closed.` : ''} Never guess an outcome and never send a message for them.` } : {}),
   };
 }
 

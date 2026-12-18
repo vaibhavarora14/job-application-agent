@@ -211,6 +211,7 @@ test('every SKILL.md copy asks the round-end outcome question once and closes st
     assert.match(skill, /only after they say so|without their say-so/, copy);
     assert.match(skill, /In an unattended run, do not ask/, copy);
     assert.match(skill, /never when they want any of them kept open|If they skip \(still waiting\) any of those, do not run it/, copy);
+    if (!copy.includes('plugins/')) assert.match(skill, /If they are still waiting on any of those, do not run it/, copy);
   }
 });
 
