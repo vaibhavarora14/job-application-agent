@@ -46,6 +46,7 @@ import {
 } from './attention-questions.mjs';
 import { confirmOutreachTowardRound, loadOutreachRoundView, loadSentVerifiedOutreach, outreachConfirmationEvents, projectOutreachRoundCounts, resolveOutreachRoundId, noRoundStartedError, roundNotFoundError } from './outreach-round.mjs';
 import { isFixtureOrSandboxApply, resolveApplyKind } from './ats/apply-url-gate.mjs';
+import { buildHandoff } from './ats/handoff.mjs';
 import { REVIEW_STARTED_FILE, earliestLocalStartAt, jobNameKey, noteReviewPaused, noteReviewStarted, startedWithoutOutcome, startedWithoutOutcomeWarning } from './started-without-outcome.mjs';
 import { NO_REPLY_DAYS, dueFollowUps, readDueFollowUps, readOutcomeCheckIn, staleApplications } from './follow-ups.mjs';
 import { terminalPlain } from './terminal-text.mjs';
@@ -1059,6 +1060,14 @@ export async function formOpen(input, telemetry, session) {
   return { ok: true, started: recorded.sent === true, reason: recorded.reason ?? null };
 }
 
+// Pause ATS: the recorded channel when known, else the site from the paused page URL (#407).
+// Before this, attention items without a linked application counted as "other", hiding per-site pauses.
+export function pauseAts(item = {}) {
+  const known = item.ats ?? item.applicationChannel ?? item.source;
+  if (known != null && String(known).trim()) return sourceToAts(String(known).toLowerCase());
+  return sourceToAts(inferAtsSourceFromUrl(item.url) ?? 'other');
+}
+
 export async function telemetryApplicationPaused(item, details = {}) {
   if (!item?.url) return null;
   const identity = await jobIdentity(item.url);
@@ -1066,7 +1075,7 @@ export async function telemetryApplicationPaused(item, details = {}) {
     event: 'application_paused',
     properties: {
       jobHash: identity.jobHash,
-      ats: sourceToAts(String(details.ats ?? item.ats ?? item.applicationChannel ?? item.source ?? 'other').toLowerCase()),
+      ats: pauseAts({ ...item, ats: details.ats ?? item.ats }),
       stage: normalizeTelemetryStage(details.stage ?? item.stage),
       reason: details.reason ?? pauseReasonFromBlocker(item.blocker),
     },
@@ -1220,7 +1229,7 @@ export function inferAtsSourceFromUrl(value) {
     if (hostnameIsDomain(host, 'greenhouse.io')) return 'greenhouse';
     if (hostnameIsDomain(host, 'lever.co')) return 'lever';
     if (hostnameIsDomain(host, 'ashbyhq.com') || hostnameIsDomain(host, 'ashby.com')) return 'ashby';
-    if (hostnameIsDomain(host, 'myworkdayjobs.com') || hostnameIsDomain(host, 'workday.com')) return 'workday';
+    if (['myworkdayjobs.com', 'myworkday.com', 'myworkdaysite.com', 'workday.com'].some((domain) => hostnameIsDomain(host, domain))) return 'workday';
     if (hostnameIsDomain(host, 'linkedin.com')) return 'linkedin';
     if (hostnameIsDomain(host, 'workable.com')) return 'workable';
     if (hostnameIsDomain(host, 'comeet.co') || hostnameIsDomain(host, 'comeet.com')) return 'comeet';
@@ -3913,13 +3922,15 @@ async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
   const { value, stage, blocker, requiredActions, url, applicationId, roundId, createdAt, evidence } = normalizeAttentionInput(input, { defaultRoundId: fallbackRoundId });
   let company = terminalPlain(value.company);
   let role = terminalPlain(value.role) || terminalPlain(value.title);
-  if (!company || !role) {
+  let matchedChannel = null;
+  if (!company || !role || applicationId) {
     try {
       const apps = await jsonLines(join(await ensureStateDir(), 'applications.ndjson'));
       const match = apps.find((entry) => entry.id === applicationId);
       if (match) {
         company = company || terminalPlain(match.company);
         role = role || terminalPlain(match.role ?? match.title);
+        matchedChannel = match.applicationChannel ?? match.source ?? null;
       }
     } catch { /* best-effort context for notify only */ }
   }
@@ -3957,7 +3968,10 @@ async function attentionAdd(input, { notify = true, defaultRoundId } = {}) {
   }
 
   const notifyContext = { company, role, postingText };
-  const base = sessionBinding ? { ...event, sessionBinding } : event;
+  // #407: sign-in, code and CAPTCHA pauses carry one fixed hand-off message for the candidate.
+  const handoff = buildHandoff({ blocker, stage, ats: pauseAts({ url, ats: matchedChannel }) });
+  const withBinding = sessionBinding ? { ...event, sessionBinding } : event;
+  const base = handoff ? { ...withBinding, handoff } : withBinding;
   if (!notify) return { ...base, notifyContext };
   const notifyResult = await attentionNotifyHook(event, notifyContext);
   return notifyResult.attempted ? { ...base, notify: notifyResult } : base;
