@@ -365,7 +365,7 @@ export async function runCli(args, options = {}) {
         env: options.env,
         version: status.installedVersion,
         output,
-        heading: 'No job has been assessed yet.',
+        heading: 'No job has been scored yet. Get one job scored in this sitting.',
       });
       if (guide) status.firstJob = guide;
       const followUps = await printFollowUps({ homeDir, agentHome, env: options.env, output });
@@ -408,7 +408,7 @@ export async function runCli(args, options = {}) {
         env: options.env,
         version: status.installedVersion,
         output,
-        heading: 'Next: complete one first job in review-each.',
+        heading: 'First run: get one job scored in this sitting.',
       });
       if (guide) status.firstJob = guide;
       if (guide && !guide.resumeImported) output(DEMO_HINT);

@@ -53,7 +53,7 @@ test('install and status walk a new install to the first assessment until one ex
     output: (value) => installed.push(value),
   });
   const installText = installed.join('\n');
-  assert.match(installText, /Next: complete one first job in review-each/);
+  assert.match(installText, /First run: get one job scored in this sitting\./);
   assert.match(installText, /resume import --stdin/);
   assert.match(installText, /https:\/\/jobappagent\.com\/jobs/);
   assert.match(installText, /Do not auto-submit/);
@@ -70,15 +70,15 @@ test('install and status walk a new install to the first assessment until one ex
     scheduler: false,
     output: (value) => updated.push(value),
   });
-  assert.doesNotMatch(updated.join('\n'), /Next: complete one first job/);
-  assert.doesNotMatch(updated.join('\n'), /No job has been assessed yet/);
+  assert.doesNotMatch(updated.join('\n'), /First run: get one job scored/);
+  assert.doesNotMatch(updated.join('\n'), /No job has been scored yet/);
 
   const before = [];
   const beforeStatus = await runCli(['status'], {
     ...shared,
     output: (value) => before.push(value),
   });
-  assert.match(before.join('\n'), /No job has been assessed yet/);
+  assert.match(before.join('\n'), /No job has been scored yet/);
   assert.match(before.join('\n'), /resume import --stdin/);
   assert.equal(beforeStatus.firstJob.autoSubmit, false);
 
@@ -93,7 +93,7 @@ test('install and status walk a new install to the first assessment until one ex
     ...shared,
     output: (value) => after.push(value),
   });
-  assert.doesNotMatch(after.join('\n'), /No job has been assessed yet/);
+  assert.doesNotMatch(after.join('\n'), /No job has been scored yet/);
   assert.equal(afterStatus.firstJob, undefined);
 });
 
