@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import worker, { createToken, shouldRefreshActiveInstallations, verifyToken } from '../src/worker.mjs';
+import worker, { clientReadableJobs, createToken, shouldRefreshActiveInstallations, verifyToken } from '../src/worker.mjs';
+import { validateCommunityJobList } from '../../job-application-agent/scripts/source-community-schema.mjs';
 import { CRON_LIVENESS_BATCH_SIZE, DEFAULT_LIVENESS_BATCH_SIZE } from '../src/job-liveness.mjs';
 
 function env() {
@@ -329,6 +330,107 @@ test('/v1/jobs freezes the legacy job object keys without liveness fields', asyn
   assert.equal('livenessStatus' in body.jobs[0], false);
   assert.equal('lastCheckedAt' in body.jobs[0], false);
   assert.equal('closedAt' in body.jobs[0], false);
+});
+
+// #449: installed clients (every version up to 3.8.25) drop a whole page when one row fails their check.
+async function publishedJobs(bindings, jobs) {
+  const installationId = '11111111-1111-4111-8111-111111111111';
+  const ids = [];
+  for (const [index, job] of jobs.entries()) {
+    const { jobId } = await (await jobContribution(bindings, installationId, job)).json();
+    // Distinct days give a fixed page order: the first job is the newest.
+    Object.assign(bindings.communityJobs.get(jobId), {
+      publicationStatus: 'published', reviewStatus: 'maintainer-reviewed', lastSeenAt: `2026-12-${String(18 - index).padStart(2, '0')}T00:00:00.000Z`,
+    });
+    ids.push(jobId);
+  }
+  return ids;
+}
+// Same shape as the one live row that still fails after the provider URL is derived: a long number in the path reads as a phone number.
+const BAD_JOB_URL = 'https://acme.teamtailor.com/jobs/1234567-senior-qa-engineer-555-remote';
+const getJobs = async (bindings, query) => {
+  const response = await worker.fetch(new Request(`https://relay.example.com/v1/jobs?${query}`), bindings);
+  return { response, body: await response.json() };
+};
+
+test('/v1/jobs serves the provider URL derived from the job URL, not a stale stored one (#449)', async () => {
+  const bindings = env();
+  const [jobId] = await publishedJobs(bindings, [
+    { url: 'https://remoteok.com/remote-jobs/1234567', company: 'Acme', role: 'Engineer', applicationChannel: 'other' },
+  ]);
+  // A maintainer corrected the link to the employer's own posting; the stored provider URL kept the old site.
+  Object.assign(bindings.communityJobs.get(jobId), { url: 'https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-123456789abc', applicationChannel: 'lever' });
+  assert.equal(bindings.communityJobs.get(jobId).providerUrl, 'https://remoteok.com');
+  // What the Worker used to send for this row, and why every client dropped the page.
+  const stored = (await bindings.JOB_STORE.list({ limit: 10, cursor: null })).jobs;
+  assert.throws(() => validateCommunityJobList({ version: 1, jobs: stored }), /providerUrl must match the derived provider URL/);
+
+  const { response, body } = await getJobs(bindings, 'limit=10');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-jobs-withheld'), null);
+  assert.equal(body.jobs.length, 1);
+  assert.equal(body.jobs[0].providerUrl, 'https://jobs.lever.co/acme');
+  assert.doesNotThrow(() => validateCommunityJobList(body));
+  // Nothing is written back: the stored row is unchanged.
+  assert.equal(bindings.communityJobs.get(jobId).providerUrl, 'https://remoteok.com');
+});
+
+test('/v1/jobs withholds a row no client can read and keeps paging past it (#449)', async () => {
+  const bindings = env();
+  const ids = await publishedJobs(bindings, [
+    { url: 'https://jobs.ashbyhq.com/acme/11111111-1111-4111-8111-111111111111', company: 'Acme', role: 'Engineer', applicationChannel: 'ashby' },
+    { url: 'https://job-boards.greenhouse.io/acme/jobs/2222222', company: 'Acme', role: 'Designer', applicationChannel: 'greenhouse' },
+    { url: 'https://jobs.lever.co/acme/33333333-3333-4333-8333-333333333333', company: 'Acme', role: 'Analyst', applicationChannel: 'lever' },
+  ]);
+  // The middle row's link was edited into one the client check refuses (same error as the live row).
+  bindings.communityJobs.get(ids[1]).url = BAD_JOB_URL;
+  assert.throws(() => validateCommunityJobList({ version: 1, jobs: [{ jobId: ids[1], url: BAD_JOB_URL, company: 'Acme', role: 'Designer', applicationChannel: 'greenhouse', firstSeenAt: '2026-12-01T00:00:00.000Z', lastSeenAt: '2026-12-17T00:00:00.000Z', contributionCount: 1 }] }), /must not be a personal URL/);
+
+  const whole = await getJobs(bindings, 'limit=10');
+  assert.equal(whole.response.status, 200);
+  assert.equal(whole.response.headers.get('x-jobs-withheld'), '1');
+  assert.deepEqual(whole.body.jobs.map((job) => job.jobId), [ids[0], ids[2]]);
+  assert.equal(whole.body.nextCursor, null);
+  assert.doesNotThrow(() => validateCommunityJobList(whole.body));
+
+  // One row per page: the page that held only the bad row is empty but still hands out the next cursor.
+  const first = await getJobs(bindings, 'limit=1');
+  assert.deepEqual(first.body.jobs.map((job) => job.jobId), [ids[0]]);
+  assert.equal(first.response.headers.get('x-jobs-withheld'), null);
+  const second = await getJobs(bindings, `limit=1&cursor=${encodeURIComponent(first.body.nextCursor)}`);
+  assert.deepEqual(second.body.jobs, []);
+  assert.equal(second.response.headers.get('x-jobs-withheld'), '1');
+  assert.ok(second.body.nextCursor);
+  assert.doesNotThrow(() => validateCommunityJobList(second.body));
+  const third = await getJobs(bindings, `limit=1&cursor=${encodeURIComponent(second.body.nextCursor)}`);
+  assert.deepEqual(third.body.jobs.map((job) => job.jobId), [ids[2]]);
+  assert.equal(third.body.nextCursor, null);
+
+  // Two rows per page, the second withheld: the cursor is taken from the withheld row, so the next page does not read it again.
+  const pair = await getJobs(bindings, 'limit=2');
+  assert.deepEqual(pair.body.jobs.map((job) => job.jobId), [ids[0]]);
+  assert.equal(pair.response.headers.get('x-jobs-withheld'), '1');
+  const rest = await getJobs(bindings, `limit=2&cursor=${encodeURIComponent(pair.body.nextCursor)}`);
+  assert.deepEqual(rest.body.jobs.map((job) => job.jobId), [ids[2]]);
+  assert.equal(rest.response.headers.get('x-jobs-withheld'), null);
+  assert.equal(rest.body.nextCursor, null);
+
+  // Withheld, not removed: the row is still published and still on the site board feed.
+  assert.equal(bindings.communityJobs.get(ids[1]).publicationStatus, 'published');
+  const live = await (await worker.fetch(new Request('https://relay.example.com/v1/jobs/live?limit=10'), bindings)).json();
+  assert.deepEqual(live.jobs.map((job) => job.jobId), ids);
+});
+
+test('clientReadableJobs keeps every stored field of a served row and counts the withheld ones', () => {
+  const good = {
+    jobId: 'community-job-00000000000000aa', url: 'https://jobs.lever.co/acme/44444444-4444-4444-8444-444444444444', company: 'Acme', role: 'Engineer',
+    applicationChannel: 'lever', discoverySource: 'job-board', providerUrl: 'https://www.linkedin.com/jobs',
+    firstSeenAt: '2026-12-01T00:00:00.000Z', lastSeenAt: '2026-12-02T00:00:00.000Z', contributionCount: 3,
+  };
+  const result = clientReadableJobs([good, { ...good, jobId: 'not-a-job-id' }, { ...good, url: 'http://jobs.lever.co/acme/plain-http' }]);
+  assert.deepEqual(result, { jobs: [{ ...good, providerUrl: 'https://jobs.lever.co/acme' }], withheld: 2 });
+  assert.deepEqual(Object.keys(result.jobs[0]), Object.keys(good));
+  assert.deepEqual(clientReadableJobs([]), { jobs: [], withheld: 0 });
 });
 
 test('/v1/jobs/live returns liveness fields and uses a distinct rate-limit scope', async () => {

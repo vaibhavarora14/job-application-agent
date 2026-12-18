@@ -160,6 +160,49 @@ test('confirmed jobs are sanitized, shared anonymously, and public listings are 
   assert.equal(network.requests.length, requestsBeforeInvalidInput);
 });
 
+test('one invalid feed row is left out and the rest of the feed stays readable (#449)', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'source-community-bad-row-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const good = {
+    jobId: 'community-job-abcdef1234567890', url: 'https://jobs.ashbyhq.com/example/12345678-1234-4123-8123-123456789abc', company: 'Example',
+    role: 'Senior Product Engineer', applicationChannel: 'ashby', providerUrl: 'https://jobs.ashbyhq.com/example',
+    firstSeenAt: '2026-08-24T00:00:00.000Z', lastSeenAt: '2026-08-24T00:00:00.000Z', contributionCount: 2,
+  };
+  // The live failure: a provider URL that no longer matches the job URL.
+  const bad = { ...good, jobId: 'community-job-00000000000000aa', providerUrl: 'https://remoteok.com' };
+  const pages = {
+    first: { version: 1, jobs: [good, bad], nextCursor: 'second' },
+    second: { version: 1, jobs: [bad, { ...good, jobId: 'community-job-00000000000000bb' }], nextCursor: null },
+  };
+  const urls = [];
+  const fetch = async (url) => { urls.push(url); return Response.json(pages[new URL(url).searchParams.get('cursor') ?? 'first']); };
+  const client = new SourceCommunityClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch, stderr: () => {} });
+
+  const first = await client.listJobs({ limit: 2 });
+  assert.deepEqual(first.jobs.map((entry) => entry.jobId), ['community-job-abcdef1234567890']);
+  assert.equal(first.nextCursor, 'second');
+  assert.deepEqual(client.lastJobRead, { ok: true });
+  // The feed is not marked unavailable, so the next page is still requested and read.
+  const second = await client.listJobs({ limit: 2, cursor: first.nextCursor });
+  assert.deepEqual(second.jobs.map((entry) => entry.jobId), ['community-job-00000000000000bb']);
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(client.lastJobRead, { ok: true });
+  assert.equal(urls.length, 2);
+});
+
+test('a malformed feed page, or one with no valid row, is still refused as a whole', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'source-community-bad-page-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const page of [
+    { version: 1, jobs: [], nextCursor: null, installationId: 'private' },
+    { version: 1, jobs: [{ jobId: 'bad' }], nextCursor: 'more' },
+  ]) {
+    const client = new SourceCommunityClient({ stateDir: directory, endpoint: 'https://relay.example.com', fetch: async () => Response.json(page), stderr: () => {} });
+    assert.deepEqual(await client.listJobs(), { version: 1, jobs: [], nextCursor: null });
+    assert.deepEqual(client.lastJobRead, { ok: false });
+  }
+});
+
 test('community source listing validates the public response before reuse', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'source-community-list-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

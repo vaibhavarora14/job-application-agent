@@ -5,6 +5,7 @@ import {
   communityJobId,
   communitySourceId,
   validateCommunityJobContributionEnvelope,
+  validateCommunityJobList,
   validateSourceContributionEnvelope,
 } from '../../job-application-agent/scripts/source-community-schema.mjs';
 import {
@@ -714,6 +715,44 @@ async function contributeJob(request, env) {
 
 const LIVE_STATUSES = new Set(['open', 'closed', 'unknown']);
 
+/**
+ * The rows of a GET /v1/jobs page that installed clients accept (#449). Every client version
+ * validates each row with validateCommunityJobList and drops the whole page when one row fails,
+ * so one bad published row used to hide every later page. Two rules here:
+ * - providerUrl is always derived from the job URL. The stored column is the value derived at
+ *   contribution time and goes stale when a maintainer corrects the URL during review.
+ * - a row that still fails the client check is withheld from this endpoint (not changed or
+ *   deleted; it stays in D1 and on /v1/jobs/live). `withheld` counts them for the response header.
+ * The check here is the one in this repo, while installed clients up to 3.8.25 keep the check they
+ * shipped with and still drop a whole page. So do not loosen a rule in validateCommunityJobList
+ * (to serve a withheld row, for example) while those clients are supported: this endpoint would
+ * then serve a row that they reject, and #449 is back for them.
+ */
+export function clientReadableJobs(rows) {
+  const jobs = [];
+  for (const row of rows) {
+    try {
+      const { providerUrl: _stored, ...entry } = row;
+      const [checked] = validateCommunityJobList({ version: 1, jobs: [entry] }).jobs;
+      jobs.push({ ...row, providerUrl: checked.providerUrl });
+    } catch { /* Withheld: no installed client could read a page that contains it. */ }
+  }
+  return { jobs, withheld: rows.length - jobs.length };
+}
+
+/**
+ * The page cursor comes from the last row read, served or withheld, so a withheld row is never read
+ * twice and never ends the feed early. (A stored row with a malformed jobId or lastSeenAt, which
+ * the contribution path cannot create, would still give a cursor that the next request refuses,
+ * as before #449.)
+ */
+function jobListResponse(rows, hasMore) {
+  const { jobs, withheld } = clientReadableJobs(rows);
+  const output = response({ version: 1, jobs, nextCursor: hasMore ? encodeJobCursor(rows.at(-1)) : null }, 200, 'no-store');
+  if (withheld > 0) output.headers.set('x-jobs-withheld', String(withheld));
+  return output;
+}
+
 async function parseJobListQuery(request) {
   const url = new URL(request.url);
   for (const key of url.searchParams.keys()) if (!['limit', 'cursor'].includes(key)) throw Object.assign(new Error('invalid_job_query'), { status: 400 });
@@ -760,15 +799,14 @@ async function listJobs(request, env) {
     const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT, Date.now(), { allowStale: true });
     if (snapshot) {
       const page = pageSnapshot(snapshot, query);
-      const jobs = page.jobs.map(({ livenessStatus, lastCheckedAt, closedAt, ...job }) => job);
-      const fallback = response({ version: 1, jobs, nextCursor: page.hasMore ? encodeJobCursor(page.jobs.at(-1)) : null }, 200, 'no-store');
+      const fallback = jobListResponse(page.jobs.map(({ livenessStatus, lastCheckedAt, closedAt, ...job }) => job), page.hasMore);
       fallback.headers.set('x-last-good', '1');
       return fallback;
     }
     return response({ error: 'jobs_unavailable' }, 503);
   }
   // Outside the D1 try (#436): only a D1 failure may turn into a fallback.
-  const output = response({ version: 1, jobs: result.jobs, nextCursor: result.hasMore ? encodeJobCursor(result.jobs.at(-1)) : null }, 200, 'no-store');
+  const output = jobListResponse(result.jobs, result.hasMore);
   try { await rememberJobResponse(request, output); } catch { /* The page is still good. */ }
   return output;
 }

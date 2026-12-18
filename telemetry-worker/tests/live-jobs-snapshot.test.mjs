@@ -13,6 +13,7 @@ import {
   snapshotDue,
 } from '../src/live-jobs-snapshot.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
+import { validateCommunityJobList } from '../../job-application-agent/scripts/source-community-schema.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
 const migrationsDir = fileURLToPath(new URL('../migrations', import.meta.url));
@@ -207,10 +208,11 @@ test('KV-backed live page obtains newest timestamp from the snapshot without any
 
 test('community jobs serve the last-good page when D1 reads fail', async () => {
   const env = bindings(null);
-  env.JOB_STORE = { async list() { return { jobs: [{ jobId: 'community-last-good' }], hasMore: false }; } };
+  env.JOB_STORE = { async list() { return { jobs: [clientJob('1a57600d00000001', 'https://jobs.lever.co/acme/last-good')], hasMore: false }; } };
   const path = '/v1/jobs?limit=99';
   const first = await getJson(env, path);
   assert.equal(first.response.status, 200);
+  assert.deepEqual(first.body.jobs.map((job) => job.jobId), ['community-job-1a57600d00000001']);
   env.JOB_STORE.list = async () => { throw new Error('D1_ERROR: Daily row read limit exceeded'); };
   const fallback = await getJson(env, path);
   assert.equal(fallback.response.status, 200);
@@ -244,14 +246,25 @@ test('snapshot cadence is every 30 min on the UTC clock; other ticks only rebuil
   assert.equal(kv.puts, 1);
 });
 
+// /v1/jobs serves only rows that installed clients accept (#449), so its fixtures are client-valid.
+const STALE_JOB_ID = 'community-job-57a1e00000000001';
+function clientJob(suffix, url, overrides = {}) {
+  return {
+    jobId: `community-job-${suffix}`, url, company: 'Acme', role: 'Engineer', applicationChannel: 'lever',
+    providerUrl: 'https://jobs.lever.co/acme', firstSeenAt: '2026-12-01T00:00:00.000Z', lastSeenAt: '2026-12-01T00:00:00.000Z',
+    contributionCount: 1, ...overrides,
+  };
+}
+
 // hosted#73: when D1 fails in a fresh isolate, an older KV snapshot keeps /jobs populated.
 function staleSnapshotKv() {
   resetSnapshotMemo();
   const kv = memoryKv();
   const sevenHoursAgo = new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString();
   kv.map.set(SNAPSHOT_KEY, serializeSnapshot([{
-    job_id: 'stale-snapshot-job', canonical_url: 'https://example.com/stale-snapshot-job', company: 'Example', role: 'Engineer',
-    application_channel: 'url', discovery_source: null, provider_url: 'https://example.com/stale-snapshot-job',
+    job_id: STALE_JOB_ID, canonical_url: 'https://jobs.lever.co/acme/stale-snapshot-job', company: 'Acme', role: 'Engineer',
+    // A stale stored provider URL, as left behind by a URL corrected during review (#449).
+    application_channel: 'lever', discovery_source: null, provider_url: 'https://remoteok.com',
     first_seen_at: '2026-12-01T00:00:00.000Z', last_seen_at: '2026-12-01T00:00:00.000Z', liveness_status: 'open',
     last_checked_at: '2026-12-03T00:00:00.000Z', closed_at: null, contribution_count: 1,
   }], sevenHoursAgo, '2026-12-03T00:00:00.000Z'));
@@ -267,7 +280,7 @@ test('live jobs serve a stale KV snapshot (no-store) instead of 503 when D1 fail
   assert.equal(response.headers.get('x-last-good'), '1');
   assert.equal(response.headers.get('x-live-jobs-source'), 'snapshot-stale');
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(body.jobs.map((job) => job.jobId), ['stale-snapshot-job']);
+  assert.deepEqual(body.jobs.map((job) => job.jobId), [STALE_JOB_ID]);
   assert.equal(body.meta.newestLastCheckedAt, '2026-12-03T00:00:00.000Z');
 });
 
@@ -289,7 +302,10 @@ test('community jobs fall back to a stale snapshot, and fail closed only with no
   const { response, body } = await getJson(env, '/v1/jobs?limit=9');
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('x-last-good'), '1');
-  assert.deepEqual(body.jobs.map((job) => job.jobId), ['stale-snapshot-job']);
+  assert.deepEqual(body.jobs.map((job) => job.jobId), [STALE_JOB_ID]);
+  // #449: the snapshot path also serves the provider URL derived from the job URL, not the stored one.
+  assert.equal(body.jobs[0].providerUrl, 'https://jobs.lever.co/acme');
+  assert.doesNotThrow(() => validateCommunityJobList(body));
   resetSnapshotMemo();
   const bare = bindings(null, memoryKv());
   bare.JOB_STORE = { listLive: d1LimitError, newestLastCheckedAt: d1LimitError };
