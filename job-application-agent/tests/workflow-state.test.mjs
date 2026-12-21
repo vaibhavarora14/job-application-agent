@@ -216,6 +216,20 @@ test('source diversity is independent of ATS and concentration explanations are 
   assert.equal(cli(env, ['round', 'complete', '--stdin'], { roundId }).completionRecorded, false);
 });
 
+test('several company boards count as one discovery source', async (t) => {
+  const { env } = await fixture(t, 'company-boards');
+  const { roundId } = cli(env, ['round', 'start', '--stdin'], { requestedCount: 1 });
+  const check = { roundId, status: 'blocked', blocker: 'site-error', evidence: 'The company board did not load.' };
+  for (const sourceId of ['razorpay-careers', 'meesho-careers', 'sarvam-careers']) cli(env, ['round', 'source', '--stdin'], { ...check, sourceId });
+  const { discovery } = cli(env, ['round', 'status', roundId]);
+  assert.equal(discovery.attemptedSourceCount, 1);
+  assert.equal(discovery.coverageSatisfied, false);
+  recordLeads(env, roundId, 'razorpay-careers', [submission(1, roundId)]);
+  const saved = cli(env, ['ledger', 'add', '--stdin'], submission(1, roundId, { discoverySourceId: 'razorpay-careers' }));
+  assert.equal(JSON.stringify(saved).includes('razorpay-careers'), false);
+  assert.equal(cli(env, ['round', 'status', roundId]).discovery.attemptedSourceCount, 1);
+});
+
 test('blocked-only attempts and two views of the same network do not satisfy discovery', async (t) => {
   const { env } = await fixture(t, 'blocked-discovery');
   const { roundId } = cli(env, ['round', 'start', '--stdin'], { requestedCount: 1 });

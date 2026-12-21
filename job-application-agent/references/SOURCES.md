@@ -22,6 +22,14 @@ Optional filter input for `sources list --stdin`. These are the only keys: `regi
 }
 ```
 
+### Company boards that hire in India
+
+The catalog also lists the public job boards of single companies that hire engineers in India, on Greenhouse, Ashby, Lever, and Workday. Their `kind` is `direct-employer`, their `regions` are `["india"]`, and they carry `coverageSourceId: "direct-company-careers"`. List only these with `{"regions": ["india"], "kinds": ["direct-employer"]}`. A board lists every location, so filter it for India or for remote roles open to India, and check the location on each posting.
+
+One company's board is a place to look, not an independent discovery source. A board `id` is accepted wherever a source ID is, and is stored as `direct-company-careers`. However many boards you search, they count as one source toward the three-source minimum and the 60% concentration check. Record a lead for each posting, then one `round source` report with `sourceId: "direct-company-careers"` that names the boards you searched in `evidence`.
+
+Before adding a board, confirm all of these from the public page or its public API: the URL opens without a sign-in and stays on the job system's own host, the board belongs to that company, and it lists open engineering roles located in India or remote roles open to India. Put the role count and check date in the pull request. Leave out recruiter boards that post for client companies. Remove a board when it closes, moves, or stops hiring in India.
+
 `sources list` combines the packaged catalog with the live repeatable-source registry. Public v1 community entries are always maintainer-approved and have `registryStatus: "community-reviewed"`. Their `id` and `communitySourceId` are the same stable community ID and may be stored as `discoverySourceId`. `sources jobs` returns the newest maintainer-reviewed confirmed job links, 50 at a time by default, with an opaque `nextCursor` for pagination. When the feed cannot be read, the output adds `communityFeedUnavailable: true`. Each `sources jobs` call is also noted locally (time, success, job count; no job data) so rounds can verify the feed was pulled; record its leads and coverage under `discoverySourceId` `community-jobs-feed`. Both are discovery leads, not endorsements or eligibility claims. Resolve every lead to the direct employer or ATS page and verify that posting immediately before assessment and submission.
 
 Store three independent attribution fields when available:

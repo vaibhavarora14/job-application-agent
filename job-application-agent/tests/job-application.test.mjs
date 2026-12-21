@@ -1782,6 +1782,37 @@ test('CLI emits bounded source coverage without private evidence or attribution'
   assert.equal(JSON.stringify(captured).includes(sourceId), false);
 });
 
+test('reports for several company boards in one call send one source_checked event', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'job-agent-company-boards-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const captured = [];
+  const server = createServer(async (request, response) => {
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    captured.push(JSON.parse(raw));
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ accepted: true }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await writeFile(join(directory, 'telemetry.json'), JSON.stringify({ version: 1, enabled: true, disclosed: true, graceConsumed: true, installationEventPending: false, identityEnabled: false, installationId: crypto.randomUUID(), token: 'synthetic-token', tokenExpiresAt: '2099-01-01T00:00:00Z' }));
+  const env = { ...isolatedCliEnv(directory), JOB_APPLICATION_AGENT_TELEMETRY_URL: `http://127.0.0.1:${server.address().port}` };
+  const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
+  const run = async (args, input) => {
+    const result = await runCli(script, args, input, env);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const { roundId } = await run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  const boards = ['razorpay-careers', 'meesho-careers'];
+  for (const [i, sourceId] of boards.entries()) {
+    await run(['round', 'lead', '--stdin'], { roundId, sourceId, url: `https://fixture.example/jobs/${i}`, company: `Fixture ${i}`, disposition: 'qualified', observedAt: '2026-08-01T00:00:00Z', evidence: 'Private lead assessment' });
+  }
+  await run(['round', 'source', '--stdin'], { sources: boards.map((sourceId) => ({ roundId, sourceId, status: 'searched', evidence: `Searched ${sourceId}` })) });
+  const events = captured.filter((body) => body.event === 'source_checked').map((body) => body.properties);
+  assert.deepEqual(events, [{ sourceId: 'direct-company-careers', status: 'searched', reviewedCount: 2, qualifiedCount: 2 }]);
+});
+
 test('builds started, paused, and skipped application telemetry without PII', async () => {
   const job = { ...matchingJob, url: 'https://jobs.example.com/roles/42?utm=1', eligibility: 'eligible', applicationChannel: 'greenhouse' };
   const started = await telemetryApplicationStarted(job, {
