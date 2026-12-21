@@ -171,6 +171,8 @@ export function postHogCaptureUrl(host, path = "/i/v0/e/") {
  *   event: string,
  *   distinctId: string,
  *   properties?: Record<string, unknown>,
+ *   uuid?: string,
+ *   timestamp?: string,
  * }} input
  */
 export async function captureSitePostHogEvent(env, input) {
@@ -183,7 +185,8 @@ export async function captureSitePostHogEvent(env, input) {
     event: input.event,
     distinctId: input.distinctId,
     properties: input.properties,
-    uuid: crypto.randomUUID(),
+    uuid: input.uuid ?? crypto.randomUUID(),
+    timestamp: input.timestamp,
   });
   const fetchFn = env.POSTHOG_FETCH ?? fetch;
   try {
