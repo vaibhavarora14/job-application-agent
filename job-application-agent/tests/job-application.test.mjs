@@ -1816,6 +1816,12 @@ test('reports for several company boards in one call send one source_checked eve
   const community = ['community-0123456789abcdef', 'community-fedcba9876543210'];
   await run(['round', 'source', '--stdin'], { sources: community.map((sourceId) => ({ roundId, sourceId, status: 'blocked', blocker: 'site-error', evidence: 'The page did not load.' })) });
   assert.deepEqual(captured.filter((body) => body.event === 'source_checked').map((body) => body.properties.sourceId), ['community', 'community']);
+  // The same check in two rounds is two checks.
+  const other = await run(['round', 'start', '--stdin'], { requestedCount: 1 });
+  assert.notEqual(other.roundId, roundId);
+  captured.length = 0;
+  await run(['round', 'source', '--stdin'], { sources: [roundId, other.roundId].map((id) => ({ roundId: id, sourceId: 'indeed', status: 'blocked', blocker: 'login', evidence: 'The page needs a sign-in.' })) });
+  assert.equal(captured.filter((body) => body.event === 'source_checked').length, 2);
 });
 
 test('builds started, paused, and skipped application telemetry without PII', async () => {

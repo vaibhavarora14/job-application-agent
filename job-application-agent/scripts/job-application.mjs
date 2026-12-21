@@ -4944,10 +4944,10 @@ async function executeCommand(argv, telemetry, session, community) {
     result = await roundSource(await jsonStdin());
     const reports = result.sourceCount != null && Array.isArray(result.results) ? result.results : [result];
     // Reports for several company boards share one source id and its lead totals (#408): count them once.
-    // The stored id is part of the key because telemetry collapses distinct community sources to one id.
+    // Telemetry omits the round and collapses community ids, so the key also has the stored round and source.
     const checks = new Map(reports.map((report) => {
       const check = sourceCheckedTelemetry(report);
-      return [JSON.stringify([report.sourceId, check]), check];
+      return [JSON.stringify([report.roundId, report.sourceId, check]), check];
     }));
     for (const check of checks.values()) await emitDomainEvent(telemetry, session, check);
   }
