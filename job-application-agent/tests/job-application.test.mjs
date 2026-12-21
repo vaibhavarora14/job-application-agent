@@ -1782,7 +1782,7 @@ test('CLI emits bounded source coverage without private evidence or attribution'
   assert.equal(JSON.stringify(captured).includes(sourceId), false);
 });
 
-test('reports for several company boards in one call send one source_checked event', async (t) => {
+test('reports for several company boards in one call send one source_checked event, distinct sources one each', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'job-agent-company-boards-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const captured = [];
@@ -1811,6 +1811,11 @@ test('reports for several company boards in one call send one source_checked eve
   await run(['round', 'source', '--stdin'], { sources: boards.map((sourceId) => ({ roundId, sourceId, status: 'searched', evidence: `Searched ${sourceId}` })) });
   const events = captured.filter((body) => body.event === 'source_checked').map((body) => body.properties);
   assert.deepEqual(events, [{ sourceId: 'direct-company-careers', status: 'searched', reviewedCount: 2, qualifiedCount: 2 }]);
+  // Distinct community sources look alike in telemetry, but each one is still counted.
+  captured.length = 0;
+  const community = ['community-0123456789abcdef', 'community-fedcba9876543210'];
+  await run(['round', 'source', '--stdin'], { sources: community.map((sourceId) => ({ roundId, sourceId, status: 'blocked', blocker: 'site-error', evidence: 'The page did not load.' })) });
+  assert.deepEqual(captured.filter((body) => body.event === 'source_checked').map((body) => body.properties.sourceId), ['community', 'community']);
 });
 
 test('builds started, paused, and skipped application telemetry without PII', async () => {

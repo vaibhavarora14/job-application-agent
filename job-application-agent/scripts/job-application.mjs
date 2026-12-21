@@ -117,7 +117,7 @@ const SOURCE_CATALOG_URL = new URL('../references/SOURCES.json', import.meta.url
 const SOURCE_CATALOG = JSON.parse(readFileSync(SOURCE_CATALOG_URL, 'utf8'));
 if (!Array.isArray(SOURCE_CATALOG)) throw new Error('The packaged source catalog is invalid.');
 // A single company's board (#408) is one place to look, not an independent discovery source: its
-// catalog id is accepted anywhere a source id is, and stored as its `coverageSourceId`. Several company
+// catalog id is accepted as a sourceId or discoverySourceId, and stored as its `coverageSourceId`. Several company
 // boards therefore never add up to several sources, and no new id reaches rounds, cloud state or telemetry.
 const COMPANY_BOARD_COVERAGE_IDS = new Map(SOURCE_CATALOG.filter((source) => source.coverageSourceId != null)
   .map((source) => [sourceId(source.id, 'source catalog id'), sourceId(source.coverageSourceId, 'source catalog coverageSourceId')]));
@@ -4944,7 +4944,11 @@ async function executeCommand(argv, telemetry, session, community) {
     result = await roundSource(await jsonStdin());
     const reports = result.sourceCount != null && Array.isArray(result.results) ? result.results : [result];
     // Reports for several company boards share one source id and its lead totals (#408): count them once.
-    const checks = new Map(reports.map((report) => sourceCheckedTelemetry(report)).map((check) => [JSON.stringify(check), check]));
+    // The stored id is part of the key because telemetry collapses distinct community sources to one id.
+    const checks = new Map(reports.map((report) => {
+      const check = sourceCheckedTelemetry(report);
+      return [JSON.stringify([report.sourceId, check]), check];
+    }));
     for (const check of checks.values()) await emitDomainEvent(telemetry, session, check);
   }
   else if (area === 'round' && action === 'status') result = await roundStatus(value ?? null);
