@@ -54,7 +54,15 @@ Cookies and `Referer` are stripped; `Set-Cookie` from PostHog is dropped. Server
 
 ### Server capture must outlive the response
 
-Both server events go through `trackFoundingServerEvent` (`lib/founding-server-events.mjs`), which hands the capture to `waitUntil` from `cloudflare:workers`. Do not call `captureSitePostHogEvent` as `void …` from a route: Workers cancel I/O still pending when the response is sent, which is why both events stayed at 0 until hosted#56. The helper never throws into the money path. When a capture is skipped (no `POSTHOG_PROJECT_API_KEY`) or PostHog rejects it, it logs one `posthog_server_capture_failed` line per isolate with `event`, `reason` (`missing_project_api_key`, `http_status`, `network_error`) and `status` only, no key and no ids; look for it in Workers Logs.
+Both server events go through `trackFoundingServerEvent` (`lib/founding-server-events.mjs`), which hands the capture to `waitUntil` from `cloudflare:workers`. Do not call `captureSitePostHogEvent` as `void …` from a route: Workers cancel I/O still pending when the response is sent, which is why both events stayed at 0 until hosted#56. The helper never throws into the money path. When a capture is skipped (no `POSTHOG_PROJECT_API_KEY`) or PostHog rejects it, it logs one `posthog_server_capture_failed` line per isolate with `event`, `reason` (`missing_project_api_key`, `http_status`, `network_error`, `receipt_error`) and `status` only, no key and no ids; look for it in Workers Logs.
+
+### Count confirmed purchases
+
+Count distinct nonempty `purchaseIdHash` values separately for each server event. Reused checkouts can emit multiple events. Do not add daily distinct counts together. Browser clicks, returns and installations are separate signals. The ordered funnel is **unverified**. Do not join identities or infer zero sales from missing events.
+
+For confirmations only, the Worker keeps an analytics delivery receipt in D1 under `founding_confirmation_delivery`. It stores a UUID derived from the purchase hash, the first attempt time and a delivery flag. A 2xx response marks the receipt delivered. It does not prove ingestion. Network and 5xx failures get one retry in the background. Further failures require a later webhook delivery. A receipt store outage before sending also requires a later delivery. Without one, analytics can undercount. Billing and Support proceed independently.
+
+Overlapping deliveries or a lost acknowledgement can send multiple requests with the same UUID, event, distinct ID and timestamp. [PostHog merges duplicates eventually](https://posthog.com/docs/data/events). Count distinct purchases even while merges are pending. The receipt covers attempts since deployment only. Roll back by restoring the previous Worker and leave the receipt table unused.
 
 ## Verify ingest
 
