@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FIRST_RUN_QUERY, MIN_INSTALLS_FOR_ALERT, SITE_QUERY, firstRunFunnel, isTestInstall, main, reportBody, runQuery, siteSuccess, versionAtLeast } from '../funnel-report.mjs';
+import { FIRST_RUN_QUERY, LOW_SUCCESS_RATE, MIN_FORMS_FOR_ALERT, MIN_INSTALLS_FOR_ALERT, SITE_QUERY, firstRunFunnel, isTestInstall, main, reportBody, runQuery, siteSuccess, versionAtLeast } from '../funnel-report.mjs';
 import { setGhRunner } from '../lib/alert.mjs';
 
 const install = (id, steps = {}, extra = {}) => ({ distinct_id: id, skillVersion: '3.8.21', installSource: 'npx-latest', installed: 1, ranCommand: 0, profile: 0, assessed: 0, submitted: 0, ...steps, ...extra });
@@ -182,4 +182,73 @@ test('healthy sites produce no alert', async () => {
   const orig = console.log; console.log = () => {};
   try { assert.equal(await main(['--rows-file', file]), 0); } finally { console.log = orig; setGhRunner(null); }
   assert.equal(calls.length, 0);
+});
+
+// --- #457: scripted test batches marked at the source -------------------------------------------
+
+// Synthetic ids and counts. `genuine-local` is a real person using a local checkout.
+const REAL = ['genuine-npx-1', 'genuine-npx-2', 'genuine-local'];
+const source = id => (id === 'genuine-local' ? 'local-checkout' : 'npx-latest');
+const opened = (id, ats, jobs, extra = {}) => row('application_started', ats, jobs, { distinct_id: id, startTrigger: 'form', installSource: source(id), jobs, ...extra });
+const sent = (id, ats, jobs, extra = {}) => row('application_submitted', ats, jobs, { distinct_id: id, installSource: source(id), jobs, ...extra });
+const cleanSample = {
+  firstRun: REAL.map(id => install(id, { ranCommand: 5, profile: 1, assessed: 4, submitted: 1 }, { installSource: source(id), installSources: [source(id)], skillVersions: ['3.8.27'] })),
+  sites: REAL.flatMap(id => [
+    opened(id, 'company', 5), sent(id, 'company', 4),
+    opened(id, 'ashby', 5), sent(id, 'ashby', 4),
+    opened(id, 'workday', 6), sent(id, 'workday', 2), // genuinely low: 6 of 18
+  ]),
+};
+// One local checkout opens many forms and submits almost none; only the version differs when marked.
+const batch = skillVersion => {
+  const from = { installSource: 'local-checkout', skillVersion };
+  return {
+    firstRun: [install('scripted-batch', { ranCommand: 90, profile: 1, assessed: 80, submitted: 1 }, { ...from, installSources: ['local-checkout'], skillVersions: [skillVersion] })],
+    sites: [opened('scripted-batch', 'company', 60, from), sent('scripted-batch', 'company', 1, from), opened('scripted-batch', 'ashby', 30, from)],
+  };
+};
+const plus = (a, b) => ({ firstRun: [...a.firstRun, ...b.firstRun], sites: [...a.sites, ...b.sites] });
+
+async function evaluate(sample) {
+  const { excluded: excludedInstalls, ...funnel } = firstRunFunnel(sample.firstRun);
+  const { excluded: excludedEvents, ...site } = siteSuccess(sample.sites);
+  const file = join(mkdtempSync(join(tmpdir(), 'funnel-report-')), 'rows.json');
+  writeFileSync(file, JSON.stringify(sample));
+  const calls = [];
+  setGhRunner(args => { calls.push(args); return args[1] === 'list' ? '[]' : ''; });
+  const orig = console.log; console.log = () => {};
+  try { await main(['--rows-file', file], { now: new Date('2026-12-21T05:00:00Z') }); } finally { console.log = orig; setGhRunner(null); }
+  const alerts = calls.filter(args => args[0] === 'issue' && args[1] === 'create').map(args => args[args.indexOf('--body') + 1].match(/^Below .*$/m)[0]);
+  return { counts: { funnel, site }, low: site.low.map(s => s.ats), alerts, excludedInstalls, excludedEvents };
+}
+
+test('a marked test batch leaves the clean counts and alerts unchanged; unmarked it raises false alerts (#457)', async () => {
+  const clean = await evaluate(cleanSample);
+  assert.deepEqual(clean.low, ['workday'], 'the genuine low-rate site still alerts');
+  assert.deepEqual(clean.alerts, ['Below 50% success with 10+ jobs opened from 3+ installs: workday (33%).']);
+  assert.equal(clean.counts.funnel.installed, 3, 'the genuine local install counts');
+
+  const unmarked = await evaluate(plus(cleanSample, batch('3.8.27')));
+  assert.deepEqual(unmarked.low, ['company', 'ashby', 'workday'], 'reproduces the false company and Ashby alerts');
+  assert.equal(unmarked.counts.funnel.installed, 4);
+
+  const marked = await evaluate(plus(cleanSample, batch('3.8.27-test')));
+  assert.deepEqual(marked.counts, clean.counts);
+  assert.deepEqual(marked.alerts, clean.alerts);
+  assert.deepEqual([marked.excludedInstalls, marked.excludedEvents], [1, 91], 'the batch is reported as excluded, not hidden');
+});
+
+test('a local install is needed for the low-rate alert to reach three installs, so it is counted (#457)', async () => {
+  const withoutLocal = { ...cleanSample, sites: cleanSample.sites.filter(r => r.distinct_id !== 'genuine-local') };
+  assert.deepEqual((await evaluate(withoutLocal)).low, []);
+  assert.deepEqual((await evaluate(cleanSample)).low, ['workday']);
+});
+
+test('alert thresholds stay at 10 jobs, 3 installs and strictly below 50% (#457)', () => {
+  assert.deepEqual([MIN_FORMS_FOR_ALERT, MIN_INSTALLS_FOR_ALERT, LOW_SUCCESS_RATE], [10, 3, 0.5]);
+  const low = (opens, submits) => siteSuccess([...opens.map((n, i) => opened(REAL[i], 'lever', n)), sent(REAL[0], 'lever', submits)]).low.length;
+  assert.equal(low([4, 3, 3], 4), 1);
+  assert.equal(low([4, 3, 3], 5), 0, 'exactly 50%');
+  assert.equal(low([3, 3, 3], 0), 0, '9 jobs');
+  assert.equal(low([5, 5], 0), 0, '2 installs');
 });

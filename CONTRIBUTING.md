@@ -58,6 +58,22 @@ Configure `POSTHOG_PERSONAL_API_KEY` with `query:read` on PostHog project 556627
 
 The monitors create the `ops-alert` label when needed. To inspect behavior without issue changes, use **Actions → workflow → Run workflow** and leave `dry_run` enabled; scheduled runs always operate normally. Health dry runs still make the HTTP probes, submit-quality dry runs still query PostHog, and pending-work dry runs inventory repositories. Submit-quality logic can also run offline with `node scripts/ops/submit-quality.mjs --dry-run --events-file path/to/events.json`.
 
+### Scripted test batches
+
+An unmarked batch looks like real use and can raise a false site alert, so mark it before its first command. Nothing guesses later: neither a large volume nor a local checkout counts as a test.
+
+```bash
+export JAA_TEST=1 JOB_APPLICATION_AGENT_STATE_DIR="$(mktemp -d)"
+export JOB_APPLICATION_AGENT_CLOUD_CONFIG="$JOB_APPLICATION_AGENT_STATE_DIR/no-cloud.json"
+export JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE="com.vaibhavarora.job-application-agent.test-$$"
+```
+
+- Export all four. The state directory alone does not isolate a configured private cloud ledger or the saved profile. Then run `profile set --stdin` with made-up details: on a Mac that still holds the old Codex-era Keychain profile, the first profile read would otherwise copy it into the test entry. Afterwards, remove that entry with `security delete-generic-password -s "$JOB_APPLICATION_AGENT_KEYCHAIN_SERVICE"`.
+- `JAA_TEST=1` sends no analytics to production. Events stay in the local queue, and a later normal command drops them unsent.
+- To check the live relay on purpose, add `JAA_TEST_LIVE_TELEMETRY=1`. The CLI then reports its version as `X.Y.Z-test` from the first event, under a separate test identity in `telemetry-test/`, and never sends the saved name or email. The ops reports exclude that identity. The public totals on the website do not exclude it: its install, scored jobs, submits and outcomes are added for good. It can also share confirmed public jobs, because community sharing is separate from this marker. Keep these runs rare, never use one for simulated submits, and run `sources sharing disable` after the exports above and before anything else.
+- Normal use of a local checkout needs no setting and counts as real use.
+- The marker covers new events only. A batch run without it, or on a CLI older than this rule in live mode, is not marked afterwards.
+
 ## Review and merge
 
 All required checks and review conversations must be complete. New commits dismiss stale approvals. Do not ask a maintainer to bypass quality gates for an external contribution.

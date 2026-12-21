@@ -148,7 +148,7 @@ test('telemetry timing and the application_started time still win over the local
   const second = await telemetryEnv(t);
   await writeFile(join(second.directory, 'review-started.json'), JSON.stringify(started), { mode: 0o600 });
   const { jobHash } = await jobIdentity(URL_A);
-  await writeFile(join(second.directory, 'telemetry-attempt-dedupe.json'), JSON.stringify({ keys: [`application_started:${jobHash}`], startedAtByJobHash: { [jobHash]: new Date(Date.now() - 45_000).toISOString() } }), { mode: 0o600 });
+  await writeFile(join(second.directory, 'telemetry-attempt-dedupe.test.json'), JSON.stringify({ keys: [`application_started:${jobHash}`], startedAtByJobHash: { [jobHash]: new Date(Date.now() - 45_000).toISOString() } }), { mode: 0o600 });
   await ledgerAdd(second.env);
   assert.equal(events(second.captured, 'application_submitted')[0].properties.durationBucket, '30-60s');
 });
