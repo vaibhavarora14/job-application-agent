@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildPublicStats, isSnapshotServable, maybeWritePublicStatsSnapshot, publicStatsResponse, PUBLIC_STATS_SNAPSHOT_KEY, recordPublicAggregate, refreshActiveInstallations30d } from '../src/public-stats.mjs';
+import worker from '../src/worker.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -290,4 +291,50 @@ test('snapshots are servable only when recent and from the current week and mont
   assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-20T23:59:59.999Z')), true);
   assert.equal(isSnapshotServable('2026-12-20T23:30:00Z', new Date('2026-12-21T00:00:00Z')), false);
   assert.equal(isSnapshotServable('2026-12-20T23:59:59.500Z', new Date('2026-12-21T00:00:00.200Z')), false);
+});
+
+sqliteTest('publication order is opt-in, stable across tied days, and isolated from legacy cursors and fallback', async () => {
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const env = { SIGNING_SECRET: 'test-only-public-feed-key-445', PUBLIC_STATS_DB: db };
+  const id = n => 'community-job-' + String(n).padStart(16, '0');
+  const add = (n, published, status = 'published') => {
+    const seen = '2026-09-0' + n + 'T00:00:00.000Z';
+    db.database.prepare(`INSERT INTO community_jobs (
+      job_id, canonical_url, company, role, application_channel, provider_url, publication_status,
+      review_status, published_at, first_seen_at, last_seen_at, first_skill_version, last_skill_version, contribution_count
+    ) VALUES (?, ?, 'Acme', 'Engineer', 'greenhouse', 'https://boards.greenhouse.io/acme', ?,
+      'maintainer-reviewed', ?, ?, ?, '3.7.0', '3.7.0', 1)`).run(
+      id(n), 'https://boards.greenhouse.io/acme/jobs/' + (1000 + n), status, published, seen, seen);
+  };
+  add(1, '2026-12-18T22:20:11.123Z');
+  add(2, '2026-12-18T04:10:00.000Z');
+  add(3, null);
+  add(4, 'invalid');
+  add(5, '2026-08-10T00:00:00.000Z');
+  add(6, '2026-12-19T00:00:00.000Z', 'pending');
+  const get = (publication, cursor = '') => worker.fetch(new Request(
+    'https://publication.example.com/v1/jobs?limit=1' + (cursor ? '&cursor=' + cursor : ''),
+    { headers: publication ? { 'x-job-order': 'publication' } : {} }), env);
+  const legacy = await (await get(false)).json();
+  assert.equal(legacy.jobs[0].jobId, id(5));
+  assert.equal('publishedAt' in legacy.jobs[0], false);
+  const first = await get(true);
+  assert.equal(first.headers.get('x-job-order'), 'publication');
+  let page = await first.json();
+  assert.equal((await get(false, page.nextCursor)).status, 400);
+  assert.equal((await get(true, legacy.nextCursor)).status, 400);
+  const rows = [];
+  for (let i = 0; i < 5; i++) {
+    rows.push(...page.jobs);
+    if (!page.nextCursor) break;
+    page = await (await get(true, page.nextCursor)).json();
+  }
+  assert.equal(page.nextCursor, null);
+  assert.deepEqual(rows.map(job => job.jobId), [2, 1, 5, 4, 3].map(id));
+  assert.deepEqual(rows.map(job => job.publishedAt), [
+    '2026-12-18T00:00:00.000Z', '2026-12-18T00:00:00.000Z', '2026-08-10T00:00:00.000Z', undefined, undefined]);
+  delete env.PUBLIC_STATS_DB;
+  assert.equal((await get(true)).status, 503);
+  assert.deepEqual(await (await get(false)).json(), legacy);
 });

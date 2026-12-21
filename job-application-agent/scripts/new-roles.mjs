@@ -6,7 +6,7 @@
 // recorded in telemetry. Every failure (no profile, feed unreachable, unreadable state) returns
 // null so the caller shows nothing.
 //
-// "New" means first seen by the feed since the last run. The feed stores firstSeenAt as a UTC day
+// "New" uses the later of first sighting and public release. Both are UTC days
 // (midnight), so the day of the last run is compared inclusively and the job IDs already counted on
 // that day are kept in last-run.json to avoid showing them twice.
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -17,7 +17,7 @@ import { normalizeCommunityJobUrl } from './source-community-schema.mjs';
 
 export const LAST_RUN_FILE = 'last-run.json';
 export const NEW_ROLES_PAGE_SIZE = 100;
-export const NEW_ROLES_MAX_PAGES = 2;
+export const NEW_ROLES_MAX_PAGES = 3; // One review batch can contain 300 jobs.
 export const MAX_LISTED_NEW_ROLES = 5;
 // Job IDs remembered for the day of the last run (the feed adds far fewer per day).
 export const MAX_BOUNDARY_JOB_IDS = 1000;
@@ -130,6 +130,12 @@ export function floorUtcDay(value) {
   return Number.isFinite(ms) ? Math.floor(ms / DAY_MS) * DAY_MS : NaN;
 }
 
+function availableDay(row) {
+  const first = floorUtcDay(row?.firstSeenAt);
+  const published = floorUtcDay(row?.publishedAt);
+  return Number.isFinite(published) ? Math.max(first, published) : first;
+}
+
 function rowId(row) {
   return typeof row?.jobId === 'string' && row.jobId ? row.jobId : jobUrlKey(row?.url);
 }
@@ -146,7 +152,7 @@ export function appliedKeys(applications = []) {
 }
 
 /**
- * The new fitting rows from feed pages: first seen on or after the UTC day of `since` (the feed's
+ * The new fitting rows from feed pages: available on or after the UTC day of `since` (the feed's
  * resolution) and not among `counted` (IDs already seen on that day), not already applied to,
  * newest first, one per URL.
  */
@@ -156,18 +162,17 @@ export function newMatchingRoles(rows, { since, profile, aliases = {}, applied =
   const seen = new Set();
   return rows
     .filter((row) => {
-      const firstSeen = Date.parse(row?.firstSeenAt);
-      if (!(firstSeen >= sinceDay)) return false;
-      return !(floorUtcDay(row.firstSeenAt) === sinceDay && counted.has(rowId(row)));
+      const day = availableDay(row);
+      return day > sinceDay || (day === sinceDay && !counted.has(rowId(row)));
     })
     .filter((row) => roleFitsProfile(row, profile, { aliases }))
+    .sort((a, b) => availableDay(b) - availableDay(a))
     .filter((row) => {
       const key = jobUrlKey(row.url);
       if (!key || seen.has(key) || applied.has(key) || applied.has(`${lower(row.company)}\u0000${lower(row.role)}`)) return false;
       seen.add(key);
       return true;
-    })
-    .sort((a, b) => Date.parse(b.firstSeenAt) - Date.parse(a.firstSeenAt));
+    });
 }
 
 function dayParts(value, timeZone) {
@@ -216,7 +221,7 @@ function storedIds(value) {
 }
 
 /**
- * The stored last-run time (with the job IDs first seen on its UTC day that were already read), else
+ * The stored last-run time (with the job IDs available on its UTC day that were already read), else
  * the newest local activity time, else null (no earlier run on this machine).
  */
 export async function lastRunBaseline(dir) {
@@ -234,7 +239,7 @@ export async function lastRunBaseline(dir) {
   return newest === null ? null : { since: new Date(newest).toISOString(), stored: false, counted: new Set() };
 }
 
-/** Saves the run time and the public feed job IDs first seen on its UTC day, so they are not new next time. */
+/** Saves the run time and the public feed job IDs available on its UTC day, so they are not new next time. */
 export async function writeLastRun(dir, at, seenJobIds = []) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, LAST_RUN_FILE);
@@ -268,7 +273,7 @@ export async function readNewRoles({ dir, readProfile, community, aliases = {}, 
     let cursor = null;
     let truncated = false;
     for (let page = 0; page < NEW_ROLES_MAX_PAGES; page += 1) {
-      const result = await community.listJobs({ limit: NEW_ROLES_PAGE_SIZE, cursor });
+      const result = await community.listJobs({ limit: NEW_ROLES_PAGE_SIZE, cursor, byPublication: true });
       if (community.lastJobRead?.ok !== true) {
         if (page === 0) return null;
         // A later page failed: what was read is shown, as a lower bound.
@@ -277,15 +282,17 @@ export async function readNewRoles({ dir, readProfile, community, aliases = {}, 
       }
       rows.push(...result.jobs);
       cursor = result.nextCursor;
-      const oldest = Date.parse(result.jobs.at(-1)?.lastSeenAt);
-      // The feed is ordered by lastSeenAt, newest first, and firstSeenAt <= lastSeenAt: before the baseline's day, nothing is new.
-      if (!cursor || !baseline || !(oldest >= sinceDay)) break;
+      // Legacy relays order by last sighting. A withheld page can be empty but still have a cursor.
+      const last = result.jobs.at(-1);
+      const oldest = community.lastJobRead.byPublication ? availableDay(last) : floorUtcDay(last?.lastSeenAt);
+      const cutoff = baseline ? sinceDay : floorUtcDay(startedAt.toISOString());
+      if (!cursor || oldest < cutoff) break;
       if (page === NEW_ROLES_MAX_PAGES - 1) truncated = true;
     }
-    // Rows first seen today (UTC) are remembered by ID: the next run on the same day must not count them again.
+    // Rows made available today (UTC) are remembered by ID: the next run on the same day must not count them again.
     const today = floorUtcDay(startedAt.toISOString());
     const carried = baseline?.stored && sinceDay === today ? [...baseline.counted] : [];
-    const seenToday = rows.filter((row) => floorUtcDay(row?.firstSeenAt) === today).map(rowId).filter(Boolean);
+    const seenToday = rows.filter((row) => availableDay(row) === today).map(rowId).filter(Boolean);
     // Matches are worked out before the last-run time moves, so an error here never loses them.
     const matches = baseline ? newMatchingRoles(rows, { since: baseline.since, profile, aliases, applied: appliedKeys(await readApplications(dir)), counted: baseline.counted }) : [];
     await writeLastRun(dir, startedAt, [...seenToday, ...carried]);

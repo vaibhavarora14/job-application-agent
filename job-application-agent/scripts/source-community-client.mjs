@@ -331,7 +331,7 @@ export class SourceCommunityClient {
     }
   }
 
-  async listJobs({ limit = 50, cursor = null } = {}) {
+  async listJobs({ limit = 50, cursor = null, byPublication = false } = {}) {
     // lastJobRead records whether this read actually reached the feed (used locally for round coverage).
     this.lastJobRead = { ok: false };
     if (this.jobReadUnavailable) return { version: 1, jobs: [], nextCursor: null };
@@ -340,11 +340,14 @@ export class SourceCommunityClient {
     try {
       const query = new URLSearchParams({ limit: String(limit) });
       if (cursor !== null) query.set('cursor', cursor);
-      const response = await this.fetch(`${this.endpoint}/v1/jobs?${query}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(this.timeoutMs) });
-      if (!response.ok) return { version: 1, jobs: [], nextCursor: null };
+      // Older relays ignore the header and still accept the same URL and cursor.
+      const headers = { accept: 'application/json' };
+      if (byPublication) headers['x-job-order'] = 'publication';
+      const response = await this.fetch(`${this.endpoint}/v1/jobs?${query}`, { headers, signal: AbortSignal.timeout(this.timeoutMs) });
+      if (!response.ok || (byPublication && response.headers?.get?.('x-last-good'))) return { version: 1, jobs: [], nextCursor: null };
       // One invalid row is left out; it must not make the whole feed unreadable (#449).
       const list = validateCommunityJobList(await response.json(), { skipInvalidEntries: true });
-      this.lastJobRead = { ok: true };
+      this.lastJobRead = { ok: true, ...(byPublication && response.headers?.get?.('x-job-order') === 'publication' ? { byPublication: true } : {}) };
       return list;
     } catch {
       this.jobReadUnavailable = true;
