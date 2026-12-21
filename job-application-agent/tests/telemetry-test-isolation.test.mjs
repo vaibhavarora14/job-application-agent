@@ -22,6 +22,7 @@ import {
   TelemetryClient,
   defaultTelemetryEndpoint,
   isTestRun,
+  prepareTelemetryInput,
   usesTestIdentity,
 } from '../scripts/telemetry-client.mjs';
 
@@ -192,8 +193,10 @@ test('a production URL set by hand does not unmark a test run; a mock relay keep
   await asCli(() => {
     assert.equal(usesTestIdentity(PRODUCTION_TELEMETRY_ENDPOINT, { JAA_TEST: '1', JOB_APPLICATION_AGENT_TELEMETRY_URL: PRODUCTION_TELEMETRY_ENDPOINT }), true);
     assert.equal(usesTestIdentity('http://127.0.0.1:4321', { JAA_TEST: '1' }), false);
-    const client = new TelemetryClient({ stateDir: '/unused', endpoint: `${PRODUCTION_TELEMETRY_ENDPOINT}/`, env: { JAA_TEST: '1' } });
-    assert.equal(client.skillVersion, `${SKILL_VERSION}-test`);
+    for (const endpoint of [`${PRODUCTION_TELEMETRY_ENDPOINT}/`, `${PRODUCTION_TELEMETRY_ENDPOINT}:443//`, PRODUCTION_TELEMETRY_ENDPOINT.toUpperCase()]) {
+      const client = new TelemetryClient({ stateDir: '/unused', endpoint, env: { JAA_TEST: '1' } });
+      assert.equal(client.skillVersion, `${SKILL_VERSION}-test`, endpoint);
+    }
   });
 });
 
@@ -211,6 +214,20 @@ test('events an offline test run left behind are dropped, not sent, by the next 
   assert.equal(live.events().length, 1, 'only the genuine queued event is sent');
   assert.equal(live.events()[0].skillVersion, SKILL_VERSION);
   assert.equal(readFileSync(join(dir, 'telemetry-queue.ndjson'), 'utf8'), '');
+});
+
+test('a genuine form open still counts after a test run opened the same job (#457)', async (t) => {
+  const dir = realInstall(t, { contactEnabled: false });
+  const { jobHash } = (await prepareTelemetryInput(formOpen(1))).properties;
+  const live = mockRelay();
+  await asCli(async () => {
+    await runBatch(cliClient(dir, mockRelay({ failEvents: true }), { JAA_TEST: '1' }));
+    const real = cliClient(dir, live, {});
+    assert.equal(await real.applicationStartedAt(jobHash), null, 'the test run lends no start time');
+    await runBatch(real, 1);
+    assert.match(await real.applicationStartedAt(jobHash), /^\d{4}-/);
+  });
+  assert.deepEqual(live.events().map((body) => [body.event, body.properties.jobHash, body.skillVersion]), [['application_started', jobHash, SKILL_VERSION]]);
 });
 
 test('a live test batch honors the install\'s own opt-out and leaves it in place (#457)', async (t) => {

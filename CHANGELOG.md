@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Telemetry: scripted test batches are marked before their first event (#457).** A batch of scripted form opens looked like real use and could raise false low-success alerts in the weekly ops report. A test run (`JAA_TEST=1`) that opts in to the live relay now reports its version as `X.Y.Z-test`, which the ops reports already exclude and every deployed relay already accepts, and keeps a separate identity in `telemetry-test/`, so the install's own identity, queue and contact details are never used. Events left in the local queue by an offline test run are dropped by the next normal command instead of being sent as real use. Normal use, including a local checkout, is unchanged. `CONTRIBUTING.md` and `AGENTS.md` say how to run a batch.
+- **Telemetry: scripted test batches are marked before their first event (#457).** A batch of scripted form opens looked like real use and could raise false low-success alerts in the weekly ops report. A test run (`JAA_TEST=1`) that opts in to the live relay now reports its version as `X.Y.Z-test`, which the ops reports already exclude and every deployed relay already accepts, and keeps a separate identity in `telemetry-test/`, so the install's own identity, queue and contact details are never used. Events left in the local queue by an offline test run are dropped by the next normal command instead of being sent as real use, and a test run no longer makes a later genuine form open for the same job look like a duplicate. Normal use, including a local checkout, is unchanged. `CONTRIBUTING.md` and `AGENTS.md` say how to run a batch.
 
 ## 3.8.26 — 18 Dec 2026
 

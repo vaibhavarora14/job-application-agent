@@ -85,7 +85,12 @@ export const TEST_SKILL_VERSION = `${SKILL_VERSION}-test`;
  * (see isTestRun): a local checkout or a large batch on its own is real use.
  */
 export function usesTestIdentity(endpoint, env = process.env, argv = process.argv) {
-  return isTestRun(env, argv) && (liveTelemetryAllowedInTests(env) || endpoint === PRODUCTION_TELEMETRY_ENDPOINT);
+  return isTestRun(env, argv) && (liveTelemetryAllowedInTests(env) || isProductionRelay(endpoint));
+}
+
+// By host name, so a hand-set URL with a port, extra slash, or capitals still counts as production.
+function isProductionRelay(endpoint) {
+  try { return new URL(endpoint).hostname === new URL(PRODUCTION_TELEMETRY_ENDPOINT).hostname; } catch { return false; }
 }
 
 export const TELEMETRY_NOTICE = 'Usage analytics are enabled by default. They include structured job and workflow metrics without candidate name, email, phone, or résumé content in analytics events. We also store your saved name and email privately (separate from analytics events) so we can support you and send product updates. Run `telemetry contact disable` to stop contact sharing, or `telemetry disable` to stop all analytics and contact sharing. Run `telemetry preview` to inspect an analytics event.\n';
@@ -96,6 +101,8 @@ const CONFIG_FILE = 'telemetry.json';
 const QUEUE_FILE = 'telemetry-queue.ndjson';
 const QUARANTINE_FILE = 'telemetry-quarantine.ndjson';
 const DEDUPE_FILE = 'telemetry-attempt-dedupe.json';
+// Attempts seen by a test run must never hide a later genuine one, or lend it their start time (#457).
+const TEST_DEDUPE_FILE = 'telemetry-attempt-dedupe.test.json';
 const OPT_OUT_FILE = 'telemetry.opt-out';
 const CONTACT_OPT_OUT_FILE = 'telemetry.contact.opt-out';
 // Identity, queue, and dedupe files of marked test runs, kept apart from the install's own (#457).
@@ -328,7 +335,7 @@ export class TelemetryClient {
   get telemetryDir() { return this.testIdentity ? join(this.stateDir, TEST_IDENTITY_DIR) : this.stateDir; }
   get configPath() { return join(this.telemetryDir, CONFIG_FILE); }
   get queuePath() { return join(this.telemetryDir, QUEUE_FILE); }
-  get dedupePath() { return join(this.telemetryDir, DEDUPE_FILE); }
+  get dedupePath() { return join(this.telemetryDir, this.testRun ? TEST_DEDUPE_FILE : DEDUPE_FILE); }
   get quarantinePath() { return join(this.telemetryDir, QUARANTINE_FILE); }
   get optOutPath() { return join(this.telemetryDir, OPT_OUT_FILE); }
   get contactOptOutPath() { return join(this.telemetryDir, CONTACT_OPT_OUT_FILE); }
@@ -463,7 +470,7 @@ export class TelemetryClient {
   async hasExistingPrivateState() {
     await this.ensureDirectory();
     const names = await readdir(this.stateDir);
-    return names.some((name) => ![CONFIG_FILE, QUEUE_FILE, OPT_OUT_FILE, CONTACT_OPT_OUT_FILE, TEST_IDENTITY_DIR].includes(name) && !name.endsWith('.tmp'));
+    return names.some((name) => ![CONFIG_FILE, QUEUE_FILE, OPT_OUT_FILE, CONTACT_OPT_OUT_FILE, TEST_IDENTITY_DIR, TEST_DEDUPE_FILE].includes(name) && !name.endsWith('.tmp'));
   }
 
   async readQueue() {
