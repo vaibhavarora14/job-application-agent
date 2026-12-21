@@ -116,7 +116,12 @@ const COMPANY_REAPPLY_OVERRIDE = 'CANDIDATE APPROVED EARLY REAPPLICATION';
 const SOURCE_CATALOG_URL = new URL('../references/SOURCES.json', import.meta.url);
 const SOURCE_CATALOG = JSON.parse(readFileSync(SOURCE_CATALOG_URL, 'utf8'));
 if (!Array.isArray(SOURCE_CATALOG)) throw new Error('The packaged source catalog is invalid.');
-const SOURCE_CATALOG_IDS = new Set(SOURCE_CATALOG.map((source) => sourceId(source.id, 'source catalog id')));
+// A single company's board (#408) is one place to look, not an independent discovery source: its
+// catalog id is accepted as a sourceId or discoverySourceId, and stored as its `coverageSourceId`. Several company
+// boards therefore never add up to several sources, and no new id reaches rounds, cloud state or telemetry.
+const COMPANY_BOARD_COVERAGE_IDS = new Map(SOURCE_CATALOG.filter((source) => source.coverageSourceId != null)
+  .map((source) => [sourceId(source.id, 'source catalog id'), sourceId(source.coverageSourceId, 'source catalog coverageSourceId')]));
+const SOURCE_CATALOG_IDS = new Set(SOURCE_CATALOG.map((source) => sourceId(source.id, 'source catalog id')).filter((id) => !COMPANY_BOARD_COVERAGE_IDS.has(id)));
 const MIN_DISCOVERY_SOURCES = 3;
 const CONCENTRATION_THRESHOLD = 60;
 const SOURCE_BLOCKERS = new Set(['login', 'mfa', 'captcha', 'site-error', 'access-unavailable']);
@@ -1197,6 +1202,7 @@ export function knownDiscoverySourceId(value, label) {
     twitter: 'x-hiring-feed',
   };
   if (Object.hasOwn(sourceAliases, id)) return sourceAliases[id];
+  if (COMPANY_BOARD_COVERAGE_IDS.has(id)) return COMPANY_BOARD_COVERAGE_IDS.get(id);
   if (SOURCE_CATALOG_IDS.has(id) || COMMUNITY_SOURCE_ID.test(id) || id === COMMUNITY_FEED_SOURCE_ID) return id;
   const suggestions = suggestDiscoverySourceIds(id);
   const hint = suggestions.length
@@ -4937,7 +4943,13 @@ async function executeCommand(argv, telemetry, session, community) {
   else if (area === 'round' && action === 'source' && value === '--stdin') {
     result = await roundSource(await jsonStdin());
     const reports = result.sourceCount != null && Array.isArray(result.results) ? result.results : [result];
-    for (const report of reports) await emitDomainEvent(telemetry, session, sourceCheckedTelemetry(report));
+    // Reports for several company boards share one source id and its lead totals (#408): count them once.
+    // Telemetry omits the round and collapses community ids, so the key also has the stored round and source.
+    const checks = new Map(reports.map((report) => {
+      const check = sourceCheckedTelemetry(report);
+      return [JSON.stringify([report.roundId, report.sourceId, check]), check];
+    }));
+    for (const check of checks.values()) await emitDomainEvent(telemetry, session, check);
   }
   else if (area === 'round' && action === 'status') result = await roundStatus(value ?? null);
   else if (area === 'round' && action === 'confirm' && value === '--stdin') result = await roundConfirm(await jsonStdin());
