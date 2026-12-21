@@ -220,7 +220,7 @@ export function validateCommunityJobList(input, { skipInvalidEntries = false } =
   if (value.nextCursor != null && (typeof value.nextCursor !== 'string' || !value.nextCursor || value.nextCursor.length > 1024)) throw new Error('community job list.nextCursor is invalid.');
   const validEntry = (entry) => {
     const job = record(entry, 'community job entry');
-    const entryAllowed = new Set(['jobId', 'url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl', 'firstSeenAt', 'lastSeenAt', 'contributionCount']);
+    const entryAllowed = new Set(['jobId', 'url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl', 'firstSeenAt', 'lastSeenAt', 'publishedAt', 'contributionCount']);
     for (const key of Object.keys(job)) if (!entryAllowed.has(key)) throw new Error(`Unknown community job entry property: ${key}.`);
     if (!JOB_ID.test(job.jobId)) throw new Error('community job entry.jobId is invalid.');
     if (!Number.isSafeInteger(job.contributionCount) || job.contributionCount < 1 || job.contributionCount > 1_000_000_000) throw new Error('community job entry.contributionCount is invalid.');
@@ -228,7 +228,11 @@ export function validateCommunityJobList(input, { skipInvalidEntries = false } =
       if (typeof job[field] !== 'string' || Number.isNaN(Date.parse(job[field]))) throw new Error(`community job entry.${field} must be an ISO date.`);
     }
     const normalized = normalizeCommunityJob(Object.fromEntries(['url', 'company', 'role', 'applicationChannel', 'discoverySource', 'providerUrl'].filter((key) => job[key] != null).map((key) => [key, job[key]])));
-    return { jobId: job.jobId, ...normalized, firstSeenAt: job.firstSeenAt, lastSeenAt: job.lastSeenAt, contributionCount: job.contributionCount };
+    // Optional enrichment only. Ignore unusable dates without dropping an otherwise valid job.
+    const day = job.publishedAt;
+    const published = typeof day === 'string' && /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(day)
+      && Number.isFinite(Date.parse(day)) && new Date(day).toISOString() === day;
+    return { jobId: job.jobId, ...normalized, ...(published ? { publishedAt: day } : {}), firstSeenAt: job.firstSeenAt, lastSeenAt: job.lastSeenAt, contributionCount: job.contributionCount };
   };
   const jobs = [];
   let firstError = null;

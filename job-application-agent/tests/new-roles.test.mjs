@@ -20,6 +20,8 @@ import {
   roleFitsProfile,
   titleSeniorities,
 } from '../scripts/new-roles.mjs';
+import { SourceCommunityClient } from '../scripts/source-community-client.mjs';
+import { validateCommunityJobList } from '../scripts/source-community-schema.mjs';
 import { ROLE_FAMILY_ALIASES } from '../scripts/job-application.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
@@ -200,16 +202,16 @@ test('pages stop at the last run, and a capped read says N+', async (t) => {
   assert.equal(stops.calls.length, 2, 'the second page is past the last run, so reading stops');
 
   await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
-  const capped = feed([page(17), page(16), page(15)]);
+  const capped = feed([page(17), page(16), page(15), page(14)]);
   const result = await readNewRoles(options(dir, capped));
   assert.equal(capped.calls.length, NEW_ROLES_MAX_PAGES);
   assert.equal(result.atLeast, true);
-  assert.match(result.line, /^2\+ new jobs match/);
+  assert.match(result.line, /^3\+ new jobs match/);
 
   await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
   const boundary = feed([page(12), page(12), page(11)]);
   assert.equal((await readNewRoles(options(dir, boundary))).count, 2, 'pages on the day of the last run are still read');
-  assert.equal(boundary.calls.length, 2);
+  assert.equal(boundary.calls.length, 3);
 
   await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
   const partial = await readNewRoles(options(dir, feed([page(17), page(16)], { failFrom: 1 })));
@@ -270,4 +272,34 @@ test('updates check returns newRoles from a local feed, sends nothing private, a
   assert.deepEqual(requests.map(({ method, url, body }) => ({ method, path: url.split('?')[0], body })), [{ method: 'GET', path: '/v1/jobs', body: '' }], 'one public GET, no body, no install registration or telemetry');
   assert.equal(requests[0].url.includes('Private'), false);
   assert.deepEqual((await readdir(dir)).sort(), ['cloud-profile-cache.json', 'cloud.json', LAST_RUN_FILE].sort(), 'only the last-run time is written');
+});
+
+test('publication day wins over an old contribution, with strict legacy fields and safe date fallback', () => {
+  const late = row({ firstSeenAt: '2026-09-01T00:00:00.000Z', publishedAt: '2026-12-18T00:00:00.000Z' });
+  const fresh = row({ publishedAt: '2026-09-01T00:00:00.000Z' });
+  const jobs = [fresh, late, row({ publishedAt: '2026-02-30T00:00:00.000Z' }), row({ publishedAt: null })];
+  const page = validateCommunityJobList({ version: 1, jobs });
+  assert.deepEqual(page.jobs.map(job => job.publishedAt), [fresh.publishedAt, late.publishedAt, undefined, undefined]);
+  assert.deepEqual(newMatchingRoles(page.jobs, { since: LAST, profile: PROFILE }).map(job => job.jobId),
+    [late.jobId, fresh.jobId, jobs[2].jobId, jobs[3].jobId]);
+  assert.throws(() => validateCommunityJobList({ version: 1, jobs: [{ ...late, reviewedAt: LAST }] }), /Unknown/);
+});
+
+test('late reviews span three pages, including an empty withheld page, without same-day repeats', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const late = () => row({ firstSeenAt: '2026-09-01T00:00:00.000Z', publishedAt: '2026-12-18T00:00:00.000Z' });
+  let pages = Array.from({ length: 3 }, () => Array.from({ length: 100 }, late));
+  const client = new SourceCommunityClient({ stateDir: dir, fetch: async (url, init) => {
+    if (init.headers['x-job-order'] !== 'publication') return new Response(null, { status: 400 });
+    const i = Number(new URL(url).searchParams.get('cursor'));
+    return Response.json({ version: 1, jobs: pages[i], nextCursor: pages[i+1] ? String(i+1) : null },
+      { headers: { 'x-job-order': 'publication' } });
+  } });
+  const result = await readNewRoles(options(dir, client));
+  assert.equal(result.count, 300);
+  assert.equal(await readNewRoles(options(dir, client)), null);
+  const next = late();
+  pages = [[], [next, pages[0][0]]];
+  assert.equal((await readNewRoles(options(dir, client))).items[0].url, next.url);
 });
