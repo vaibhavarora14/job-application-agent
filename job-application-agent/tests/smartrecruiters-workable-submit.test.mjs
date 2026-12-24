@@ -138,6 +138,23 @@ test("Workable's \"Log in / Sign up\" header is not a sign-in blocker; real chec
   assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, matchedBlockerSelectors: [".cf-turnstile"] }).blockers.includes("captcha"));
 });
 
+test("Workable resume still blocks on login controls below the account header", () => {
+  const header = "Log in / Sign up";
+  const resume = /** @type {const} */ ({ mode: "resume" });
+  for (const control of ["Password", "Continue with Google", "Continue with LinkedIn", "Continue with email"]) {
+    for (const snapshot of [{ pageText: `${header}\n${control}` }, { visibleTexts: [header, control] }]) {
+      const result = detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, ...snapshot }, resume);
+      assert.deepEqual(result.blockers, ["authentication"], control);
+    }
+  }
+  // Job descriptions can mention passwords. Only standalone controls are signals.
+  assert.equal(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: "Build password managers" }, resume).blocked, false);
+  assert.equal(detectAbsoluteBlockers({ pageUrl: SR_APPLY, pageText: "Password" }, resume).blocked, false);
+  assert.equal(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: "Password" }, { mode: "pause" }).blocked, false);
+  // A flattened header cannot be distinguished from a real sign-in prompt.
+  assert.ok(detectAbsoluteBlockers({ pageUrl: WORKABLE_APPLY, pageText: `Search ${header} Apply` }, resume).blocked);
+});
+
 test("resume on the owned fixtures: ready to submit with Next and never-click guidance", () => {
   const sr = decideResumeSubmit({
     binding: binding(SR_APPLY),
