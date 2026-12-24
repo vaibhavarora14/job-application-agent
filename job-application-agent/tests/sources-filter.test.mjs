@@ -14,3 +14,14 @@ test('an unknown source filter lists the allowed keys; a job-search key explains
   const remote = await sourcesList({ regions: ['remote'] });
   assert.ok(remote.count > 0);
 });
+
+test('the US sample is public, region-scoped and requires employer verification', async () => {
+  const filters = { regions: ['north-america'], kinds: ['job-board'], roleFamilies: ['engineering'], requiresSession: false };
+  const { sources } = await sourcesList(filters);
+  const sample = sources.find(source => source.id === 'thejobsapi-sample');
+  assert.equal(sample.jobsUrl, 'https://api.thejobsapi.com/v1/demo/jobs');
+  assert.equal(sample.verification, 'direct-employer-or-ats');
+  assert.equal(sample.access, 'public');
+  const india = await sourcesList({ ...filters, regions: ['india'] });
+  assert.ok(!india.sources.some(source => source.id === sample.id));
+});

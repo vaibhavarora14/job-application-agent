@@ -121,6 +121,17 @@
     "verification": "direct-employer-or-ats"
   },
   {
+    "id": "thejobsapi-sample",
+    "name": "The Jobs API (daily US sample)",
+    "kind": "job-board",
+    "jobsUrl": "https://api.thejobsapi.com/v1/demo/jobs",
+    "regions": ["us", "north-america"],
+    "roleFamilies": ["engineering", "healthcare", "operations"],
+    "requiresSession": false,
+    "access": "public",
+    "verification": "direct-employer-or-ats"
+  },
+  {
     "id": "indeed",
     "name": "Indeed",
     "kind": "job-board",
