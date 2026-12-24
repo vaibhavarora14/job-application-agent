@@ -190,6 +190,7 @@ export function firstJobSteps({ resumeImported = false } = {}) {
 export const NEXT_STEP_IMPORT_RESUME = 'Next step: import the résumé. After that, one sample job is scored in the same sitting, with why it fits and the gaps.';
 
 export const FIRST_RUN_HEADING = 'First run: get one job scored in this sitting.';
+export const NO_SCORE_HEADING = 'No job has been scored yet. Get one job scored in this sitting.';
 
 export function formatFirstJobGuide(guide, { heading = FIRST_RUN_HEADING } = {}) {
   if (!guide) return '';

@@ -4809,7 +4809,7 @@ async function executeCommand(argv, telemetry, session, community) {
         };
       }
       result = scoreJob(job, profile);
-      firstScore = !(await activationSnapshot()).assessed;
+      firstScore = !(await activationSnapshot().catch(() => ({ assessed: true }))).assessed;
     } catch (error) {
       if (isAssessmentGuardStop(error)) throw error;
       const status = await guard.failure(ticket, error, { invalidInput: telemetryErrorCode(error) === 'invalid_input' }, writePrivateJson).catch(() => null);

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { assertApplyUrlAllowed, parseApplyUrl } from '../../job-application-agent/scripts/ats/apply-url-gate.mjs';
-import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
+import { NO_SCORE_HEADING, activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
 import { SKILL_CLI, formatFollowUps, readDueFollowUps, shellArgument } from '../../job-application-agent/scripts/follow-ups.mjs';
 import { migrateLegacyStateDir, resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
 import { TELEMETRY_NOTICE, TelemetryClient } from '../../job-application-agent/scripts/telemetry-client.mjs';
@@ -365,7 +365,7 @@ export async function runCli(args, options = {}) {
         env: options.env,
         version: status.installedVersion,
         output,
-        heading: 'No job has been scored yet. Get one job scored in this sitting.',
+        heading: NO_SCORE_HEADING,
       });
       if (guide) status.firstJob = guide;
       const followUps = await printFollowUps({ homeDir, agentHome, env: options.env, output });
