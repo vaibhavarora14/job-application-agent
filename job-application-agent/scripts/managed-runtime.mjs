@@ -54,7 +54,6 @@ export function firstJobPrompt(currentVersion, previousSkillVersion) {
     autoSubmit: false,
     recordOnlyConfirmed: true,
     jobsUrl: JOBS_BOARD_URL,
-    instruction: `Ask the candidate to pick one live role at ${JOBS_BOARD_URL} or paste one employer application URL. Run that one job in review-each. Record it only after they confirm visible success. Do not auto-submit. Do not invent fill counts.`,
   };
 }
 
