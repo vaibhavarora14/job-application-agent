@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "collectedAt": "2026-12-15T23:04:40.734Z",
-  "snapshotCount": 1626,
+  "collectedAt": "2026-12-26T09:57:45.778Z",
+  "snapshotCount": 1625,
   "unresolved": [
     {
       "jobId": "community-job-001e54fb4f62692f",
@@ -137,6 +137,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-05751562aab7e7b6",
+      "url": "https://boards.greenhouse.io/tailscale/jobs/4724897005",
+      "company": "Tailscale",
+      "role": "Forward Deployed Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-05a5b2f86b402a82",
       "url": "https://jobs.hku.hk/cw/en/job/537220",
       "company": "The University of Hong Kong",
@@ -184,6 +191,13 @@
       "company": "Cognifyr",
       "role": "Full Stack Engineer",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-06c9ae374db44e3b",
+      "url": "https://jobs.ashbyhq.com/pivotal-health/5984f6bb-78f2-4d68-a907-dcd5b80d2831",
+      "company": "Pivotal Health",
+      "role": "Senior Software Engineer Case Execution",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-07200d67c8b7f575",
@@ -347,6 +361,13 @@
       "reason": "No exact matching structured location"
     },
     {
+      "jobId": "community-job-0b045565c3f9452b",
+      "url": "https://jobs.ashbyhq.com/synthesia/72144066-ff3f-4cdd-b648-743592e414ca",
+      "company": "Synthesia",
+      "role": "Product Designer, Enterprise (Staff-level / L6)",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-0b40192660899203",
       "url": "https://id.jobstreet.com/job/94137167",
       "company": "PT Kamoro Maxima Integra",
@@ -422,6 +443,20 @@
       "company": "micro1",
       "role": "Frontend Engineer Specialist",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-0d0227076c742ba3",
+      "url": "https://jobs.ashbyhq.com/character/140e81c9-c989-4e95-9768-f4f6e7f6759c",
+      "company": "Character",
+      "role": "Software Engineer, Core Product",
+      "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-0d7e1087566b2f85",
+      "url": "https://job-boards.greenhouse.io/instalilyai/jobs/4342089009",
+      "company": "InstaLILY",
+      "role": "Software Engineer I, Toronto Co-op",
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-0dd304528ebf7a8b",
@@ -921,6 +956,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-1bc3933818cc6f01",
+      "url": "https://jobs.ashbyhq.com/phonely/c83696cb-ca3a-4a9d-9e87-bfcf4f79fef5",
+      "company": "Phonely",
+      "role": "Software Engineer Intern, San Francisco",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-1bdb8d6258d34695",
       "url": "https://www.krissdevhub.dev/careers/backend-engineer-nodejs",
       "company": "KrissDevHub",
@@ -1236,6 +1278,13 @@
       "reason": "No exact matching structured location"
     },
     {
+      "jobId": "community-job-25f09eef540030b5",
+      "url": "https://jobs.ashbyhq.com/talkiatry/9acb1175-2b0a-461b-b736-477de6e21c4a",
+      "company": "Talkiatry",
+      "role": "Staff AI Enablement Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-263762f4808bfca8",
       "url": "https://job-boards.greenhouse.io/alphasenseindia/jobs/8816203002",
       "company": "AlphaSense",
@@ -1348,6 +1397,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-290f141bcb2384ee",
+      "url": "https://job-boards.greenhouse.io/cresta/jobs/4123841008",
+      "company": "Cresta",
+      "role": "Software Engineer Intern",
+      "reason": "HTTP 404"
+    },
+    {
       "jobId": "community-job-29694d69dcee4adb",
       "url": "https://jobs.ashbyhq.com/railway/7d42f0e8-15a5-453d-8992-9e8638846077",
       "company": "Railway",
@@ -1395,6 +1451,13 @@
       "company": "Mind Foundry",
       "role": "Machine Learning Engineer",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-2b425766f05eae65",
+      "url": "https://jobs.ashbyhq.com/phonely/c51f43fe-a913-4d1d-adc2-1d683cc813b6",
+      "company": "Phonely",
+      "role": "Senior Backend Engineer",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-2b6971c7827d1c59",
@@ -2041,6 +2104,13 @@
       "reason": "No exact matching structured location"
     },
     {
+      "jobId": "community-job-3a67d51a13b810a5",
+      "url": "https://jobs.ashbyhq.com/firstwork/a5db7926-81fb-4f70-bc51-751ad33e9f06",
+      "company": "FirstWork",
+      "role": "Staff Software Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-3aa643c2a216cef0",
       "url": "https://jobs.ashbyhq.com/cohere/9c18b199-cd1f-4ef3-9fab-ce05589348ae",
       "company": "Cohere",
@@ -2279,6 +2349,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-414fe9ea55b5a07d",
+      "url": "https://job-boards.greenhouse.io/haizelabs/jobs/4070377008",
+      "company": "Haize Labs",
+      "role": "Research Intern",
+      "reason": "HTTP 404"
+    },
+    {
       "jobId": "community-job-41ec847799955a1d",
       "url": "https://jobs.micro1.ai/post/1d2ce229-22bc-4436-975a-cea4bdb39869",
       "company": "micro1",
@@ -2403,13 +2480,6 @@
       "company": "Sequence",
       "role": "Product Engineer - London",
       "reason": "No exact matching structured location"
-    },
-    {
-      "jobId": "community-job-44dce76bf9c76128",
-      "url": "https://job-boards.greenhouse.io/everlaw/jobs/4705236006",
-      "company": "Everlaw",
-      "role": "Software Engineer I",
-      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-44f20bca6d9ba449",
@@ -3056,6 +3126,20 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-572f33476956ad3b",
+      "url": "https://jobs.ashbyhq.com/reedsy/835c9c7b-8b0a-499c-95c6-251c9aea3246",
+      "company": "Reedsy",
+      "role": "Senior Software Engineer (Node/Vue/TypeScript)",
+      "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-575be4134c2d2e7d",
+      "url": "https://jobs.ashbyhq.com/character/b063d44b-e1fd-4777-8079-573706a589a0/application",
+      "company": "Character.ai",
+      "role": "Software Engineer, Backend",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-579697ad06f7205e",
       "url": "https://jobs.ashbyhq.com/broccoli/00084514-36ec-4b30-a9d5-97ba23d0c1df",
       "company": "Broccoli AI",
@@ -3287,6 +3371,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-5ccd50cca24bbf2a",
+      "url": "https://jobs.ashbyhq.com/composio/eea3c0be-8589-4e3d-a684-de29a9eada0d",
+      "company": "Composio",
+      "role": "Fullstack Engineering Internship, Product Team (Fall 2026 & Winter 2027)",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-5cd960ea192b5ee6",
       "url": "https://normcore.io/careers/scalable-api-developer",
       "company": "Normal",
@@ -3431,7 +3522,7 @@
       "url": "https://jobs.lever.co/gohighlevel/8529412e-dd5e-4e04-b0af-0c980f16c623/apply",
       "company": "HighLevel",
       "role": "Software Development Engineer III - Workflow AI",
-      "reason": "No exact matching structured location"
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-60dca93368fbe035",
@@ -3530,6 +3621,13 @@
       "company": "Galaxy",
       "role": "Senior Developer Experience Engineer",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-63e649c54d172ff5",
+      "url": "https://jobs.ashbyhq.com/constructor/bdc3ed45-16f8-4e57-8d4c-a29a99729a4f",
+      "company": "Constructor",
+      "role": "FullStack Engineer - Prospect UI Solutions",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-64148d0124e4bb6b",
@@ -3917,6 +4015,13 @@
       "reason": "HTTP 404"
     },
     {
+      "jobId": "community-job-6d34d7b9ed2b86d9",
+      "url": "https://jobs.ashbyhq.com/reedsy/b043b550-02b7-416f-8969-5db8fd9dc8ee",
+      "company": "Reedsy",
+      "role": "AI Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-6d6fe331c58c433e",
       "url": "https://careers.fresha.com/jobs/8271564-head-of-marketing-performance-london",
       "company": "Fresha",
@@ -4197,6 +4302,13 @@
       "reason": "HTTP 404"
     },
     {
+      "jobId": "community-job-7408d537e397d541",
+      "url": "https://jobs.ashbyhq.com/far.ai/52e76732-999b-402f-a908-c4e8b3e7714b",
+      "company": "FAR.AI",
+      "role": "Research Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-740d094bbb7d9024",
       "url": "https://www.linkedin.com/jobs/view/4465655201",
       "company": "Cloud Decisions",
@@ -4369,7 +4481,7 @@
       "url": "https://jobs.lever.co/gohighlevel/4ec92bca-2593-4081-85fb-c8288147939d/apply",
       "company": "HighLevel",
       "role": "Software Development Engineer III - Conversations",
-      "reason": "No exact matching structured location"
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-78a48dfba4f7f845",
@@ -4384,6 +4496,13 @@
       "company": "Teradata",
       "role": "Senior Staff Full Stack Engineer - AI Platform",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-7993e78144a6439d",
+      "url": "https://jobs.ashbyhq.com/composio/74cf1b48-86e9-4454-8c4e-cb2038ed0049",
+      "company": "Composio",
+      "role": "Member of Technical Staff - Enterprise Platform",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-79a4bb90d02a9a21",
@@ -4461,6 +4580,13 @@
       "company": "Norm AI",
       "role": "Software Engineer, Full Stack",
       "reason": "HTTP 404"
+    },
+    {
+      "jobId": "community-job-7aea8631725fc611",
+      "url": "https://jobs.ashbyhq.com/SigNoz/f25ef5a6-c53f-4f30-9923-1d0cf52118b5",
+      "company": "SigNoz",
+      "role": "Staff Software Engineer - Frontend",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-7b1dfb96160dc2b5",
@@ -4827,6 +4953,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-84615d7bfbeb1521",
+      "url": "https://job-boards.greenhouse.io/yipitdatajobs/jobs/7061505",
+      "company": "YipitData",
+      "role": "Senior Software Engineer",
+      "reason": "HTTP 404"
+    },
+    {
       "jobId": "community-job-8469559cb35c067f",
       "url": "https://reddit.com/careers/8074860",
       "company": "Reddit",
@@ -4974,6 +5107,13 @@
       "reason": "HTTP 404"
     },
     {
+      "jobId": "community-job-888a9acfa866a98a",
+      "url": "https://jobs.ashbyhq.com/retell-ai/dc995420-9909-4867-83f4-0816fe758a6f/application",
+      "company": "Retell AI",
+      "role": "Senior Software Engineer, Full Stack",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-889249ef4a82f961",
       "url": "https://addictedsoftware.com/careers/senior-full-stack-engineer.html",
       "company": "Addicted Software",
@@ -4986,13 +5126,6 @@
       "company": "Unframe",
       "role": "Full Stack Software Engineer (Remote)",
       "reason": "HTTP 404"
-    },
-    {
-      "jobId": "community-job-88b210760c8c119d",
-      "url": "https://jobs.ashbyhq.com/trust-wallet/b9b6b77a-cd08-4063-9a72-bae133875a44",
-      "company": "Trust Wallet",
-      "role": "Senior Mobile Engineer (React Native)",
-      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-88e0831b050c58f3",
@@ -5226,6 +5359,13 @@
       "reason": "No exact matching structured location"
     },
     {
+      "jobId": "community-job-8ed0e5452caa04d5",
+      "url": "https://jobs.ashbyhq.com/ramp/b66be397-240b-41a6-9b05-493299b270a9",
+      "company": "Ramp",
+      "role": "Software Engineering Intern, iOS",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-8ef01127a48d6fdd",
       "url": "https://www.hirist.tech/j/full-stack-backend-developer-nodejs-expressjs-nestjs-1667822",
       "company": "Intellisolvers",
@@ -5282,6 +5422,20 @@
       "reason": "No exact matching structured location"
     },
     {
+      "jobId": "community-job-912fc11b7b0b0c63",
+      "url": "https://jobs.ashbyhq.com/pylon-labs/3cc5cc5d-3ced-410a-82dd-fa1602d8d650/application",
+      "company": "Pylon",
+      "role": "Software Engineer, Product",
+      "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-914feaa7d1463c10",
+      "url": "https://job-boards.greenhouse.io/cresta/jobs/4123863008",
+      "company": "Cresta",
+      "role": "Machine Learning Engineering Intern",
+      "reason": "HTTP 404"
+    },
+    {
       "jobId": "community-job-9155bd6be88b6e78",
       "url": "https://www.linkedin.com/jobs/view/4461162244",
       "company": "TUV SUD",
@@ -5307,13 +5461,6 @@
       "url": "https://job-boards.greenhouse.io/turing/jobs/6115701004",
       "company": "Turing",
       "role": "Staff Software Engineer",
-      "reason": "HTTP 404"
-    },
-    {
-      "jobId": "community-job-92b2fe030bf662f8",
-      "url": "https://job-boards.greenhouse.io/druva/jobs/8207141002",
-      "company": "Druva",
-      "role": "Senior Staff Software Engineer, Distributed Systems",
       "reason": "HTTP 404"
     },
     {
@@ -5392,6 +5539,13 @@
       "company": "Jetson",
       "role": "Senior Backend Engineer",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-9505c2b6009a95f0",
+      "url": "https://jobs.ashbyhq.com/lovable/b346e4d6-f082-4428-bb60-ce4961108dfd",
+      "company": "Lovable",
+      "role": "Product Marketing Manager, Growth",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-9579927289803b0c",
@@ -5562,6 +5716,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-9950b85c45223c80",
+      "url": "https://job-boards.eu.greenhouse.io/prolific/jobs/4831281101",
+      "company": "Prolific",
+      "role": "Lead Product Designer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-99a496f60cf3168f",
       "url": "https://reddit.com/careers/8131228",
       "company": "Reddit",
@@ -5671,6 +5832,13 @@
       "url": "https://jobs.ashbyhq.com/sweedpos.com/b2335d86-ace5-4773-acf4-3d5c89c2a008/application",
       "company": "Sweed",
       "role": "AI Product Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-9e10f47ef413e455",
+      "url": "https://jobs.ashbyhq.com/composio/6b742321-a1e6-46d7-88d1-103bae44df23",
+      "company": "Composio",
+      "role": "Forward Deployed Engineering Internship (Fall 2026 & Winter 2027)",
       "reason": "No exact matching structured location"
     },
     {
@@ -6465,6 +6633,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-b268d9274fa004bd",
+      "url": "https://job-boards.greenhouse.io/cresta/jobs/5047247008",
+      "company": "Cresta",
+      "role": "AI Quality Assurance Intern",
+      "reason": "HTTP 404"
+    },
+    {
       "jobId": "community-job-b2ef911700ee0828",
       "url": "https://job-boards.eu.greenhouse.io/teads1/jobs/4953794101",
       "company": "Teads",
@@ -6490,6 +6665,13 @@
       "url": "https://jobs.ashbyhq.com/bubble/419d9dbe-4703-4364-b75e-58559c3572da",
       "company": "Bubble",
       "role": "Senior Software Engineer, Core Developer Experience",
+      "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-b3cd88d50cedeb67",
+      "url": "https://jobs.ashbyhq.com/dash0/5be40de5-ab4e-43cf-bff4-85794535a0a3",
+      "company": "Dash0",
+      "role": "Senior Product Marketing Manager",
       "reason": "No exact matching structured location"
     },
     {
@@ -6540,6 +6722,13 @@
       "company": "Notion",
       "role": "Software Engineer Intern, Mobile (Winter 2027)",
       "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-b5093868b160286a",
+      "url": "https://jobs.lever.co/Flex/151e09c6-398f-4fe0-8da7-8fd7814d1bae",
+      "company": "Flex",
+      "role": "Senior Software Engineer, Backend",
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-b562a4c916880b51",
@@ -6920,11 +7109,18 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-c0e52044f4fad3c2",
+      "url": "https://jobs.ashbyhq.com/baseten/84c1801c-1a65-49fb-aaaa-beeafd530e7e",
+      "company": "Baseten",
+      "role": "Forward Deployed Engineer",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-c1a041a8e294fb98",
       "url": "https://jobs.lever.co/healx/45a2d4fc-c975-43a8-a4f0-9d74233e18b6",
       "company": "Healx",
       "role": "AI Engineer (Agentic Systems)",
-      "reason": "No exact matching structured location"
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-c1b6bdb4889c66b5",
@@ -6945,13 +7141,6 @@
       "url": "https://jobs.ashbyhq.com/pika/8dab8b44-71cd-4ed9-a598-34111d534ac1/application",
       "company": "Pika",
       "role": "Software Engineer, Backend",
-      "reason": "No exact matching structured location"
-    },
-    {
-      "jobId": "community-job-c232fb11b1421e0c",
-      "url": "https://job-boards.greenhouse.io/monzo/jobs/7966820",
-      "company": "Monzo",
-      "role": "Product Marketing Lead",
       "reason": "No exact matching structured location"
     },
     {
@@ -7113,7 +7302,7 @@
       "url": "https://job-boards.greenhouse.io/kalepa/jobs/5995682004",
       "company": "Kalepa",
       "role": "Staff Backend Engineer Core Product",
-      "reason": "No exact matching structured location"
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-c7fa4687c1e349af",
@@ -7233,6 +7422,13 @@
       "company": "Kagnus",
       "role": "Full Stack Developer — Remote Engineering Network",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-ca59045f3d1ee5ab",
+      "url": "https://jobs.ashbyhq.com/bite/b912fd15-8a46-483c-898d-096ab26218f9",
+      "company": "Bite Engineering",
+      "role": "Founding Product Designer",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-ca71658f5c6d3798",
@@ -7536,6 +7732,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-d5793539f59be8cd",
+      "url": "https://jobs.ashbyhq.com/liquid-ai/2bb55437-1799-4ea9-acc3-f5f86bb492e5",
+      "company": "Liquid AI",
+      "role": "Member of Technical Staff Applied ML RecSys",
+      "reason": "No exact matching structured location"
+    },
+    {
       "jobId": "community-job-d5c6988e3862443a",
       "url": "https://job-boards.greenhouse.io/duolingo/jobs/8805925002",
       "company": "Duolingo",
@@ -7611,6 +7814,13 @@
       "company": "HiringBlaze",
       "role": "Software Development Engineer II/III - Node.js",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-d838a7156c7beaa1",
+      "url": "https://job-boards.greenhouse.io/mongodb/jobs/8106099",
+      "company": "MongoDB",
+      "role": "Senior Software Engineer, AI Builder Experience (ABX)",
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-d84df02770e98a01",
@@ -7841,7 +8051,7 @@
       "url": "https://jobs.ashbyhq.com/deepnote/7f49b6e5-9135-4087-83ce-b6de767de479",
       "company": "Deepnote",
       "role": "Senior Full Stack Engineer",
-      "reason": "No exact matching structured location"
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-e3327ec7c21bb600",
@@ -7981,6 +8191,20 @@
       "url": "https://jobs.ashbyhq.com/umbrel/cbcc73d1-aef2-4e79-b356-fecf5b225103",
       "company": "Umbrel",
       "role": "Senior Backend Engineer",
+      "reason": "HTTP 404"
+    },
+    {
+      "jobId": "community-job-e569dbd867f22267",
+      "url": "https://jobs.ashbyhq.com/radiant/9259f0d9-dd5c-46fc-85b0-d3dc2e9a71fd/application",
+      "company": "Radiant",
+      "role": "Director, Technical Product Marketing",
+      "reason": "No exact matching structured location"
+    },
+    {
+      "jobId": "community-job-e574e57eb79b87bf",
+      "url": "https://job-boards.greenhouse.io/arcanaanalytics/jobs/4173864009",
+      "company": "Arcana Analytics",
+      "role": "Staff Frontend Engineer",
       "reason": "HTTP 404"
     },
     {
@@ -8136,6 +8360,13 @@
       "company": "Hewlett Packard Enterprise",
       "role": "Maintenance &amp; Repair Technician Senior",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-eab8777cf0fcfdaf",
+      "url": "https://jobs.ashbyhq.com/notion/79c18580-c927-456c-9d5f-72efbc6c43cb",
+      "company": "Notion",
+      "role": "Forward Deployed Engineer, India",
+      "reason": "No exact matching structured location"
     },
     {
       "jobId": "community-job-eac3646bc12ac641",
@@ -8348,6 +8579,13 @@
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
+      "jobId": "community-job-f2ecdde0b9d6a0c2",
+      "url": "https://jobs.lever.co/hevodata/5a453311-2088-4916-812e-ec402e9c6a1c",
+      "company": "Hevo Data",
+      "role": "Staff Software Engineer",
+      "reason": "HTTP 404"
+    },
+    {
       "jobId": "community-job-f2fa4aa27b74ba8d",
       "url": "https://reddit.com/careers/8174543",
       "company": "Reddit",
@@ -8423,6 +8661,13 @@
       "company": "micro1",
       "role": "AI Evaluation Specialist",
       "reason": "Needs page inspection / unsupported ATS"
+    },
+    {
+      "jobId": "community-job-f45a488c27f29efb",
+      "url": "https://job-boards.greenhouse.io/haizelabs/jobs/4685944008",
+      "company": "Haize Labs",
+      "role": "Software Engineer Intern",
+      "reason": "HTTP 404"
     },
     {
       "jobId": "community-job-f4813a55ce38f6db",
@@ -8562,13 +8807,6 @@
       "url": "https://jobs.lever.co/saga-xyz/6f4e2b80-c18f-4f62-b61b-da67d257b828",
       "company": "Saga",
       "role": "Senior AI Engineer",
-      "reason": "HTTP 404"
-    },
-    {
-      "jobId": "community-job-f772d5f873f964e5",
-      "url": "https://job-boards.greenhouse.io/druva/jobs/8564138002",
-      "company": "Druva",
-      "role": "Senior Staff Software Engineer (Cloud Platform)",
       "reason": "HTTP 404"
     },
     {
@@ -8870,13 +9108,6 @@
       "url": "https://id.jobstreet.com/job/94120736",
       "company": "FinShot, Inc.",
       "role": "Web Developer (Spring Framework)",
-      "reason": "Needs page inspection / unsupported ATS"
-    },
-    {
-      "jobId": "community-job-ff5c39c4639ba0b6",
-      "url": "https://knowmadmood.teamtailor.com/jobs/7620617-jefe-de-proyecto-100-remoto",
-      "company": "knowmad mood",
-      "role": "Jefe de Proyecto - 100% Remoto",
       "reason": "Needs page inspection / unsupported ATS"
     },
     {
