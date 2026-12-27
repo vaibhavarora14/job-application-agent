@@ -458,6 +458,16 @@ test("open-source and compare pages pair JobAppAgent with open-source job applic
   // Hosted services section (#403): its own table and cards, a dated check, sources, neutral review tags only.
   assert.match(compareHtml, /<h2>Hosted auto-apply services<\/h2>/);
   assert.match(compareHtml, /aria-label="Comparison of hosted auto-apply services"/);
+  // #412: before scripts run, each wide table region is one keyboard stop
+  // described by its own visible scroll hint (unique ids, no live region).
+  for (const [label, hintId] of [
+    ["Comparison of open-source job application agents", "compare-open-source-scroll-hint"],
+    ["Comparison of hosted auto-apply services", "compare-hosted-scroll-hint"],
+  ]) {
+    assert.match(compareHtml, new RegExp(`role="region" aria-label="${label}" aria-describedby="${hintId}" tabindex="0"`));
+    assert.match(compareHtml, new RegExp(`<p id="${hintId}"[^>]*>If columns are hidden, scroll sideways or use the left and right arrow keys\\.</p>`));
+  }
+  assert.equal((compareHtml.match(/If columns are hidden, scroll sideways/g) ?? []).length, 2);
   assert.match(compareHtml, /Last checked 18 Dec 2026/);
   for (const service of ["Tsenta", "myjobb[.]ai"]) assert.match(compareHtml, new RegExp(`<h3>${service}</h3>`));
   assert.equal((compareHtml.match(/<span class="[^"]+">Review before submit: /g) ?? []).length, 2);
