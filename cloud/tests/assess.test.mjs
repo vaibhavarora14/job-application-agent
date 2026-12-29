@@ -53,6 +53,21 @@ test('assess scores with the skill and enqueues fill on review', async (t) => {
   }
 });
 
+test('stored work_mode remote does not ask solely for unspecified work mode', async (t) => {
+  const env = await isolatedEnv(t);
+  saveProfile(sampleProfile, sampleExtras, '/tmp/resume.pdf', env);
+  const job = insertJob(env);
+  const result = await assessQueuedJob(job.id, { env });
+  const row = openDb(env).prepare('SELECT * FROM assessments WHERE job_id = ?').get(job.id);
+  const scored = JSON.parse(row.result_json);
+  const payload = JSON.parse(row.payload_json);
+  assert.equal(payload.llm.workMode, 'remote');
+  const workGate = (scored.gates || []).find((gate) => gate.name === 'work-mode');
+  assert.equal(workGate?.status, 'pass');
+  assert.ok(!(scored.gaps || []).includes('Work mode or location needs verification.'));
+  assert.notEqual(result.decision, 'ask');
+});
+
 test('empty must-haves never reach fill: missing skills become ask', async (t) => {
   const env = await isolatedEnv(t);
   saveProfile({ ...sampleProfile, skills: [] }, sampleExtras, '/tmp/resume.pdf', env);

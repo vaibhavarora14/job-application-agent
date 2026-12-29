@@ -22,6 +22,30 @@ const ROLE_FAMILIES = [
 const SENIORITIES = ['junior', 'mid', 'senior', 'staff', 'principal', 'lead', 'manager', 'director', 'founding', 'unspecified'];
 const WORK_MODES = ['remote', 'hybrid', 'onsite', 'unspecified'];
 
+/** SQLite job rows use snake_case; discover/canonical jobs use camelCase. */
+export function resolvedWorkMode(job = {}) {
+  const value = String(job.workMode || job.work_mode || '').toLowerCase();
+  return WORK_MODES.includes(value) ? value : 'unspecified';
+}
+
+export function jobForAssess(job = {}) {
+  return {
+    ...job,
+    workMode: resolvedWorkMode(job),
+    applicationChannel: job.applicationChannel || job.application_channel,
+    discoverySource: job.discoverySource || job.discovery_source,
+    employerJobId: job.employerJobId || job.employer_job_id,
+    salaryMaximum: job.salaryMaximum ?? job.salary_maximum ?? null,
+    salaryCurrency: job.salaryCurrency || job.salary_currency || null,
+  };
+}
+
+export function coalesceWorkMode(llmWorkMode, job = {}) {
+  const llm = String(llmWorkMode || '').toLowerCase();
+  if (WORK_MODES.includes(llm) && llm !== 'unspecified') return llm;
+  return resolvedWorkMode(job);
+}
+
 export function resumeHash(text) {
   let h = 2166136261;
   const s = String(text || '');
@@ -99,7 +123,7 @@ export function heuristicAssess({ job, resumeText, profile = {} }) {
     postingStatus: 'active',
     seniority: guessSeniority(job.title),
     roleFamily: guessRoleFamily(job.title, job.description),
-    workMode: job.workMode || 'unspecified',
+    workMode: resolvedWorkMode(job),
     mustHaves,
   };
 }
@@ -228,7 +252,7 @@ function normalizeAssessment(data, job) {
     postingStatus: clampEnum(data.postingStatus, ['active', 'closed', 'unclear'], 'active'),
     seniority: clampEnum(data.seniority, SENIORITIES, guessSeniority(job.title)),
     roleFamily: clampEnum(data.roleFamily, ROLE_FAMILIES, guessRoleFamily(job.title, job.description)),
-    workMode: clampEnum(data.workMode, WORK_MODES, job.workMode || 'unspecified'),
+    workMode: clampEnum(data.workMode, WORK_MODES, resolvedWorkMode(job)),
     mustHaves: Array.isArray(data.mustHaves) ? data.mustHaves : [],
   };
 }
@@ -259,7 +283,7 @@ Skills: ${JSON.stringify(profile.skills || [])}`;
         postingStatus: 'active',
         seniority: 'unspecified',
         roleFamily: 'other',
-        workMode: job.workMode || 'unspecified',
+        workMode: resolvedWorkMode(job),
         mustHaves: [],
       };
     }
@@ -272,7 +296,7 @@ Skills: ${JSON.stringify(profile.skills || [])}`;
       postingStatus: 'active',
       seniority: 'unspecified',
       roleFamily: 'other',
-      workMode: job.workMode || 'unspecified',
+      workMode: resolvedWorkMode(job),
       mustHaves: [],
     };
   }

@@ -25,7 +25,12 @@ export async function drainOnce(env = process.env, { fetchImpl = fetch } = {}) {
 
 async function handle(job, env, fetchImpl) {
   if (job.type === 'discover') {
-    return discoverBoards({ fetchImpl, env, roundId: job.payload.roundId });
+    return discoverBoards({
+      fetchImpl,
+      env,
+      roundId: job.payload.roundId,
+      count: job.payload.count,
+    });
   }
   if (job.type === 'assess') {
     return assessQueuedJob(job.payload.jobId, { roundId: job.payload.roundId, env, fetchImpl });

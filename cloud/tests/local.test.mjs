@@ -57,6 +57,34 @@ test('importFromLocalSkill copies an injected laptop profile and résumé', asyn
   assert.ok(imported.resumePath);
 });
 
+test('importFromLocalSkill copies extras from the profile and consistent ledger relocate answers', async (t) => {
+  const env = await isolatedEnv(t);
+  const hostDir = env.CLOUD_HOST_SKILL_STATE_DIR;
+  const resume = join(hostDir, 'resume.pdf');
+  await writeFile(resume, '%PDF-1.4 ' + 'z'.repeat(1200));
+  await writeFile(join(hostDir, 'autonomy.json'), JSON.stringify({ enabled: false, mode: 'review-each' }));
+  await writeFile(join(hostDir, 'applications.ndjson'), `${JSON.stringify({
+    id: 'example-1',
+    answers: { 'Open to relocate to Bengaluru': 'Yes' },
+  })}\n${JSON.stringify({
+    id: 'example-2',
+    answers: { Relocation: 'Yes, willing to relocate' },
+  })}\n`);
+  const imported = await importFromLocalSkill(env, {
+    readProfile: () => JSON.stringify({
+      ...sampleProfile,
+      motivationBlurb: 'I build TypeScript products.',
+      howHeard: 'LinkedIn',
+    }),
+    resumePath: resume,
+  });
+  assert.equal(imported.extras.motivationBlurb, 'I build TypeScript products.');
+  assert.equal(imported.extras.howHeard, 'LinkedIn');
+  assert.equal(imported.extras.willingToRelocate, 'yes');
+  const { existsSync } = await import('node:fs');
+  assert.equal(existsSync(join(env.JOB_APPLICATION_AGENT_STATE_DIR, 'autonomy.json')), true);
+});
+
 test('local launcher starts the operator page without Playwright', async (t) => {
   const env = await isolatedEnv(t);
   const started = await startLocal(env, { cloudRoot: env.CLOUD_DATA_DIR });

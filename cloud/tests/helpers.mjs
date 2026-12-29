@@ -1,4 +1,4 @@
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,11 +33,14 @@ export const sampleExtras = {
 
 export async function isolatedEnv(t) {
   const dir = await mkdtemp(join(tmpdir(), 'cloud-h0-'));
+  const hostSkill = join(dir, 'host-skill');
+  await mkdir(hostSkill, { recursive: true });
   return {
     ...process.env,
     CLOUD_DATA_DIR: dir,
     CLOUD_DB_PATH: join(dir, 'cloud.sqlite'),
     JOB_APPLICATION_AGENT_STATE_DIR: join(dir, 'skill-state'),
+    CLOUD_HOST_SKILL_STATE_DIR: hostSkill,
     CLOUD_BOARDS_PATH: join(dir, 'boards.json'),
     HOST: '127.0.0.1',
     PORT: '0',

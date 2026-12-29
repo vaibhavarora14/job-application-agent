@@ -52,7 +52,11 @@ test('operator API onboards, starts a round, and never calls Playwright inline',
 
     const home = await (await fetch(`${base}/api/status`)).json();
     assert.equal(home.profile.resumePath, true);
+    assert.equal(home.profile.name, sampleProfile.name);
+    assert.equal(home.profile.email, sampleProfile.email);
+    assert.equal(home.profile.location, sampleProfile.location);
     assert.ok(home.queue.some((row) => row.type === 'discover' && row.status === 'queued'));
+    assert.ok(home.piles.working.some((item) => item.type === 'discover'));
 
     const html = await (await fetch(`${base}/`)).text();
     assert.match(html, /Needs you/);

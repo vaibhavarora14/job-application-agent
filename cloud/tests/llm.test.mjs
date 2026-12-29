@@ -23,6 +23,15 @@ test('heuristic marks overlapping skills as met when the résumé quotes them', 
   assert.match(ts.evidence, /TypeScript/i);
 });
 
+test('heuristic uses stored snake_case work_mode', () => {
+  const result = heuristicAssess({
+    job: { ...job, workMode: undefined, work_mode: 'remote' },
+    resumeText,
+    profile: sampleProfile,
+  });
+  assert.equal(result.workMode, 'remote');
+});
+
 test('assessJob uses heuristic when no provider is configured', async () => {
   const result = await assessJob({
     job,

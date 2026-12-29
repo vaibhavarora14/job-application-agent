@@ -1,7 +1,7 @@
 import { upsertApplication } from './apply/applications.mjs';
 import { homePiles, openAttention } from './attention.mjs';
 import { nowIso, openDb } from './db.mjs';
-import { assessJob, resumeHash, resumeTextFromProfile } from './llm.mjs';
+import { assessJob, coalesceWorkMode, jobForAssess, resumeHash, resumeTextFromProfile } from './llm.mjs';
 import { enqueue } from './queue.mjs';
 import { remainingSlots } from './round.mjs';
 import { getProfile, ledgerCheck, scoreJob } from './skill.mjs';
@@ -43,8 +43,9 @@ export async function assessQueuedJob(jobId, { roundId = null, env = process.env
     }
   }
 
+  const normalized = jobForAssess(job);
   const llm = await assessJob({
-    job,
+    job: normalized,
     resumeText,
     profile: stored.profile,
     env,
@@ -70,15 +71,15 @@ export async function assessQueuedJob(jobId, { roundId = null, env = process.env
     title: job.title,
     company: job.company,
     description: job.description,
-    source: job.application_channel,
-    discoverySource: job.discovery_source,
-    applicationChannel: job.application_channel,
+    source: normalized.applicationChannel,
+    discoverySource: normalized.discoverySource,
+    applicationChannel: normalized.applicationChannel,
     url: job.url,
     eligibility: llm.eligibility,
     postingStatus: llm.postingStatus,
     seniority: llm.seniority,
     roleFamily: llm.roleFamily,
-    workMode: llm.workMode || job.work_mode || 'unspecified',
+    workMode: coalesceWorkMode(llm.workMode, job),
     locations,
     salaryMaximum: job.salary_maximum,
     salaryCurrency: job.salary_currency,

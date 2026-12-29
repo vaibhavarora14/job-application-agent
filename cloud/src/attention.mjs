@@ -60,6 +60,14 @@ export function resolveAttention(id, { note = '', resumeFill = false, env = proc
   return { ok: true, id };
 }
 
+const QUEUE_WORKING_LABELS = {
+  discover: 'Finding jobs',
+  assess: 'Scoring jobs',
+  fill: 'Filling applications',
+  submit: 'Submitting',
+  handoff: 'Handoff',
+};
+
 export function homePiles(env = process.env) {
   const db = openDb(env);
   const sent = db.prepare(
@@ -69,7 +77,7 @@ export function homePiles(env = process.env) {
      ORDER BY a.updated_at DESC`
   ).all();
   const needsYou = listOpenAttention(env);
-  const working = db.prepare(
+  const filling = db.prepare(
     `SELECT a.id, a.status, a.updated_at, a.company, a.role, a.url
      FROM applications a
      WHERE a.status IN ('queued', 'filling', 'ready')
@@ -78,5 +86,17 @@ export function homePiles(env = process.env) {
   const queue = db.prepare(
     `SELECT type, status, COUNT(*) AS n FROM work_queue WHERE status IN ('queued', 'running') GROUP BY type, status`
   ).all();
+  const working = [
+    ...filling,
+    ...queue.map((row) => ({
+      id: `queue-${row.type}-${row.status}`,
+      status: row.status,
+      company: QUEUE_WORKING_LABELS[row.type] || row.type,
+      role: `${row.n} ${row.status}`,
+      url: '',
+      type: row.type,
+      n: row.n,
+    })),
+  ];
   return { sent, needsYou, working, queue };
 }

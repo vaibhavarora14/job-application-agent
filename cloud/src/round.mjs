@@ -28,6 +28,19 @@ export function remainingSlots(roundId, env = process.env) {
   return Math.max(0, round.requested_count - offeredFills(roundId, env));
 }
 
+/** Cap assess enqueues at 5× remaining slots so a round of 2 does not score thousands of jobs. */
+export function assessEnqueueCap(roundId, count, env = process.env) {
+  let requested = Number(count);
+  if (!Number.isFinite(requested) || requested <= 0) {
+    if (!roundId) requested = 10;
+    else {
+      const round = openDb(env).prepare('SELECT requested_count FROM rounds WHERE id = ?').get(roundId);
+      requested = round ? remainingSlots(roundId, env) : 10;
+    }
+  }
+  return Math.max(0, Math.trunc(requested)) * 5;
+}
+
 export function listRounds(env = process.env) {
   return openDb(env).prepare('SELECT * FROM rounds ORDER BY created_at DESC').all();
 }

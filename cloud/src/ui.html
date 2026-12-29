@@ -157,8 +157,51 @@
     }
     function list(items, empty) {
       if (!items?.length) return `<p class="muted">${empty}</p>`;
-      return `<ul>${items.map((item) => `<li><strong>${item.company || item.job_company || ''}</strong> ${item.role || item.job_title || item.blocker || ''}<br><a href="${item.url || item.job_url || '#'}" target="_blank" rel="noreferrer">${item.url || item.instructions || ''}</a></li>`).join('')}</ul>`;
+      return `<ul>${items.map((item) => {
+        const title = item.company || item.job_company || '';
+        const detail = item.role || item.job_title || item.blocker || item.type || '';
+        const href = item.url || item.job_url || item.live_view_url;
+        const link = href ? `<br><a href="${href}" target="_blank" rel="noreferrer">${href}</a>` : '';
+        return `<li><strong>${title}</strong> ${detail}${link}</li>`;
+      }).join('')}</ul>`;
     }
+    function csvValue(value) {
+      return Array.isArray(value) ? value.join(', ') : (value ?? '');
+    }
+    function fillSetupForm(profile, extras, { overwrite = false } = {}) {
+      const form = document.getElementById('onboard');
+      if (!form || !profile) return;
+      const set = (name, value) => {
+        const el = form.elements[name];
+        if (!el) return;
+        const next = csvValue(value);
+        if (next === '' || next == null) return;
+        if (!overwrite && el.value) return;
+        el.value = next;
+      };
+      set('name', profile.name);
+      set('email', profile.email);
+      set('phone', profile.phone);
+      set('location', profile.location);
+      set('workAuthorization', profile.workAuthorization);
+      set('linkedin', profile.linkedin);
+      set('github', profile.github);
+      set('portfolio', profile.portfolio);
+      set('availability', profile.availability);
+      set('roleFamilies', profile.roleFamilies);
+      set('seniority', profile.seniority);
+      set('targetLocations', profile.targetLocations);
+      set('workModes', profile.workModes);
+      set('skills', profile.skills);
+      set('submissionMode', profile.submissionMode);
+      if (extras) {
+        set('motivationBlurb', extras.motivationBlurb);
+        set('authorizedWithoutSponsorship', extras.authorizedWithoutSponsorship);
+        set('needsSponsorship', extras.needsSponsorship);
+        set('willingToRelocate', extras.willingToRelocate);
+      }
+    }
+    let setupHydrated = false;
     async function refresh() {
       const status = await api('/api/status');
       const piles = status.piles;
@@ -170,6 +213,10 @@
       document.getElementById('status-line').textContent = ready
         ? `Ready. Mode: ${status.profile.submissionMode}. LLM: ${status.llm.ollama ? 'Ollama' : status.llm.hosted ? 'hosted' : 'heuristic'}.`
         : `Setup needed. Missing: ${(status.profile.missing || []).join(', ') || 'résumé'}.`;
+      if (status.profile.configured && (!setupHydrated || !document.getElementById('onboard').name.value)) {
+        fillSetupForm(status.profile, status.profile.extras, { overwrite: !setupHydrated });
+        setupHydrated = true;
+      }
       document.getElementById('inbox').innerHTML = piles.needsYou.length
         ? `<h2>Inbox</h2>${piles.needsYou.map((item) => `
             <p><strong>${item.job_company || ''}</strong> — ${item.blocker}<br>${item.instructions || ''}
@@ -209,6 +256,7 @@
         await api('/api/onboard/from-skill', { method: 'POST' });
         msg.textContent = 'Imported from this laptop’s skill profile.';
         msg.className = 'muted';
+        setupHydrated = false;
         await refresh();
       } catch (error) {
         msg.textContent = error.message;

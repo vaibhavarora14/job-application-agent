@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -17,6 +17,59 @@ export function extrasFromBody(body = {}) {
     authorizedWithoutSponsorship: body.authorizedWithoutSponsorship ?? body.authorized_without_sponsorship ?? 'unclear',
     needsSponsorship: body.needsSponsorship ?? body.needs_sponsorship ?? 'unclear',
     willingToRelocate: body.willingToRelocate ?? body.willing_to_relocate ?? 'unclear',
+  };
+}
+
+function hasExplicit(body, camel, snake) {
+  return body?.[camel] != null || body?.[snake] != null;
+}
+
+function yesNoConsensus(values) {
+  const votes = values.map((value) => {
+    const text = String(value || '').trim().toLowerCase();
+    if (!text) return null;
+    if (/^no\b/.test(text) && !/\byes\b/.test(text)) return 'no';
+    if (/\byes\b/.test(text) || /\bwilling\b/.test(text) || /\bopen to\b/.test(text)) return 'yes';
+    return null;
+  }).filter(Boolean);
+  if (!votes.length) return null;
+  return votes.every((vote) => vote === votes[0]) ? votes[0] : null;
+}
+
+export function inferExtrasFromApplications(stateDir) {
+  const file = join(stateDir, 'applications.ndjson');
+  if (!stateDir || !existsSync(file)) return {};
+  const relocate = [];
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    const answers = row.answers && typeof row.answers === 'object' ? row.answers : {};
+    for (const [key, value] of Object.entries(answers)) {
+      if (/relocat/i.test(key)) relocate.push(value);
+    }
+  }
+  const extras = {};
+  const willingToRelocate = yesNoConsensus(relocate);
+  if (willingToRelocate) extras.willingToRelocate = willingToRelocate;
+  return extras;
+}
+
+export function extrasFromSkillState(profile = {}, stateDir = null) {
+  const fromProfile = extrasFromBody(profile);
+  const inferred = inferExtrasFromApplications(stateDir);
+  return {
+    motivationBlurb: fromProfile.motivationBlurb,
+    howHeard: hasExplicit(profile, 'howHeard', 'how_heard') ? fromProfile.howHeard : (inferred.howHeard || fromProfile.howHeard),
+    authorizedWithoutSponsorship: hasExplicit(profile, 'authorizedWithoutSponsorship', 'authorized_without_sponsorship')
+      ? fromProfile.authorizedWithoutSponsorship
+      : (inferred.authorizedWithoutSponsorship || fromProfile.authorizedWithoutSponsorship),
+    needsSponsorship: hasExplicit(profile, 'needsSponsorship', 'needs_sponsorship')
+      ? fromProfile.needsSponsorship
+      : (inferred.needsSponsorship || fromProfile.needsSponsorship),
+    willingToRelocate: hasExplicit(profile, 'willingToRelocate', 'willing_to_relocate')
+      ? fromProfile.willingToRelocate
+      : (inferred.willingToRelocate || fromProfile.willingToRelocate),
   };
 }
 
@@ -83,10 +136,26 @@ export async function storeResume(sourcePath, env = process.env) {
 
 export function hostSkillEnv(env = process.env) {
   const host = { ...env };
-  delete host.JOB_APPLICATION_AGENT_STATE_DIR;
+  if (env.CLOUD_HOST_SKILL_STATE_DIR) {
+    // Test seam: never read the operator Keychain/profile. isolatedEnv points this at an empty temp dir.
+    host.JOB_APPLICATION_AGENT_STATE_DIR = env.CLOUD_HOST_SKILL_STATE_DIR;
+  } else {
+    delete host.JOB_APPLICATION_AGENT_STATE_DIR;
+  }
   delete host.CLOUD_DATA_DIR;
   delete host.CLOUD_DB_PATH;
   return host;
+}
+
+function readHostSkillProfile(host) {
+  if (host.CLOUD_HOST_SKILL_STATE_DIR) {
+    const file = join(host.CLOUD_HOST_SKILL_STATE_DIR, 'profile.json');
+    if (!existsSync(file)) {
+      throw new Error('The stored profile is missing or unreadable. Run profile set again.');
+    }
+    return readFileSync(file, 'utf8');
+  }
+  return createSecretStore({ env: host }).readProfile();
 }
 
 export async function importLocalCandidate({
@@ -111,18 +180,26 @@ export async function importFromLocalSkill(env = process.env, {
   try {
     const raw = readProfile
       ? readProfile()
-      : createSecretStore({ env: host }).readProfile();
+      : readHostSkillProfile(host);
     profile = typeof raw === 'string' ? JSON.parse(raw) : raw;
   } catch (error) {
     throw new Error(`Could not read the laptop skill profile. ${error.message}`);
   }
-  const resume = resumePath || join(resolveStateDir({ env: host }), 'resume.pdf');
-  return importLocalCandidate({
+  const hostDir = resolveStateDir({ env: host });
+  const resume = resumePath || join(hostDir, 'resume.pdf');
+  const imported = await importLocalCandidate({
     profile,
-    extras: extrasFromBody(profile),
+    extras: extrasFromSkillState(profile, hostDir),
     resumePath: existsSync(resume) ? resume : null,
     env,
   });
+  const autonomy = join(hostDir, 'autonomy.json');
+  if (existsSync(autonomy)) {
+    ensureDataDirs(env);
+    await mkdir(skillStateDir(env), { recursive: true, mode: 0o700 });
+    await copyFile(autonomy, join(skillStateDir(env), 'autonomy.json'));
+  }
+  return imported;
 }
 
 export async function runSkill(args, stdinObject = null, env = process.env) {
