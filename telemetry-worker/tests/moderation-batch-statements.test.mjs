@@ -13,7 +13,7 @@ const guidePath = fileURLToPath(new URL('../COMMUNITY_SOURCE_MODERATION.md', imp
 // Runs the statements exactly as written in the moderation guide (#451), so the guide cannot drift
 // from the schema or from the rules it states.
 async function batchStatements() {
-  const guide = await readFile(guidePath, 'utf8');
+  const guide = (await readFile(guidePath, 'utf8')).replace(/\r\n/g, '\n'); // Windows checkouts use CRLF
   const start = guide.indexOf('## Review the backlog in batches (#451)');
   assert.ok(start >= 0, 'guide has the #451 batch section');
   const section = guide.slice(start);
