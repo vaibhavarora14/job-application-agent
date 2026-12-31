@@ -144,10 +144,13 @@ A bot checks up to 300 waiting jobs at a time and prepares a summary. A person a
 
 Rules for every statement below:
 
-- Run each statement on staging first, then the approved ones on production.
+- Run each statement on staging first, then the approved ones on production. Production job IDs match nothing on staging, so there every statement changes 0 rows: the staging run only proves that the statements run. Their behaviour was tried on made-up staging jobs.
 - Run the publishing statements first, then the rejections.
 - Use at most 50 jobs per statement. If the database stops answering, the jobs not yet changed are still waiting, and you can carry on with the next statement.
-- Each job in the list carries the link, company and role that were checked. A job whose link, company, role or state changed after the check is skipped, never overwritten. The number of rows changed shows how many were skipped. Count `changes` in the output and compare it with the list.
+- Each job in the list carries the link, provider URL, company and role that were checked. A job whose link, provider URL, company, role or state changed after the check is skipped, never overwritten.
+- The job text comes from anonymous reports and can contain `'`, `"`, `$` or backticks. In each value write every `'` twice (`Domino''s`). Save each statement in its own file and run it with `--json --command "$(cat batch-1-publish-1.sql)"`. Never paste a statement or a value straight into the quoted command: the shell would run what is inside `$(…)` or backticks on your machine.
+- The publishing and rejecting statements end with `RETURNING job_id`, so the `--json` output lists the jobs that each one changed. Save the job IDs that the publishing statements return: that list, not the approved list, is the batch's published list, and the undo uses only it. An approved job that was not returned was skipped.
+- If a statement fails or stops answering, do not run it again straight away. First list its jobs with "Check which jobs changed" below, add those already published to the saved list, and run the statement only for the rest.
 - Only use a check that is at most 2 days old. Otherwise check the batch again.
 - Never backdate `published_at`. It must be the moment a job became public, because the new-jobs line at session start (#445) counts jobs by that day.
 - Nothing is deleted. Every change can be reversed with the statements at the end.
@@ -155,9 +158,9 @@ Rules for every statement below:
 ### Publish the approved jobs
 
 ```sql
-WITH checked(job_id, canonical_url, company, role) AS (VALUES
-  ('community-job-0000000000000001', 'https://jobs.ashbyhq.com/example/00000000-0000-4000-8000-000000000001', 'Example Co', 'Software Engineer'),
-  ('community-job-0000000000000002', 'https://job-boards.greenhouse.io/example/jobs/1000000002', 'Example Co', 'Backend Engineer'))
+WITH checked(job_id, canonical_url, provider_url, company, role) AS (VALUES
+  ('community-job-0000000000000001', 'https://jobs.ashbyhq.com/example/00000000-0000-4000-8000-000000000001', 'https://jobs.ashbyhq.com/example', 'Example Co', 'Software Engineer'),
+  ('community-job-0000000000000002', 'https://job-boards.greenhouse.io/example/jobs/1000000002', 'https://job-boards.greenhouse.io/example', 'Example Co', 'Backend Engineer'))
 UPDATE community_jobs
 SET publication_status = 'published',
     review_status = 'maintainer-reviewed',
@@ -168,9 +171,11 @@ WHERE publication_status = 'pending'
     SELECT 1 FROM checked
     WHERE checked.job_id = community_jobs.job_id
       AND checked.canonical_url = community_jobs.canonical_url
+      AND checked.provider_url = community_jobs.provider_url
       AND checked.company = community_jobs.company
       AND checked.role = community_jobs.role
-  );
+  )
+RETURNING job_id;
 ```
 
 ### Reject the jobs that failed a rule
@@ -178,8 +183,8 @@ WHERE publication_status = 'pending'
 Only waiting jobs change. A job published in the meantime stays published.
 
 ```sql
-WITH checked(job_id, canonical_url, company, role) AS (VALUES
-  ('community-job-0000000000000003', 'https://jobs.lever.co/example/00000000-0000-4000-8000-000000000003', 'Example Co', 'Data Engineer'))
+WITH checked(job_id, canonical_url, provider_url, company, role) AS (VALUES
+  ('community-job-0000000000000003', 'https://jobs.lever.co/example/00000000-0000-4000-8000-000000000003', 'https://jobs.lever.co/example', 'Example Co', 'Data Engineer'))
 UPDATE community_jobs
 SET publication_status = 'rejected',
     review_status = 'maintainer-reviewed',
@@ -190,16 +195,28 @@ WHERE publication_status = 'pending'
     SELECT 1 FROM checked
     WHERE checked.job_id = community_jobs.job_id
       AND checked.canonical_url = community_jobs.canonical_url
+      AND checked.provider_url = community_jobs.provider_url
       AND checked.company = community_jobs.company
       AND checked.role = community_jobs.role
-  );
+  )
+RETURNING job_id;
 ```
 
-Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, so allow about 5 hours for 300 jobs.
+Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs.
+
+### Check which jobs changed
+
+Use this after a statement failed or stopped answering, and before continuing a batch. List the jobs of that statement.
+
+```sql
+SELECT job_id, publication_status, published_at, rejected_at
+FROM community_jobs
+WHERE job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002');
+```
 
 ### Undo a batch
 
-This uses the batch's saved list of published job IDs. Only jobs that are still published change. The batch's rejected jobs stay rejected.
+This uses the saved list of job IDs that the publishing statements returned, never the approved list. A job that was skipped, or that a later batch published, is therefore not touched. Only jobs that are still published change. The batch's rejected jobs stay rejected.
 
 ```sql
 UPDATE community_jobs
@@ -208,10 +225,11 @@ SET publication_status = 'rejected',
     rejected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
     reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE publication_status = 'published'
-  AND job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002');
+  AND job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002')
+RETURNING job_id;
 ```
 
-To take back a single published job, use the statement in "Reject a misleading, expired, private, or unsafe destination" above.
+To take back a single published job of a batch (`Reject 42`), run this statement with that one ID. It changes the job only while it is published, so a job that is waiting is never rejected by mistake.
 
 ### Set a wrongly rejected job back to waiting
 
