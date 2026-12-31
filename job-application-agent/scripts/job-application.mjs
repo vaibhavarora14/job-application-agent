@@ -1395,6 +1395,7 @@ const DISCOVERY_SOURCE_ALIASES = Object.freeze({
   'engg-space': 'job-board',
   'js-guru-jobs': 'job-board',
   'linux-careers': 'job-board',
+  'thejobsapi-sample': 'job-board',
   indeed: 'job-board',
   'community-jobs-feed': 'job-board',
   community: 'job-board',

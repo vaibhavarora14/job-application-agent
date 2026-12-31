@@ -32,6 +32,12 @@ Store three independent attribution fields when available:
 
 Per-application `discoverySourceId` remains local. Round coverage analytics may send allowlisted packaged source IDs; all community source IDs are collapsed to `community`. See [RUNS.md](RUNS.md) for the required discovery coverage, blocker reports, and concentration explanations.
 
+## US sample feed
+
+The [Jobs API](https://thejobsapi.com/) entry `thejobsapi-sample` points to a shared sample of 500 US postings refreshed daily at midnight UTC. No account or API key is needed. For example, [search for drivers in Texas](https://api.thejobsapi.com/v1/demo/jobs?title=driver&state=TX&limit=3). Apply filters to the feed URL, not to `sources list`.
+
+Read `jobs`, keep the same filters when passing `next_cursor` as `cursor`, and stop when there is no next cursor. A search can be empty. Resolve the listing's `url` or `apply_url` to a current employer or ATS posting before using it. Record `job-board` as the discovery source and the actual destination as the application channel.
+
 ## Community sharing
 
 Community sharing is enabled by default and independent of usage analytics. A confirmed `ledger add` queues and attempts the sanitized public job metadata automatically. Installations with historical applications consume one full disclosure command without transmission before backfill, giving them time to run `sources sharing disable`; an explicit `sources sharing enable` opts in immediately. New installations have no historical backfill and contribute the first newly confirmed job after displaying the notice. Existing confirmed ledger entries are the durable backfill/retry queue and are retried in bounded batches during later commands. No separate contribution command is required for applied jobs.

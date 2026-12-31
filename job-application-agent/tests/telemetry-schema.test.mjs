@@ -33,6 +33,8 @@ const baseJob = {
 test('source coverage telemetry excludes local evidence and community identifiers', () => {
   const event = { event: 'source_checked', properties: { sourceId: 'linkedin-jobs-feed', status: 'searched', reviewedCount: 10, qualifiedCount: 2 } };
   assert.equal(validateEvent(event).properties.sourceId, 'linkedin-jobs-feed');
+  const sample = { ...event, properties: { ...event.properties, sourceId: 'thejobsapi-sample' } };
+  assert.equal(validateEvent(sample).properties.sourceId, 'thejobsapi-sample');
   assert.throws(() => validateEvent({ ...event, properties: { ...event.properties, evidence: 'private query and notes' } }), /unknown/i);
   assert.throws(() => validateEvent({ ...event, properties: { ...event.properties, sourceId: 'community-abcdef1234567890' } }), /sourceId/i);
   assert.throws(() => validateEvent({ ...event, properties: { ...event.properties, qualifiedCount: 11 } }), /qualifiedCount/i);
