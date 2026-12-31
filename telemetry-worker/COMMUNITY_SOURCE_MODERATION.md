@@ -149,9 +149,11 @@ Rules for every statement below:
 - Use at most 50 jobs per statement. If the database stops answering, the jobs not yet changed are still waiting, and you can carry on with the next statement.
 - Each job in the list carries the link, provider URL, company and role that were checked. A job whose link, provider URL, company, role or state changed after the check is skipped, never overwritten.
 - The job text comes from anonymous reports and can contain `'`, `"`, `$` or backticks. In each value write every `'` twice (`Domino''s`). Save each statement in its own file and run it with `--json --command "$(cat batch-1-publish-1.sql)"`. Never paste a statement or a value straight into the quoted command: the shell would run what is inside `$(…)` or backticks on your machine.
-- The publishing and rejecting statements end with `RETURNING job_id`, so the `--json` output lists the jobs that each one changed. Save the job IDs that the publishing statements return: that list, not the approved list, is the batch's published list, and the undo uses only it. An approved job that was not returned was skipped.
-- Save the database time with "Save the batch time" below twice: just before the batch's first statement (its start time) and just after its last publishing statement (its finish time). Keep both with the saved list.
-- If a statement fails or stops answering, do not run it again straight away. First list its jobs with "Check which jobs changed" below. Add to the saved list only the jobs that are `published` with a `reviewed_at` at or after the batch's start time, and run the statement only for the rest. A job published before the batch started belongs to an earlier batch and stays off this list.
+- The publishing and rejecting statements end with `RETURNING`, so the `--json` output lists the jobs that each one changed. An approved job that was not returned was skipped.
+- On production, run "Save the batch time" just before the batch's first publishing statement and keep the `batch_time` value exactly as returned. This is the batch's start time. A time from the staging run does not count.
+- After the batch's last publishing statement (also after `Continue batch N`), run "Check which jobs changed" once for all the jobs approved for publishing. The batch's saved list is every returned row that is `published` with a `reviewed_at` at or after the start time, as `job_id` and `reviewed_at` pairs copied exactly. Undo and `Reject 42` use only these pairs, never the approved list. A job published before the start time belongs to an earlier batch and stays off the list.
+- If a statement fails or stops answering, do not run it again straight away. Wait a minute, list its jobs with "Check which jobs changed", and run it again only for its jobs that are still `pending`.
+- When correcting the link of a published job, do not change its `reviewed_at`. Undo finds each job by its saved pair.
 - Only use a check that is at most 2 days old. Otherwise check the batch again.
 - Never backdate `published_at`. It must be the moment a job first became public, never earlier, because the new-jobs line at session start (#445) counts jobs by that day.
 - Nothing is deleted. Every change can be reversed with the statements at the end.
@@ -182,7 +184,7 @@ WHERE publication_status = 'pending'
       AND checked.company = community_jobs.company
       AND checked.role = community_jobs.role
   )
-RETURNING job_id;
+RETURNING job_id, reviewed_at;
 ```
 
 ### Reject the jobs that failed a rule
@@ -209,11 +211,11 @@ WHERE publication_status = 'pending'
 RETURNING job_id;
 ```
 
-Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs. If the feed refuses any published job, no further batch starts until that job is fixed (`Reject 42`) or the batch is undone.
+Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs. If the feed refuses any published job, no further batch starts until the feed serves the whole batch again: correct the job's link, take the job back (`Reject 42`) or undo the batch, then check the feed again.
 
 ### Check which jobs changed
 
-Use this after a statement failed or stopped answering, and before continuing a batch. List the jobs of that statement. A job published again keeps its first `published_at`, so use `reviewed_at` to tell which jobs this batch changed.
+Use this after a statement failed or stopped answering, and after the batch's last publishing statement to build the saved list. A job published again keeps its first `published_at`, so use `reviewed_at` to tell which jobs this batch changed.
 
 ```sql
 SELECT job_id, publication_status, reviewed_at, published_at, rejected_at
@@ -223,21 +225,29 @@ WHERE job_id IN ('community-job-0000000000000001', 'community-job-00000000000000
 
 ### Undo a batch
 
-This uses the saved list of job IDs that the publishing statements returned, never the approved list, and the batch's saved finish time in place of `2027-01-05T10:30:00.000Z`. Only jobs that are still published and have not been reviewed since the batch finished change. A job that was skipped is not on the list. A job that was later rejected, set back to waiting and published again by a later batch has a newer `reviewed_at`, so it is not touched. The batch's rejected jobs stay rejected.
+Put the batch's saved pairs in the list, in place of the example pairs (whose time matches no job). Only jobs that are still published with exactly the saved `reviewed_at` change. A job that was taken back, published again by a later batch or changed since has a different `reviewed_at` and is not touched. The batch's rejected jobs stay rejected.
 
 ```sql
+WITH saved(job_id, reviewed_at) AS (VALUES
+  ('community-job-0000000000000001', '1970-01-01T00:00:00.000Z'),
+  ('community-job-0000000000000002', '1970-01-01T00:00:00.000Z'))
 UPDATE community_jobs
 SET publication_status = 'rejected',
     review_status = 'maintainer-reviewed',
     rejected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
     reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE publication_status = 'published'
-  AND reviewed_at <= '2027-01-05T10:30:00.000Z'
-  AND job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002')
+  AND EXISTS (
+    SELECT 1 FROM saved
+    WHERE saved.job_id = community_jobs.job_id
+      AND saved.reviewed_at = community_jobs.reviewed_at
+  )
 RETURNING job_id;
 ```
 
-To take back a single published job of a batch (`Reject 42`), run this statement with that one ID and the batch's finish time. It changes the job only while it is still published by that batch, so a job that is waiting is never rejected by mistake.
+Compare the returned IDs with the saved list. For every saved job that was not returned, run "Check which jobs changed" and decide what to do with it.
+
+To take back a single published job of a batch (`Reject 42`), run this statement with that job's one saved pair. It changes the job only while it is still published by that batch, so a job that is waiting is never rejected by mistake. An empty result means nothing changed: the job is still as it was, and a feed refusal is not resolved.
 
 ### Set a wrongly rejected job back to waiting
 
