@@ -146,13 +146,16 @@ Rules for every statement below:
 
 - Run each statement on staging first, then the approved ones on production. Production job IDs match nothing on staging, so there every statement changes 0 rows: the staging run only proves that the statements run. Their behaviour was tried on made-up staging jobs.
 - Run the publishing statements first, then the rejections.
-- Use at most 50 jobs per statement. If the database stops answering, the jobs not yet changed are still waiting, and you can carry on with the next statement.
+- Use at most 50 jobs per changing statement. The read-only "Check which jobs changed" and "Build the saved list" may list every job of the batch.
 - Each job in the list carries the link, provider URL, company and role that were checked. A job whose link, provider URL, company, role or state changed after the check is skipped, never overwritten.
 - The job text comes from anonymous reports and can contain `'`, `"`, `$` or backticks. In each value write every `'` twice (`Domino''s`). Save each statement in its own file and run it with `--json --command "$(cat batch-1-publish-1.sql)"`. Never paste a statement or a value straight into the quoted command: the shell would run what is inside `$(…)` or backticks on your machine.
-- The publishing and rejecting statements end with `RETURNING`, so the `--json` output lists the jobs that each one changed. An approved job that was not returned was skipped.
-- On production, run "Save the batch time" just before the batch's first publishing statement and keep the `batch_time` value exactly as returned. This is the batch's start time. A time from the staging run does not count.
-- After the batch's last publishing statement (also after `Continue batch N`), run "Check which jobs changed" once for all the jobs approved for publishing. The batch's saved list is every returned row that is `published` with a `reviewed_at` at or after the start time, as `job_id` and `reviewed_at` pairs copied exactly. Undo and `Reject 42` use only these pairs, never the approved list. A job published before the start time belongs to an earlier batch and stays off the list.
-- If a statement fails or stops answering, do not run it again straight away. Wait a minute, list its jobs with "Check which jobs changed", and run it again only for its jobs that are still `pending`.
+- The publishing and rejecting statements end with `RETURNING`, so the `--json` output lists the jobs that each one changed. Keep every `job_id` and `reviewed_at` pair that a publishing statement returns. An approved job that was not returned was skipped.
+- On production, run "Save the batch time" once, just before the batch's first publishing statement, and keep the `batch_time` value exactly as returned. This is the batch's start time. A time from the staging run does not count. `Continue batch N` keeps the start time of the first run: never save a new one.
+- Keep the start time, the returned pairs and the saved list with the batch in the private repository.
+- After the batch's last publishing statement, run "Build the saved list" with all the jobs approved for publishing and the start time. The pairs it returns, copied exactly, are the batch's saved list. Every pair that a publishing statement returned must be on it. If one is missing, stop: the start time is wrong. Undo and `Reject 42` use only the saved list, never the approved list.
+- If a statement fails or stops answering, stop the batch. Do not run the statement again or start the next one. Wait a minute, run "Check which jobs changed" for its jobs and report how far the batch got: "Stopped after 100 of 180. The other 80 are unchanged. The 95 rejections did not start." Then wait for the reply:
+  - `Continue batch N`, only while the check is at most 2 days old: run the stopped statement again only for its jobs that are still `pending`, then carry on with the remaining statements.
+  - `Undo batch N`: run "Build the saved list" now, then "Undo a batch". The rejections do not start.
 - When correcting the link of a published job, do not change its `reviewed_at`. Undo finds each job by its saved pair.
 - Only use a check that is at most 2 days old. Otherwise check the batch again.
 - Never backdate `published_at`. It must be the moment a job first became public, never earlier, because the new-jobs line at session start (#445) counts jobs by that day.
@@ -162,6 +165,19 @@ Rules for every statement below:
 
 ```sql
 SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS batch_time;
+```
+
+### Build the saved list
+
+List every job approved for publishing in the batch, and use the start time in place of `1970-01-01T00:00:00.000Z`. Only jobs this batch published are returned: a job published before the start time belongs to an earlier batch.
+
+```sql
+SELECT job_id, reviewed_at
+FROM community_jobs
+WHERE publication_status = 'published'
+  AND reviewed_at >= '1970-01-01T00:00:00.000Z'
+  AND job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002')
+ORDER BY job_id;
 ```
 
 ### Publish the approved jobs
@@ -215,7 +231,7 @@ Then confirm that the feed serves every job in the batch (see "Correct a job lin
 
 ### Check which jobs changed
 
-Use this after a statement failed or stopped answering, and after the batch's last publishing statement to build the saved list. A job published again keeps its first `published_at`, so use `reviewed_at` to tell which jobs this batch changed.
+Use this after a statement failed or stopped answering, and for saved jobs that an undo did not return. A job published again keeps its first `published_at`, so `reviewed_at` tells which jobs this batch changed: those at or after the start time.
 
 ```sql
 SELECT job_id, publication_status, reviewed_at, published_at, rejected_at
@@ -245,7 +261,11 @@ WHERE publication_status = 'published'
 RETURNING job_id;
 ```
 
-Compare the returned IDs with the saved list. For every saved job that was not returned, run "Check which jobs changed" and decide what to do with it.
+Compare the returned IDs with the saved list. For every saved job that was not returned, run "Check which jobs changed":
+
+- `rejected`: it was already taken back. Nothing to do.
+- `pending`: it was set back to waiting. Nothing to do.
+- `published` with a newer `reviewed_at`: a later batch published it again, or someone edited it outside this guide. Leave it unless the person who approved the undo confirms it should go too. Then run this statement with its current pair.
 
 To take back a single published job of a batch (`Reject 42`), run this statement with that job's one saved pair. It changes the job only while it is still published by that batch, so a job that is waiting is never rejected by mistake. An empty result means nothing changed: the job is still as it was, and a feed refusal is not resolved.
 
