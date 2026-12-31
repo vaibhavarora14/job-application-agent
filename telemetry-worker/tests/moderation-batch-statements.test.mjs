@@ -77,6 +77,8 @@ const savedPairs = (db, sql, started, ids = [1, 2]) => {
 };
 const publishPairs = (db, sql) => db.database.prepare(sql['Publish the approved jobs']).all().map((row) => [row.job_id, row.reviewed_at]);
 const missingFrom = (saved, pairs) => pairs.filter(([id, at]) => !saved.some(([s, t]) => s === id && t === at));
+// The guide's cross-check: the built list must equal the returned pairs both ways.
+const crossCheck = (built, pairs) => ({ missing: missingFrom(built, pairs).map(([id]) => id.slice(-1)), extra: missingFrom(pairs, built).map(([id]) => id.slice(-1)) });
 const EXAMPLE_PAIRS = `  ('${job(1)}', '1970-01-01T00:00:00.000Z'),\n  ('${job(2)}', '1970-01-01T00:00:00.000Z'))`;
 const undoWith = (sql, pairs) => replaced(sql['Undo a batch'], EXAMPLE_PAIRS, `${pairs.map(([id, at]) => `  ('${id}', '${at}')`).join(',\n')})`);
 
@@ -143,7 +145,7 @@ sqliteTest('undo sets only the saved published jobs back to rejected; recheck se
   assert.deepEqual(saved.map(([id]) => id.slice(-1)), ['1', '2'], 'job 3 (rejected by this batch) and job 4 (published before it started) stay off the saved list');
   const checked = db.database.prepare(sql['Check which jobs changed']).all();
   assert.deepEqual(checked.map((row) => [row.job_id, row.publication_status, row.reviewed_at]), saved.map(([id, at]) => [id, 'published', at]), 'the check shows status and review time');
-  assert.deepEqual(missingFrom(saved, published), [], 'every returned pair is on the saved list');
+  assert.deepEqual(crossCheck(saved, published), { missing: [], extra: [] }, 'the built list equals the returned pairs');
   db.database.prepare(`UPDATE community_jobs SET liveness_status = 'closed', last_checked_at = '2026-12-31T00:00:00.000Z', closed_at = '2026-12-31T00:00:00.000Z', published_at = '2026-12-05T00:00:00.000Z' WHERE job_id IN ('${job(1)}', '${job(3)}')`).run();
 
   assert.deepEqual(returned(db, sql['Undo a batch']), [], 'the example pairs match no job');
@@ -193,8 +195,40 @@ sqliteTest('a statement that stopped answering but committed is still on the sav
   seed(db);
   const started = batchTime(db, sql);
   db.database.prepare(sql['Publish the approved jobs']).run(); // committed, but the operator never saw the returned rows
-  assert.deepEqual(returned(db, sql['Publish the approved jobs']), [], 'running it again for the rest returns nothing');
-  assert.deepEqual(savedPairs(db, sql, started).map(([id]) => id.slice(-1)), ['1', '2'], 'the final check finds both');
+  assert.deepEqual(crossCheck(savedPairs(db, sql, started), []), { missing: [], extra: ['1', '2'] }, 'the build at the stop shows the lost output as extra pairs for that statement\'s jobs');
+  assert.deepEqual(returned(db, sql['Publish the approved jobs']), [], 'Continue reruns only still-waiting jobs: nothing left');
+});
+
+sqliteTest('the saved list is built at the stop; a job published later stays off it and Undo leaves it alone', async () => {
+  const sql = await batchStatements();
+  const db = await freshDb();
+  seed(db, { [job(2)]: { company: 'Stopped Before This Job' } });
+  const started = batchTime(db, sql);
+  const first = publishPairs(db, sql); // the database stops after job 1
+  const atStop = savedPairs(db, sql, started);
+  assert.deepEqual(crossCheck(atStop, first), { missing: [], extra: [] }, 'built at once, the list equals the returned pairs');
+  db.database.prepare(`UPDATE community_jobs SET company = 'Example Co' WHERE job_id = '${job(2)}'`).run();
+  await sleep(3);
+  assert.deepEqual(returned(db, sql['Publish the approved jobs']), ['2'], 'a later batch or a maintainer publishes job 2 while the batch waits');
+  assert.deepEqual(crossCheck(savedPairs(db, sql, started), first), { missing: [], extra: ['2'] }, 'a late build shows job 2 as an extra pair, so it is caught and left off');
+  assert.deepEqual(returned(db, undoWith(sql, atStop)), ['1'], 'Undo batch N with the list recorded at the stop');
+  assert.equal(state(db)[2].publication_status, 'published', 'the job published outside the batch is untouched');
+});
+
+sqliteTest('a stopped undo is run again only for the jobs it did not change', async () => {
+  const sql = await batchStatements();
+  const db = await freshDb();
+  seed(db);
+  const started = batchTime(db, sql);
+  db.database.prepare(sql['Publish the approved jobs']).all();
+  const saved = savedPairs(db, sql, started);
+  await sleep(3);
+  db.database.prepare(undoWith(sql, saved.slice(0, 1))).run(); // the undo for job 1 committed, but its output was lost
+  const checked = db.database.prepare(sql['Check which jobs changed']).all();
+  const notChanged = saved.filter(([id, at]) => checked.some((row) => row.job_id === id && row.reviewed_at === at && row.publication_status === 'published'));
+  assert.deepEqual(notChanged.map(([id]) => id.slice(-1)), ['2'], 'the check shows which saved jobs undo has not changed');
+  assert.deepEqual(returned(db, undoWith(sql, saved)), ['2'], 'running it again for all saved pairs changes only job 2: job 1 has a new review time');
+  assert.equal(state(db)[1].publication_status, 'rejected');
 });
 
 sqliteTest('undoing an older batch leaves a job that a later batch published again', async () => {
@@ -228,7 +262,7 @@ sqliteTest('the saved list leaves out a job an earlier batch published a moment 
   assert.deepEqual(published.map(([id]) => id.slice(-1)), ['2']);
   const saved = savedPairs(db, sql, started);
   assert.deepEqual(saved.map(([id]) => id.slice(-1)), ['2'], 'job 1 belongs to the earlier batch');
-  assert.deepEqual(missingFrom(saved, published), []);
+  assert.deepEqual(crossCheck(saved, published), { missing: [], extra: [] });
 });
 
 sqliteTest('after a stop, Continue keeps the first start time; a new start time drops a returned pair and is caught', async () => {
@@ -244,9 +278,9 @@ sqliteTest('after a stop, Continue keeps the first start time; a new start time 
   const returnedPairs = [...first, ...continued];
   assert.deepEqual(returnedPairs.map(([id]) => id.slice(-1)), ['1', '2']);
 
-  assert.deepEqual(missingFrom(savedPairs(db, sql, wrongStart), returnedPairs).map(([id]) => id.slice(-1)), ['1'], 'the cross-check stops a wrong start time');
+  assert.deepEqual(crossCheck(savedPairs(db, sql, wrongStart), returnedPairs).missing, ['1'], 'the cross-check stops a wrong start time');
   const saved = savedPairs(db, sql, started);
-  assert.deepEqual(missingFrom(saved, returnedPairs), [], 'with the first start time every returned pair is saved');
+  assert.deepEqual(crossCheck(saved, returnedPairs), { missing: [], extra: [] }, 'with the first start time the lists are equal');
   assert.deepEqual(returned(db, undoWith(sql, saved)), ['1', '2']);
 });
 
