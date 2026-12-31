@@ -137,3 +137,96 @@ curl -sD - -o /dev/null "https://job-application-agent-telemetry.varora1406.work
 For a later page, add `&cursor=<nextCursor>` with the `nextCursor` value from the body of the page before it. The command above discards the body; to see it, run the same `curl` without `-o /dev/null` and without the `| grep` part.
 
 No output means the page has no withheld row. To serve a withheld job to clients, correct its `canonical_url` to a link that passes the check: HTTPS, a public hostname, and no personal data in the address. One rule to know: a path part with 8 or more digits in total and 2 or more separators (hyphens, dots, brackets or spaces) is read as a phone number, which a numeric job ID followed by a slug with more digits can match.
+
+## Review the backlog in batches (#451)
+
+A bot checks up to 300 waiting jobs at a time and prepares a summary. A person approves each exact batch. Nothing in this section runs before that approval. The summary, the full numbered list, the rejected jobs and any unsafe link stay in the private repository. They never go into this public one.
+
+Rules for every statement below:
+
+- Run each statement on staging first, then the approved ones on production.
+- Run the publishing statements first, then the rejections.
+- Use at most 50 jobs per statement. If the database stops answering, the jobs not yet changed are still waiting, and you can carry on with the next statement.
+- Each job in the list carries the link, company and role that were checked. A job whose link, company, role or state changed after the check is skipped, never overwritten. The number of rows changed shows how many were skipped. Count `changes` in the output and compare it with the list.
+- Only use a check that is at most 2 days old. Otherwise check the batch again.
+- Never backdate `published_at`. It must be the moment a job became public, because the new-jobs line at session start (#445) counts jobs by that day.
+- Nothing is deleted. Every change can be reversed with the statements at the end.
+
+### Publish the approved jobs
+
+```sql
+WITH checked(job_id, canonical_url, company, role) AS (VALUES
+  ('community-job-0000000000000001', 'https://jobs.ashbyhq.com/example/00000000-0000-4000-8000-000000000001', 'Example Co', 'Software Engineer'),
+  ('community-job-0000000000000002', 'https://job-boards.greenhouse.io/example/jobs/1000000002', 'Example Co', 'Backend Engineer'))
+UPDATE community_jobs
+SET publication_status = 'published',
+    review_status = 'maintainer-reviewed',
+    published_at = COALESCE(published_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE publication_status = 'pending'
+  AND EXISTS (
+    SELECT 1 FROM checked
+    WHERE checked.job_id = community_jobs.job_id
+      AND checked.canonical_url = community_jobs.canonical_url
+      AND checked.company = community_jobs.company
+      AND checked.role = community_jobs.role
+  );
+```
+
+### Reject the jobs that failed a rule
+
+Only waiting jobs change. A job published in the meantime stays published.
+
+```sql
+WITH checked(job_id, canonical_url, company, role) AS (VALUES
+  ('community-job-0000000000000003', 'https://jobs.lever.co/example/00000000-0000-4000-8000-000000000003', 'Example Co', 'Data Engineer'))
+UPDATE community_jobs
+SET publication_status = 'rejected',
+    review_status = 'maintainer-reviewed',
+    rejected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+    reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE publication_status = 'pending'
+  AND EXISTS (
+    SELECT 1 FROM checked
+    WHERE checked.job_id = community_jobs.job_id
+      AND checked.canonical_url = community_jobs.canonical_url
+      AND checked.company = community_jobs.company
+      AND checked.role = community_jobs.role
+  );
+```
+
+Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, so allow about 5 hours for 300 jobs.
+
+### Undo a batch
+
+This uses the batch's saved list of published job IDs. Only jobs that are still published change. The batch's rejected jobs stay rejected.
+
+```sql
+UPDATE community_jobs
+SET publication_status = 'rejected',
+    review_status = 'maintainer-reviewed',
+    rejected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+    reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE publication_status = 'published'
+  AND job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002');
+```
+
+To take back a single published job, use the statement in "Reject a misleading, expired, private, or unsafe destination" above.
+
+### Set a wrongly rejected job back to waiting
+
+The job then waits for a later batch. Its open-check result is cleared, so if it is published again it is checked before it reappears on the job board. `published_at` and `rejected_at` are kept as history. A job published once before keeps its first publication day, so the new-jobs line does not count it a second time.
+
+```sql
+UPDATE community_jobs
+SET publication_status = 'pending',
+    review_status = 'unreviewed',
+    liveness_status = 'unknown',
+    last_checked_at = NULL,
+    closed_at = NULL,
+    reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE job_id = 'community-job-0000000000000003'
+  AND publication_status = 'rejected';
+```
+
+The site job board's list is rebuilt every 30 minutes, so a change shows there within about an hour.
