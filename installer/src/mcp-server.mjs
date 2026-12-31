@@ -8,7 +8,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 
-import { activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
+import { NO_SCORE_HEADING, activationSnapshot, firstJobGuide, formatFirstJobGuide } from '../../job-application-agent/scripts/first-job.mjs';
 import { INSTALL_COMMAND } from '../../job-application-agent/scripts/managed-runtime.mjs';
 import { resolveStateDir } from '../../job-application-agent/scripts/secret-store.mjs';
 import { SourceCommunityClient } from '../../job-application-agent/scripts/source-community-client.mjs';
@@ -164,7 +164,7 @@ export function createMcpTools({
         const activation = await activationSnapshot({ env, homeDir });
         const guide = firstJobGuide(status.installedVersion ?? version, null, activation);
         if (!guide) return 'A job has already been assessed on this machine. Keep using review-each mode: stop before Submit until the candidate approves.';
-        const text = formatFirstJobGuide(guide, { heading: 'No job has been scored yet. Get one job scored in this sitting.' });
+        const text = formatFirstJobGuide(guide, { heading: NO_SCORE_HEADING });
         return status.installed === true ? text : `JobAppAgent is not installed on this machine. Ask the candidate to run: ${INSTALL_COMMAND}\n\n${text}`;
       },
     },

@@ -2,7 +2,7 @@
 // reviewed feed and tells the agent to score one now; the first score shows its fit reasons.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,7 @@ import {
   formatFirstJobGuide,
   pickSampleJobs,
 } from '../scripts/first-job.mjs';
+import { ROUND_EVIDENCE_FILE } from '../scripts/routine-gates.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
 const PASTE = 'Software engineer with ten years of backend TypeScript experience building APIs.';
@@ -93,9 +94,9 @@ function cliEnv(directory, extra = {}) {
   };
 }
 
-function runCli(args, input, env) {
+function runCli(args, input, env, runtimeArgs = []) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [script, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...runtimeArgs, script, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -148,22 +149,40 @@ test('resume import on a first run lists sample roles from the reviewed feed and
     assert.equal(request.url.includes('TypeScript'), false);
   }
   // The sample read is not a round's feed pull, so it records no round evidence.
-  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const content = await readFile(join(entry.parentPath ?? entry.path, entry.name), 'utf8').catch(() => '');
-    assert.equal(content.includes('community-feed-pull'), false, `round evidence written to ${entry.name}`);
-  }
+  await assert.rejects(readFile(join(directory, ROUND_EVIDENCE_FILE), 'utf8'), { code: 'ENOENT' });
 });
 
-test('resume import falls back to the jobs board when the feed is unreachable', async (t) => {
+async function assertJobsBoardFallback(t, extra) {
   const directory = await stateDir(t);
-  const imported = await runCli(['resume', 'import', '--stdin'], { text: PASTE }, cliEnv(directory));
+  const imported = await runCli(['resume', 'import', '--stdin'], { text: PASTE }, cliEnv(directory, extra));
   assert.equal(imported.code, 0, imported.stderr);
   const step = JSON.parse(imported.stdout).firstJob.firstScore;
   assert.equal(step.source, 'jobs-board');
   assert.deepEqual(step.sampleJobs, []);
   assert.match(step.instruction, /jobappagent\.com\/jobs/);
+}
+
+test('resume import falls back to the jobs board when the feed is unreachable', async (t) => {
+  await assertJobsBoardFallback(t);
 });
+
+for (const [name, status, body] of [
+  ['HTTP 500', 500, JSON.stringify({ version: 1, jobs: [feedRow(1)], nextCursor: null })],
+  ['malformed JSON', 200, '{"jobs":'],
+]) {
+  test(`resume import falls back to the jobs board when the feed returns ${name}`, async (t) => {
+    let feedRead = false;
+    const server = createServer((request, response) => {
+      if (request.method === 'GET' && request.url.startsWith('/v1/jobs')) feedRead = true;
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(body);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    await assertJobsBoardFallback(t, { JOB_APPLICATION_AGENT_SOURCE_COMMUNITY_URL: `http://127.0.0.1:${server.address().port}` });
+    assert.ok(feedRead);
+  });
+}
 
 const target = {
   name: 'Test Candidate', email: 'candidate@example.com', phone: '+1 555 0100', location: 'Toronto, Canada',
@@ -176,6 +195,29 @@ const job = (n) => ({
   description: 'Build AI products with TypeScript.', source: 'lever', eligibility: 'eligible', postingStatus: 'active',
   roleFamily: 'product-engineering', seniority: 'senior', workMode: 'remote', remote: true, locations: ['Remote'],
   mustHaves: [{ requirement: 'TypeScript', status: 'met' }], target,
+});
+
+test('a failed activation snapshot skips the reminder without failing the score', async (t) => {
+  // Replace only the optional snapshot in the child process. Use the real scorer and guard.
+  const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+  const firstJob = new URL('../scripts/first-job.mjs', import.meta.url).href;
+  const stub = `
+    export * from '${firstJob}';
+    export async function activationSnapshot() { throw new Error('snapshot unavailable'); }
+  `;
+  const loader = `
+    export async function resolve(specifier, context, next) {
+      if (specifier !== './first-job.mjs') return next(specifier, context);
+      return { shortCircuit: true, url: '${moduleUrl(stub)}' };
+    }
+  `;
+  const preload = `import { register } from 'node:module'; register('${moduleUrl(loader)}');`;
+  const env = cliEnv(await stateDir(t));
+  const scored = await runCli(['score', '--stdin'], job(1), env, ['--import', moduleUrl(preload)]);
+  assert.equal(scored.code, 0, scored.stderr);
+  const result = JSON.parse(scored.stdout);
+  assert.ok(result.fitSummary);
+  assert.equal(result.firstScore, undefined);
 });
 
 test('only the first scored job carries the firstScore reminder to show its fit reasons', async (t) => {
