@@ -5,6 +5,7 @@ import { JsonLd } from "../components/JsonLd";
 import { breadcrumbListJsonLd } from "../../lib/structured-data.mjs";
 import styles from "../components/ContentPage.module.css";
 import { SiteFooter, SiteHeader } from "../components/SiteChrome";
+import { ScrollableTableRegion } from "./ScrollableTableRegion";
 
 const TITLE = "Open-source job application agents compared | JobAppAgent";
 const DESCRIPTION = "How JobAppAgent, an open-source job application agent, compares with ApplyPilot, career-ops, LangHire and others on automation, ATS support, approval.";
@@ -161,7 +162,7 @@ export default function Compare() {
 
     <h2>Comparison table</h2>
     <p>Key: &quot;Approval before submit&quot; means a person approves each application before it&apos;s sent.</p>
-    <div className={styles.tableWrap} role="region" aria-label="Comparison of open-source job application agents">
+    <ScrollableTableRegion label="Comparison of open-source job application agents" hintId="compare-open-source-scroll-hint">
       <table className={styles.table}>
         <thead><tr><th scope="col">Project</th>{HEADERS.map(header => <th scope="col" key={header}>{header}</th>)}</tr></thead>
         <tbody>
@@ -174,7 +175,7 @@ export default function Compare() {
           </tr>)}
         </tbody>
       </table>
-    </div>
+    </ScrollableTableRegion>
     <ul className={styles.cards} aria-label="Comparison of open-source job application agents">
       {ROWS.map(row => <li className={styles.card} key={row.name}>
         <h3>{row.name}</h3>
@@ -202,7 +203,7 @@ export default function Compare() {
     <h2>Hosted auto-apply services</h2>
     <p>Some paid services run an agent on their own servers and apply for you while your computer is off. JobAppAgent works differently: it runs on your computer, in the AI agent and browser you already use, so your job-site sign-ins stay with you. The comparison below uses only what each service says on its own website.</p>
     <p className={styles.smallPrint}><em>Last checked 18 Dec 2026. Services change quickly, so check the linked source before you rely on a cell.</em></p>
-    <div className={styles.tableWrap} role="region" aria-label="Comparison of hosted auto-apply services">
+    <ScrollableTableRegion label="Comparison of hosted auto-apply services" hintId="compare-hosted-scroll-hint">
       <table className={styles.table}>
         <thead><tr><th scope="col">Service</th>{HOSTED_HEADERS.map(header => <th scope="col" key={header}>{header}</th>)}</tr></thead>
         <tbody>
@@ -215,7 +216,7 @@ export default function Compare() {
           </tr>)}
         </tbody>
       </table>
-    </div>
+    </ScrollableTableRegion>
     <ul className={styles.cards} aria-label="Comparison of hosted auto-apply services">
       {HOSTED_ROWS.map(row => <li className={styles.card} key={row.name}>
         <h3>{row.name}</h3>

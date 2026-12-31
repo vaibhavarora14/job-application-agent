@@ -9,7 +9,12 @@
 .stats { margin-block: 2.5rem; }
 .stats :global(.metric-card) { min-height: 7.5rem; }
 .faq { margin-top: 1rem; }
-.tableWrap { margin-block: 1.25rem 2rem; overflow-x: auto; border: 1px solid var(--line); border-radius: .75rem; background: var(--surface); }
+.page p.scrollHint { margin: 1.25rem 0 .5rem; color: var(--muted); font-size: .85rem; }
+.tableWrap { margin-block: .5rem 2rem; overflow-x: auto; border: 1px solid var(--line); border-radius: .75rem; background: var(--surface); scroll-margin-top: 6rem; }
+.tableWrap:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .tableWrap:focus-visible { outline-color: Highlight; }
+}
 .table { width: 100%; min-width: 68rem; border-collapse: collapse; font-size: .85rem; line-height: 1.55; overflow-wrap: normal; }
 .table th, .table td { padding: .85rem .9rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; color: var(--text); }
 .table thead th { color: var(--ink); font: 600 .8125rem/1.4 var(--font-body), sans-serif; background: var(--panel); }
@@ -53,7 +58,7 @@ main.page p, main.page li { line-height: 1.7; }
 .card dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .card code { font-size: 12.5px; }
 @media (max-width: 719.98px) {
-  .tableWrap { display: none; }
+  .tableWrap, .page p.scrollHint { display: none; }
   .cards { display: block; }
   .stats :global(.metric-grid) { grid-template-columns: repeat(3, 1fr); gap: .5rem; }
   .stats :global(.metric-card) { min-height: 5.75rem; padding: .8rem .7rem; }
