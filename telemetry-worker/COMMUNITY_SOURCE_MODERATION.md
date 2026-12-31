@@ -153,13 +153,13 @@ Rules for every statement below:
 - On production, run "Save the batch time" once, just before the batch's first publishing statement, and keep the `batch_time` value exactly as returned. This is the batch's start time. A time from the staging run does not count. `Continue batch N` keeps the start time of the first run: never save a new one.
 - Keep the start time and the saved list with the batch in the private repository.
 - Right after the batch's last publishing statement, run "Build the saved list". It must return exactly the saved list. A saved pair that it does not return means the start time is wrong: stop and report. An extra pair is a job published outside this batch's statements: leave it off the saved list and report it.
-- Only run a batch, or `Continue batch N`, while the bot's check of the batch (the date in its summary) is at most 2 days old. Otherwise change nothing and report as in R10: "This check is 6 days old. Nothing was changed." The jobs still waiting are checked again for a new summary. Jobs the batch already published keep its saved list.
+- Only run a batch, or `Continue batch N`, while the bot's check of the batch (the date in its summary) is at most 2 days old. Otherwise change nothing and report as in R10: "This check is 6 days old. Nothing was changed." The jobs still waiting are checked again for a new summary. Jobs the batch already published keep its saved list. Check the feed for them as described after the rejections, and report a refusal as in R11: no new batch starts until the feed serves them.
 - If a publishing or rejecting statement fails or stops answering, stop the batch. Do not run the statement again or start the next one. While the batch waits for a reply, no other batch starts and nobody publishes its jobs by hand.
-  - Wait a minute, then run "Build the saved list" at once. The stopped statement's output is lost, so add the extra pairs it returns for that statement's jobs to the saved list, and note that they came from the check. Report any other extra pair as above.
+  - Wait a minute, then run "Build the saved list" at once. The stopped statement's output is lost, so add the extra pairs it returns for that statement's jobs to the saved list, and note that they came from the check. Report any other extra pair as above. For a rejecting statement, also run "Check which jobs changed" for its jobs to count the rejections.
   - Report how far the batch got, for example "Stopped after 100 of 180. The other 80 are unchanged. The 95 rejections did not start." or "Published 178 of 180. Rejected 40 of 95, then stopped." Then wait for the reply.
   - `Continue batch N`: run the stopped statement again only for its jobs that are still `pending`, then carry on with the remaining statements as above.
   - `Undo batch N`: run "Undo a batch" with the saved list. Rejections that have not started do not start.
-- If an undo, `Reject 42` or recheck statement fails or stops answering, wait a minute, run "Check which jobs changed" for its jobs and run it again for the jobs it did not change. This is safe: a job it changed has a new `reviewed_at` and no longer matches.
+- If an undo, `Reject 42` or recheck statement fails or stops answering, wait a minute, run "Check which jobs changed" for its jobs and run it again for the jobs it did not change. This is safe: a job it changed no longer matches, because it has a new `reviewed_at` or, for recheck, it is no longer `rejected`.
 - When correcting the link of a published job, do not change its `reviewed_at`. Undo finds each job by its saved pair.
 - Never backdate `published_at`. It must be the moment a job first became public, never earlier, because the new-jobs line at session start (#445) counts jobs by that day.
 - Nothing is deleted. Every change can be reversed with the statements at the end.
@@ -230,7 +230,7 @@ WHERE publication_status = 'pending'
 RETURNING job_id;
 ```
 
-Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs. If the feed refuses any published job, no further batch starts until the feed serves the whole batch again. Report it as in R11 and act on the reply (`Reject 42` or `Undo batch N`), or correct the job's link. Then check the feed again.
+Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs. If the feed refuses any published job, no further batch starts until the feed serves the whole batch again. Report it as in R11 and wait for the reply: `Reject 42` or `Undo batch N`. Correcting the job's link instead also needs the approver's reply. Then check the feed again.
 
 ### Check which jobs changed
 
