@@ -117,6 +117,12 @@ WHERE job_id = 'community-job-0000000000000000'
   AND publication_status <> 'rejected';
 ```
 
+## Publication order for new matches (#445)
+
+Release the client first. Only the session check sends `X-Job-Order: publication` on every page of `GET /v1/jobs`. Older relays ignore it. The updated relay echoes the header, adds the public `publishedAt` UTC day when available and orders by the later of first sighting and publication, then job ID, both descending. Missing or invalid publication timestamps fall back to first sighting. Repeated contributions never renew a job. The client reads at most three pages of 100 and reports a lower bound if capped.
+
+Keep the default response and its cursors compatible with strict installed clients. Publication cursors are separate. Sorting by availability cannot use an index, so the relay pages this order from the cron-built KV job snapshot (`live-jobs:v2`, which carries the publication day computed by the same SQL as the database query) when the snapshot is under 45 minutes old and from the current UTC day; the `x-jobs-source` header says `snapshot` or `d1`. A job missing from such a snapshot became public after it was built, so its day is today and the client's same-day rule still counts it on the next run. Otherwise the relay reads D1; a failed publication query returns 503 and never uses an older snapshot or the default cache. The live board and moderation process are unchanged; after deploying, the first cron tick writes the v2 snapshot, and the v1 key is left in place unused.
+
 ## Correct a job link during review, and what the client feed serves
 
 A maintainer may correct `canonical_url` (for example from a job board page to the employer's own posting) while reviewing a job. Then also set `provider_url`, to the `providerUrl` that `GET /v1/jobs` serves for that job after the correction (it is derived from the corrected link). The client feed does not depend on the stored value: `GET /v1/jobs` always sends the provider URL derived from `canonical_url`, never the stored column. But `GET /v1/jobs/live` (the site job board) still serves the stored column, and the site publishes it in the job page's structured data. Before this (#449), 29 published jobs whose link had been corrected kept the old provider URL, and every installed client dropped each feed page that contained one.

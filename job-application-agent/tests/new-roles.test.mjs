@@ -20,6 +20,8 @@ import {
   roleFitsProfile,
   titleSeniorities,
 } from '../scripts/new-roles.mjs';
+import { SourceCommunityClient } from '../scripts/source-community-client.mjs';
+import { validateCommunityJobList } from '../scripts/source-community-schema.mjs';
 import { ROLE_FAMILY_ALIASES } from '../scripts/job-application.mjs';
 
 const script = fileURLToPath(new URL('../scripts/job-application.mjs', import.meta.url));
@@ -200,16 +202,16 @@ test('pages stop at the last run, and a capped read says N+', async (t) => {
   assert.equal(stops.calls.length, 2, 'the second page is past the last run, so reading stops');
 
   await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
-  const capped = feed([page(17), page(16), page(15)]);
+  const capped = feed([page(17), page(16), page(15), page(14)]);
   const result = await readNewRoles(options(dir, capped));
   assert.equal(capped.calls.length, NEW_ROLES_MAX_PAGES);
   assert.equal(result.atLeast, true);
-  assert.match(result.line, /^2\+ new jobs match/);
+  assert.match(result.line, /^3\+ new jobs match/);
 
   await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
   const boundary = feed([page(12), page(12), page(11)]);
   assert.equal((await readNewRoles(options(dir, boundary))).count, 2, 'pages on the day of the last run are still read');
-  assert.equal(boundary.calls.length, 2);
+  assert.equal(boundary.calls.length, 3);
 
   await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
   const partial = await readNewRoles(options(dir, feed([page(17), page(16)], { failFrom: 1 })));
@@ -270,4 +272,90 @@ test('updates check returns newRoles from a local feed, sends nothing private, a
   assert.deepEqual(requests.map(({ method, url, body }) => ({ method, path: url.split('?')[0], body })), [{ method: 'GET', path: '/v1/jobs', body: '' }], 'one public GET, no body, no install registration or telemetry');
   assert.equal(requests[0].url.includes('Private'), false);
   assert.deepEqual((await readdir(dir)).sort(), ['cloud-profile-cache.json', 'cloud.json', LAST_RUN_FILE].sort(), 'only the last-run time is written');
+});
+
+test('publication day wins over an old contribution, with strict legacy fields and safe date fallback', () => {
+  const late = row({ firstSeenAt: '2026-09-01T00:00:00.000Z', publishedAt: '2026-12-18T00:00:00.000Z' });
+  const fresh = row({ publishedAt: '2026-09-01T00:00:00.000Z' });
+  const jobs = [fresh, late, row({ publishedAt: '2026-02-30T00:00:00.000Z' }), row({ publishedAt: null })];
+  const page = validateCommunityJobList({ version: 1, jobs });
+  assert.deepEqual(page.jobs.map(job => job.publishedAt), [fresh.publishedAt, late.publishedAt, undefined, undefined]);
+  assert.deepEqual(newMatchingRoles(page.jobs, { since: LAST, profile: PROFILE }).map(job => job.jobId),
+    [late.jobId, fresh.jobId, jobs[2].jobId, jobs[3].jobId]);
+  assert.throws(() => validateCommunityJobList({ version: 1, jobs: [{ ...late, reviewedAt: LAST }] }), /Unknown/);
+});
+
+test('late reviews span three pages, including an empty withheld page, without same-day repeats', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const late = () => row({ firstSeenAt: '2026-09-01T00:00:00.000Z', publishedAt: '2026-12-18T00:00:00.000Z' });
+  let pages = Array.from({ length: 3 }, () => Array.from({ length: 100 }, late));
+  const client = new SourceCommunityClient({ stateDir: dir, fetch: async (url, init) => {
+    if (init.headers['x-job-order'] !== 'publication') return new Response(null, { status: 400 });
+    const i = Number(new URL(url).searchParams.get('cursor'));
+    return Response.json({ version: 1, jobs: pages[i], nextCursor: pages[i+1] ? String(i+1) : null },
+      { headers: { 'x-job-order': 'publication' } });
+  } });
+  const result = await readNewRoles(options(dir, client));
+  assert.equal(result.count, 300);
+  assert.equal(await readNewRoles(options(dir, client)), null);
+  const next = late();
+  pages = [[], [next, pages[0][0]]];
+  assert.equal((await readNewRoles(options(dir, client))).items[0].url, next.url);
+});
+
+test('on a publication relay, a job reported and published before the last run is not new, and reading stops at the last run by available day', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const at = (first, published) => row({ firstSeenAt: `2026-${first}T00:00:00.000Z`, publishedAt: `2026-${published}T00:00:00.000Z` });
+  const pages = [
+    [at('12-01', '12-16'), at('12-01', '12-14')],
+    // The same day as the last run still counts; days before it do not, even when published late.
+    [at('11-01', '12-12'), at('12-05', '12-11'), at('11-20', '12-10')],
+    [at('12-09', '12-09')],
+  ];
+  const calls = [];
+  const client = new SourceCommunityClient({ stateDir: dir, fetch: async (url) => {
+    const i = Number(new URL(url).searchParams.get('cursor'));
+    calls.push(i);
+    return Response.json({ version: 1, jobs: pages[i], nextCursor: pages[i + 1] ? String(i + 1) : null },
+      { headers: { 'x-job-order': 'publication' } });
+  } });
+  const result = await readNewRoles(options(dir, client));
+  assert.deepEqual(result.items.map((item) => item.url), [pages[0][0], pages[0][1], pages[1][0]].map((job) => job.url));
+  assert.equal(result.count, 3);
+  // Every row was first seen before the last run, so a last-sighting stop rule would have ended after page 1.
+  assert.deepEqual(calls, [0, 1], 'the second page ends before the last run, so the third is never read');
+});
+
+test('an older relay that ignores the header keeps the first-sighting rule, and a stale page never counts as a read', async (t) => {
+  const dir = await stateDir(t);
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  const fresh = row({ firstSeenAt: '2026-12-16T00:00:00.000Z' });
+  const resighted = row({ firstSeenAt: '2026-12-01T00:00:00.000Z', lastSeenAt: '2026-12-15T00:00:00.000Z' });
+  const older = row({ firstSeenAt: '2026-12-09T00:00:00.000Z' });
+  const pages = [[fresh, resighted], [older], [row({ firstSeenAt: '2026-12-08T00:00:00.000Z' })]];
+  let lastGood = false;
+  const seen = [];
+  const client = new SourceCommunityClient({ stateDir: dir, fetch: async (url, init) => {
+    seen.push(init.headers['x-job-order'] ?? null);
+    const i = Number(new URL(url).searchParams.get('cursor'));
+    // An older relay: no header echo, no publishedAt, order by last sighting.
+    return Response.json({ version: 1, jobs: pages[i], nextCursor: pages[i + 1] ? String(i + 1) : null },
+      { headers: lastGood ? { 'x-last-good': '1' } : {} });
+  } });
+  const result = await readNewRoles(options(dir, client));
+  assert.equal(client.lastJobRead.byPublication, undefined);
+  assert.deepEqual(result.items.map((item) => item.url), [fresh.url]);
+  assert.deepEqual(seen, ['publication', 'publication'], 'the header is sent, and reading stops by last sighting');
+
+  // During a database outage an older relay serves a remembered page marked x-last-good. The
+  // new-roles check treats it as unavailable, so nothing shows and the last run stays put.
+  await writeFile(join(dir, LAST_RUN_FILE), JSON.stringify({ version: 1, lastRunAt: LAST }));
+  lastGood = true;
+  assert.equal(await readNewRoles(options(dir, client)), null);
+  assert.equal(JSON.parse(await readFile(join(dir, LAST_RUN_FILE), 'utf8')).lastRunAt, LAST);
+  // Other feed readers keep accepting that page, as before.
+  const legacy = await new SourceCommunityClient({ stateDir: dir, fetch: client.fetch }).listJobs({ limit: 5 });
+  assert.equal(legacy.jobs.length, 2);
 });
