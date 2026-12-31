@@ -16,12 +16,25 @@
  * Wire format: rows are positional arrays in SNAPSHOT_COLUMNS order (smaller blob,
  * cheaper JSON.parse than objects). Rows are already sorted by
  * (last_seen_at DESC, job_id DESC), matching the D1 query.
+ *
+ * The same blob also serves the opt-in publication order of /v1/jobs (#445), so that
+ * order costs no D1 read: sorting by the day a job became available cannot use an
+ * index. `published_day` is computed by the same SQL as the D1 fallback query, so both
+ * paths agree on malformed dates. The key moved to v2 when that column was added:
+ * a v1 blob has different columns, and a missing key is rebuilt on the next cron tick.
  */
 
-export const SNAPSHOT_KEY = 'live-jobs:v1';
+export const SNAPSHOT_KEY = 'live-jobs:v2';
 export const SNAPSHOT_INTERVAL_MINUTES = 30;
 /** Older than this and the route ignores the snapshot (cron stalled) and reads D1. */
 export const SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+/**
+ * The publication order only uses a snapshot built in the last 45 minutes and on the
+ * current UTC day. A job missing from such a snapshot became public after it was built,
+ * so its day is today and the client still counts it on its next run (same-day rule).
+ * Anything older reads D1 instead (around midnight UTC, or when the cron is late).
+ */
+export const PUBLICATION_SNAPSHOT_MAX_AGE_MS = 45 * 60 * 1000;
 /** Per-isolate memo of the parsed snapshot; also used as the KV edge cacheTtl. */
 const MEMO_MS = 5 * 60 * 1000;
 const KV_CACHE_TTL_SECONDS = 300;
@@ -29,8 +42,9 @@ const KV_CACHE_TTL_SECONDS = 300;
 export const SNAPSHOT_COLUMNS = Object.freeze([
   'job_id', 'canonical_url', 'company', 'role', 'application_channel', 'discovery_source',
   'provider_url', 'first_seen_at', 'last_seen_at', 'liveness_status', 'last_checked_at',
-  'closed_at', 'contribution_count',
+  'closed_at', 'contribution_count', 'published_day',
 ]);
+const PUBLICATION_DAY = /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/;
 const C = Object.fromEntries(SNAPSHOT_COLUMNS.map((name, index) => [name, index]));
 
 /** @type {{ at: number, snapshot: ReturnType<typeof indexSnapshot> } | null} */
@@ -56,6 +70,8 @@ function indexSnapshot(parsed) {
   for (const row of parsed.rows) {
     if (!Array.isArray(row) || row.length !== SNAPSHOT_COLUMNS.length) return null;
     if (typeof row[C.job_id] !== 'string' || typeof row[C.last_seen_at] !== 'string') return null;
+    if (typeof row[C.first_seen_at] !== 'string') return null;
+    if (row[C.published_day] !== null && !(typeof row[C.published_day] === 'string' && PUBLICATION_DAY.test(row[C.published_day]))) return null;
   }
   const byStatus = { open: [], closed: [], unknown: [] };
   for (const row of parsed.rows) byStatus[row[C.liveness_status]]?.push(row);
@@ -66,7 +82,7 @@ function indexSnapshot(parsed) {
   const newestLastCheckedAt = typeof parsed.newestLastCheckedAt === 'string'
     ? (computedNewestLastCheckedAt && computedNewestLastCheckedAt > parsed.newestLastCheckedAt ? computedNewestLastCheckedAt : parsed.newestLastCheckedAt)
     : computedNewestLastCheckedAt;
-  return { builtAtMs, all: parsed.rows, byStatus, newestLastCheckedAt };
+  return { builtAtMs, all: parsed.rows, byStatus, newestLastCheckedAt, byPublication: null };
 }
 
 /** Same object shape (and key order) as worker.mjs mapLiveJob(). */
@@ -101,6 +117,52 @@ function seek(rows, cursor) {
     if (before) high = mid; else low = mid + 1;
   }
   return low;
+}
+
+/** The day a row became available: the later of first sighting and publication (same as the D1 sort key). */
+function availableAt(row) {
+  const published = row[C.published_day];
+  return published && published > row[C.first_seen_at] ? published : row[C.first_seen_at];
+}
+
+/** True when the publication order may be served from this snapshot instead of D1. */
+export function publicationSnapshotServable(snapshot, now = Date.now()) {
+  if (!snapshot) return false;
+  const ageMs = now - snapshot.builtAtMs;
+  if (ageMs < 0 || ageMs > PUBLICATION_SNAPSHOT_MAX_AGE_MS) return false;
+  return new Date(snapshot.builtAtMs).toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10);
+}
+
+/**
+ * One page of the publication order: (available day DESC, job_id DESC), the same rows and
+ * order as the D1 query, with `publishedAt` only when the publication day is usable.
+ * The sorted list is built once per parsed snapshot.
+ */
+export function pagePublicationSnapshot(snapshot, { limit, cursor = null }) {
+  if (!snapshot.byPublication) {
+    snapshot.byPublication = snapshot.all
+      .map((row) => ({ key: availableAt(row), row }))
+      .sort((a, b) => (a.key === b.key ? (a.row[C.job_id] < b.row[C.job_id] ? 1 : -1) : (a.key < b.key ? 1 : -1)));
+  }
+  const rows = snapshot.byPublication;
+  let start = 0;
+  if (cursor) {
+    let low = 0;
+    let high = rows.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const { key, row } = rows[mid];
+      const before = key < cursor.availableAt || (key === cursor.availableAt && row[C.job_id] < cursor.jobId);
+      if (before) high = mid; else low = mid + 1;
+    }
+    start = low;
+  }
+  const slice = rows.slice(start, start + limit + 1);
+  const jobs = slice.slice(0, limit).map(({ row }) => {
+    const { livenessStatus: _status, lastCheckedAt: _checked, closedAt: _closed, ...job } = mapRow(row);
+    return row[C.published_day] ? { ...job, publishedAt: row[C.published_day] } : job;
+  });
+  return { jobs, hasMore: slice.length > limit };
 }
 
 export function pageSnapshot(snapshot, { limit, cursor = null, status = null }) {

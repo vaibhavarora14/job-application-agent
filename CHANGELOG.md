@@ -1,8 +1,8 @@
 # Changelog
 
-## 3.8.27 (21 Dec 2026)
+## 3.8.27 — 31 Dec 2026
 
-- **New matches include jobs published after your last run (#445).** A job submitted earlier can now count when it becomes public. The client uses the later of the first sighting and publication days, falls back to the first sighting on older servers, and remembers same-day jobs to avoid repeats. Only the new-match check requests publication order. Existing clients keep the original feed.
+- **New matches include jobs published after your last run (#445).** A job submitted earlier can now count when it becomes public. The client uses the later of the first sighting and publication days, falls back to the first sighting on older servers, and remembers same-day jobs to avoid repeats. Only the new-match check requests publication order. Existing clients keep the original feed. The relay serves the publication order from its cron-built job snapshot when that snapshot is under 45 minutes old and from the current UTC day, so the check adds no database reads; otherwise it reads the database, and if that fails the check shows nothing rather than an older list. Against an older relay, a remembered page served during a database outage (`x-last-good`) also counts as unavailable for this check, so the last-run time does not move past jobs it never saw; other feed readers still accept that page.
 
 ## 3.8.26 — 18 Dec 2026
 

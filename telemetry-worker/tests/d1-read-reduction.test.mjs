@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { buildPublicStats, isSnapshotServable, maybeWritePublicStatsSnapshot, publicStatsResponse, PUBLIC_STATS_SNAPSHOT_KEY, recordPublicAggregate, refreshActiveInstallations30d } from '../src/public-stats.mjs';
 import worker from '../src/worker.mjs';
+import { SNAPSHOT_KEY, publicationSnapshotServable, resetSnapshotMemo } from '../src/live-jobs-snapshot.mjs';
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
 
 const sqliteTest = hasNodeSqlite ? test : test.skip;
@@ -337,4 +338,90 @@ sqliteTest('publication order is opt-in, stable across tied days, and isolated f
   delete env.PUBLIC_STATS_DB;
   assert.equal((await get(true)).status, 503);
   assert.deepEqual(await (await get(false)).json(), legacy);
+});
+
+test('the publication order uses only a snapshot from the last 45 minutes and the current UTC day', () => {
+  const at = (built, now) => publicationSnapshotServable({ builtAtMs: Date.parse(built) }, Date.parse(now));
+  assert.equal(at('2026-12-19T11:30:00Z', '2026-12-19T12:00:00Z'), true);
+  assert.equal(at('2026-12-19T11:15:00Z', '2026-12-19T12:00:00Z'), true);
+  assert.equal(at('2026-12-19T11:14:59Z', '2026-12-19T12:00:00Z'), false);
+  assert.equal(at('2026-12-19T12:01:00Z', '2026-12-19T12:00:00Z'), false, 'from the future');
+  // Built before midnight UTC, read after: a job published in between has yesterday's day and must not be missed.
+  assert.equal(at('2026-12-31T23:50:00Z', '2027-01-01T00:05:00Z'), false);
+  assert.equal(at('2026-12-31T23:50:00Z', '2026-12-31T23:59:59.999Z'), true);
+  assert.equal(publicationSnapshotServable(null, Date.now()), false);
+});
+
+sqliteTest('publication pages come from a fresh snapshot without reading D1, match the D1 order, and never come from a stale one', async () => {
+  resetSnapshotMemo();
+  const db = createMemoryD1();
+  await applyMigrations(db);
+  const id = n => 'community-job-' + String(n).padStart(16, '0');
+  const insert = db.database.prepare(`INSERT INTO community_jobs (
+    job_id, canonical_url, company, role, application_channel, provider_url, publication_status,
+    review_status, published_at, first_seen_at, last_seen_at, first_skill_version, last_skill_version, contribution_count
+  ) VALUES (?, ?, 'Acme', 'Engineer', 'greenhouse', 'https://boards.greenhouse.io/acme', ?, 'maintainer-reviewed', ?, ?, ?, '3.7.0', '3.7.0', 1)`);
+  const published = ['2026-12-18T22:20:11.123Z', '2026-12-18T04:10:00.000Z', null, 'invalid', '2026-08-10T00:00:00.000Z',
+    '2026-02-30T00:00:00.000Z', '2026-12-17T24:00:00Z', '2026-12-17T08:00:00+05:30', '2026-12-17T08:00:00z'];
+  for (let n = 1; n <= 40; n++) {
+    const seen = '2026-09-' + String((n % 9) + 1).padStart(2, '0') + 'T00:00:00.000Z';
+    insert.run(id(n), 'https://boards.greenhouse.io/acme/jobs/' + (1000 + n), n % 13 === 0 ? 'pending' : 'published',
+      published[n % published.length], seen, '2026-10-' + String((n % 20) + 1).padStart(2, '0') + 'T00:00:00.000Z');
+  }
+  const store = new Map();
+  const kv = {
+    async get(key) { return store.get(key)?.value ?? null; },
+    async put(key, value, { metadata } = {}) { store.set(key, { value, metadata }); },
+    async list({ prefix }) { return { keys: [...store].filter(([key]) => key.startsWith(prefix)).map(([name, { metadata }]) => ({ name, metadata })) }; },
+  };
+  const base = { SIGNING_SECRET: 'test-only-public-feed-key-445' };
+  await worker.scheduled({ scheduledTime: Date.now() }, { ...base, PUBLIC_STATS_DB: db, LIVE_JOBS_SNAPSHOT: kv, LIVENESS_FETCH: async () => new Response('', { status: 404 }) });
+  assert.ok(store.has(SNAPSHOT_KEY));
+  const walk = async (env, limit) => {
+    const pages = [];
+    let cursor = '';
+    for (let guard = 0; guard < 50; guard++) {
+      const response = await worker.fetch(new Request('https://publication.example.com/v1/jobs?limit=' + limit + (cursor ? '&cursor=' + cursor : ''),
+        { headers: { 'x-job-order': 'publication' } }), env);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      pages.push({ source: response.headers.get('x-jobs-source'), body });
+      if (!body.nextCursor) return pages;
+      cursor = body.nextCursor;
+    }
+    throw new Error('the walk did not end');
+  };
+  for (const limit of [1, 7, 100]) {
+    resetSnapshotMemo();
+    const fromD1 = await walk({ ...base, PUBLIC_STATS_DB: db }, limit);
+    // No database binding at all: any D1 read would fail the request.
+    const fromSnapshot = await walk({ ...base, LIVE_JOBS_SNAPSHOT: kv }, limit);
+    assert.ok(fromD1.every(page => page.source === 'd1'));
+    assert.ok(fromSnapshot.every(page => page.source === 'snapshot'));
+    assert.equal(JSON.stringify(fromSnapshot.map(page => page.body)), JSON.stringify(fromD1.map(page => page.body)), 'limit=' + limit);
+    const jobs = fromD1.flatMap(page => page.body.jobs);
+    assert.equal(jobs.length, 37);
+    assert.equal(new Set(jobs.map(job => job.jobId)).size, 37);
+    assert.deepEqual([...new Set(jobs.map(job => job.publishedAt ?? null))].sort(),
+      [null, '2026-08-10T00:00:00.000Z', '2026-12-18T00:00:00.000Z'].sort(), 'malformed dates give no publication day on either path');
+  }
+  // The legacy order and /v1/jobs/live never show the publication day.
+  resetSnapshotMemo();
+  const live = await (await worker.fetch(new Request('https://publication.example.com/v1/jobs/live?limit=100'), { ...base, LIVE_JOBS_SNAPSHOT: kv })).json();
+  assert.equal(live.jobs.length, 37);
+  assert.ok(live.jobs.every(job => !('publishedAt' in job) && !('published_day' in job)));
+
+  // A snapshot older than 45 minutes is ignored: D1 serves the page, and without D1 the order fails rather than show an old list.
+  const entry = store.get(SNAPSHOT_KEY);
+  const old = JSON.parse(entry.value);
+  old.builtAt = new Date(Date.now() - 50 * 60 * 1000).toISOString();
+  store.set(SNAPSHOT_KEY, { value: JSON.stringify(old), metadata: { builtAt: old.builtAt } });
+  resetSnapshotMemo();
+  assert.ok((await walk({ ...base, PUBLIC_STATS_DB: db, LIVE_JOBS_SNAPSHOT: kv }, 100)).every(page => page.source === 'd1'));
+  resetSnapshotMemo();
+  const failed = await worker.fetch(new Request('https://publication.example.com/v1/jobs?limit=5', { headers: { 'x-job-order': 'publication' } }),
+    { ...base, LIVE_JOBS_SNAPSHOT: kv });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('x-last-good'), null);
+  resetSnapshotMemo();
 });

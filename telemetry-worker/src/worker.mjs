@@ -20,7 +20,13 @@ import {
   runJobLivenessSweep,
 } from './job-liveness.mjs';
 import { clientVersionDecision, upgradeRequiredBody } from './client-version.mjs';
-import { maybeWriteSnapshot, pageSnapshot, readSnapshot } from './live-jobs-snapshot.mjs';
+import {
+  maybeWriteSnapshot,
+  pagePublicationSnapshot,
+  pageSnapshot,
+  publicationSnapshotServable,
+  readSnapshot,
+} from './live-jobs-snapshot.mjs';
 
 const LIVE_JOBS_CACHE_SECONDS = 5 * 60;
 const lastGoodJobResponses = new Map();
@@ -61,22 +67,30 @@ function unbase64url(value) {
   return Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
 }
 
+// v1 cursors seek the legacy order by last sighting; v2 cursors (publication order, #445)
+// seek by the day a job became available. Each order refuses the other's cursor.
 function jobCursor(value, byPublication = false) {
   if (value == null) return null;
   if (typeof value !== 'string' || !value || value.length > 1024) throw new Error('Invalid job cursor.');
   let decoded;
   try { decoded = JSON.parse(decoder.decode(unbase64url(value))); } catch { throw new Error('Invalid job cursor.'); }
-  if (!decoded || Array.isArray(decoded) || typeof decoded !== 'object' || Object.keys(decoded).sort().join(',') !== 'jobId,lastSeenAt,v') throw new Error('Invalid job cursor.');
-  if (decoded.v !== (byPublication ? 2 : 1) || !/^community-job-[0-9a-f]{16}$/.test(decoded.jobId) || typeof decoded.lastSeenAt !== 'string' || Number.isNaN(Date.parse(decoded.lastSeenAt))) throw new Error('Invalid job cursor.');
-  return { jobId: decoded.jobId, lastSeenAt: decoded.lastSeenAt };
+  const timeKey = byPublication ? 'availableAt' : 'lastSeenAt';
+  if (!decoded || Array.isArray(decoded) || typeof decoded !== 'object' || Object.keys(decoded).sort().join(',') !== ['jobId', timeKey, 'v'].sort().join(',')) throw new Error('Invalid job cursor.');
+  if (decoded.v !== (byPublication ? 2 : 1) || !/^community-job-[0-9a-f]{16}$/.test(decoded.jobId) || typeof decoded[timeKey] !== 'string' || Number.isNaN(Date.parse(decoded[timeKey]))) throw new Error('Invalid job cursor.');
+  return { jobId: decoded.jobId, [timeKey]: decoded[timeKey] };
 }
 
 function encodeJobCursor(job, byPublication = false) {
-  // v2 uses the same opaque tuple but its time key is the day a job became available.
-  const lastSeenAt = byPublication && job.publishedAt > job.firstSeenAt ? job.publishedAt
-    : byPublication ? job.firstSeenAt : job.lastSeenAt;
-  return base64url(encoder.encode(JSON.stringify({ v: byPublication ? 2 : 1, lastSeenAt, jobId: job.jobId })));
+  if (!byPublication) return base64url(encoder.encode(JSON.stringify({ v: 1, lastSeenAt: job.lastSeenAt, jobId: job.jobId })));
+  const availableAt = job.publishedAt > job.firstSeenAt ? job.publishedAt : job.firstSeenAt;
+  return base64url(encoder.encode(JSON.stringify({ v: 2, availableAt, jobId: job.jobId })));
 }
+
+// Moderation writes ISO UTC timestamps. Ignore malformed values and expose day precision only.
+// Shared by the D1 publication query and the KV snapshot so both agree on every value.
+const PUBLICATION_DAY_SQL = `CASE WHEN jobs.published_at GLOB '????-??-??T*Z'
+        AND date(jobs.published_at, '+0 days') = substr(jobs.published_at, 1, 10)
+        THEN substr(jobs.published_at, 1, 10) || 'T00:00:00.000Z' END`;
 
 async function signingKey(secret) {
   if (typeof secret !== 'string' || secret.length < 24) throw new Error('Signing secret is not configured.');
@@ -534,10 +548,8 @@ function jobStore(env) {
     },
     async list({ limit, cursor, byPublication = false }) {
       // Only the opt-in query sorts by public availability. Keep the indexed legacy query intact.
-      // Moderation writes ISO UTC timestamps. Ignore malformed values and expose day precision only.
-      const publication = `CASE WHEN jobs.published_at GLOB '????-??-??T*Z'
-        AND date(jobs.published_at, '+0 days') = substr(jobs.published_at, 1, 10)
-        THEN substr(jobs.published_at, 1, 10) || 'T00:00:00.000Z' END`;
+      // This sort cannot use an index, so it runs only when no fresh KV snapshot can serve it.
+      const publication = PUBLICATION_DAY_SQL;
       const sortKey = byPublication ? `max(jobs.first_seen_at, coalesce(${publication}, jobs.first_seen_at))` : 'jobs.last_seen_at';
       const result = await database.prepare(`
         SELECT jobs.job_id, jobs.canonical_url, jobs.company, jobs.role, jobs.application_channel,
@@ -549,7 +561,7 @@ function jobStore(env) {
           ${cursor ? `AND (${sortKey}, jobs.job_id) < (?, ?)` : ''}
         ORDER BY ${sortKey} DESC, jobs.job_id DESC
         LIMIT ?
-      `).bind(...(cursor ? [cursor.lastSeenAt, cursor.jobId] : []), limit + 1).all();
+      `).bind(...(cursor ? [byPublication ? cursor.availableAt : cursor.lastSeenAt, cursor.jobId] : []), limit + 1).all();
       const jobs = (result.results ?? []).map((row) => ({
         ...mapLegacyJob(row),
         ...(byPublication && row.published_day ? { publishedAt: row.published_day } : {}),
@@ -585,7 +597,7 @@ function jobStore(env) {
                jobs.discovery_source, jobs.provider_url, jobs.first_seen_at, jobs.last_seen_at,
                jobs.liveness_status,
                jobs.last_checked_at, jobs.closed_at,
-               jobs.contribution_count
+               jobs.contribution_count, ${PUBLICATION_DAY_SQL} AS published_day
         FROM community_jobs AS jobs
         WHERE jobs.publication_status = 'published'
           AND jobs.review_status = 'maintainer-reviewed'
@@ -803,6 +815,17 @@ async function listJobs(request, env) {
   if (!await allowed(env.SOURCE_READ_RATE_LIMITER, await publicReadKey(request, env.SIGNING_SECRET, 'jobs'))) return response({ error: 'rate_limited' }, 429);
   let query;
   try { query = await parseJobListQuery(request); } catch { return response({ error: 'invalid_job_query' }, 400); }
+  if (query.byPublication) {
+    // The cron-built snapshot serves this order without a D1 read; a stale one is never used.
+    const now = Date.now();
+    const snapshot = await readSnapshot(env.LIVE_JOBS_SNAPSHOT, now);
+    if (publicationSnapshotServable(snapshot, now)) {
+      const page = pagePublicationSnapshot(snapshot, query);
+      const output = jobListResponse(page.jobs, page.hasMore, true);
+      output.headers.set('x-jobs-source', 'snapshot');
+      return output;
+    }
+  }
   let result;
   try {
     result = await jobStore(env).list(query);
@@ -825,7 +848,11 @@ async function listJobs(request, env) {
     return response({ error: 'jobs_unavailable' }, 503);
   }
   // Outside the D1 try (#436): only a D1 failure may turn into a fallback.
-  if (query.byPublication) return jobListResponse(result.jobs, result.hasMore, true);
+  if (query.byPublication) {
+    const output = jobListResponse(result.jobs, result.hasMore, true);
+    output.headers.set('x-jobs-source', 'd1');
+    return output;
+  }
   const output = jobListResponse(result.jobs, result.hasMore);
   try { await rememberJobResponse(request, output); } catch { /* The page is still good. */ }
   return output;
