@@ -424,6 +424,9 @@ Page snapshot fields:
   submitClickedAfterApproval? (Workday: true only after the candidate's "submit"),
   answersInjected?, narrativeFields?[]
 
+Keep line breaks in pageText (innerText) or send visibleTexts as separate labels.
+Do not flatten the page into one line.
+
 Exit codes:
   0  submitted_confirmed
  10  still_blocked / submit_unavailable / workday stop_before_submit (waiting for an explicit "submit")

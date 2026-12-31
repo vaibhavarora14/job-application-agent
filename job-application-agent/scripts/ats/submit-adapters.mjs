@@ -286,7 +286,8 @@ export function detectAbsoluteBlockers(snapshot = {}, options = {}) {
   const blockers = new Set();
   // Site chrome that only looks like a blocker (Workable's "Log in / Sign up"
   // header) is removed first, so it never pauses or blocks a resume (#407).
-  const chrome = resolveAtsAdapter(String(snapshot.pageUrl ?? "")).chromeTextPatterns ?? [];
+  const adapter = resolveAtsAdapter(String(snapshot.pageUrl ?? ""));
+  const chrome = adapter.chromeTextPatterns ?? [];
   const haystack = chrome.reduce(
     (text, re) => text.replace(re, " "),
     [
@@ -294,6 +295,13 @@ export function detectAbsoluteBlockers(snapshot = {}, options = {}) {
       ...(Array.isArray(snapshot.visibleTexts) ? snapshot.visibleTexts : []),
     ].join("\n"),
   );
+
+  // A Workable login dialog can share the header's wording. Match control labels,
+  // not mentions of passwords in the job description.
+  if (mode === "resume" && adapter.id === "workable"
+    && /^[ \t]*(?:password:?|continue with (?:google|linkedin|email))[ \t]*$/im.test(haystack)) {
+    blockers.add("authentication");
+  }
 
   // On resume, prefer active challenge signals — static legal/"why us" copy often
   // remains visible after the candidate already acted in the live panel.
