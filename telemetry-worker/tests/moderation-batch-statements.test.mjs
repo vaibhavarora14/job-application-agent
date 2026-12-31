@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createMemoryD1, hasNodeSqlite } from './d1-mock.mjs';
@@ -16,10 +17,11 @@ async function batchStatements() {
   const guide = (await readFile(guidePath, 'utf8')).replace(/\r\n/g, '\n'); // Windows checkouts use CRLF
   const start = guide.indexOf('## Review the backlog in batches (#451)');
   assert.ok(start >= 0, 'guide has the #451 batch section');
-  const section = guide.slice(start);
+  const end = guide.indexOf('\n## ', start + 1);
+  const section = guide.slice(start, end < 0 ? undefined : end);
   const statements = {};
   for (const match of section.matchAll(/^### (.+)\n(?:(?!^#)[\s\S])*?```sql\n([\s\S]*?)```/gm)) statements[match[1].trim()] = match[2];
-  for (const name of ['Publish the approved jobs', 'Reject the jobs that failed a rule', 'Check which jobs changed', 'Undo a batch', 'Set a wrongly rejected job back to waiting']) {
+  for (const name of ['Save the batch time', 'Publish the approved jobs', 'Reject the jobs that failed a rule', 'Check which jobs changed', 'Undo a batch', 'Set a wrongly rejected job back to waiting']) {
     assert.ok(statements[name], `guide has a statement under "${name}"`);
   }
   return statements;
@@ -62,6 +64,14 @@ const state = (db) => Object.fromEntries(db.database.prepare(`
 const returned = (db, statement) => db.database.prepare(statement).all().map((row) => row.job_id.slice(-1)).sort();
 const count = (db) => db.database.prepare('SELECT COUNT(*) AS n FROM community_jobs').get().n;
 const job = (n) => `community-job-000000000000000${n}`;
+const batchTime = (db, sql) => db.database.prepare(sql['Save the batch time']).get().batch_time;
+const FINISH_EXAMPLE = "'2027-01-05T10:30:00.000Z'";
+const undoWith = (sql, finish, ids) => {
+  assert.ok(sql['Undo a batch'].includes(FINISH_EXAMPLE), 'undo carries the batch finish time');
+  let statement = sql['Undo a batch'].replace(FINISH_EXAMPLE, `'${finish}'`);
+  if (ids) statement = statement.replace(`'${job(1)}', '${job(2)}'`, ids.map((n) => `'${job(n)}'`).join(', '));
+  return statement;
+};
 
 sqliteTest('batch publish changes only checked, still-waiting jobs, returns them and never backdates published_at', async () => {
   const sql = await batchStatements();
@@ -105,35 +115,75 @@ sqliteTest('batch reject changes only waiting jobs; a job published meanwhile st
   seed(db2, { [job(3)]: { status: 'published', publishedAt: '2026-12-22T10:00:00.000Z' } });
   assert.deepEqual(returned(db2, sql['Reject the jobs that failed a rule']), []);
   assert.equal(state(db2)[3].publication_status, 'published');
+
+  for (const [field, value] of [['url', 'https://jobs.lever.co/example/00000000-0000-4000-8000-0000000000ff'], ['provider', 'https://jobs.lever.co/other'], ['company', 'Renamed After Check'], ['role', 'Staff Engineer']]) {
+    const changed = await freshDb();
+    seed(changed, { [job(3)]: { [field]: value } });
+    assert.deepEqual(returned(changed, sql['Reject the jobs that failed a rule']), [], `a job whose ${field} changed after the check is not rejected`);
+    assert.equal(state(changed)[3].publication_status, 'pending');
+  }
 });
 
 sqliteTest('undo sets only the saved published jobs back to rejected; recheck sets a rejected job waiting and clears its open-check', async () => {
   const sql = await batchStatements();
   const db = await freshDb();
   seed(db, { [job(4)]: { status: 'published', publishedAt: '2026-12-10T00:00:00.000Z' } });
+  const started = batchTime(db, sql);
   const published = returned(db, sql['Publish the approved jobs']);
+  const finished = batchTime(db, sql);
   assert.deepEqual(published, ['1', '2'], 'the saved list is what the statement returned');
   db.database.prepare(sql['Reject the jobs that failed a rule']).all();
-  assert.deepEqual(db.database.prepare(sql['Check which jobs changed']).all().map((row) => row.publication_status), ['published', 'published']);
-  db.database.prepare(`UPDATE community_jobs SET liveness_status = 'closed', last_checked_at = '2026-12-31T00:00:00.000Z', closed_at = '2026-12-31T00:00:00.000Z' WHERE job_id IN ('${job(1)}', '${job(3)}')`).run();
-  const publishedAt = state(db)[1].published_at;
+  const checked = db.database.prepare(sql['Check which jobs changed']).all();
+  assert.deepEqual(checked.map((row) => row.publication_status), ['published', 'published']);
+  assert.ok(checked.every((row) => row.reviewed_at >= started && row.reviewed_at <= finished), 'reviewed_at shows this batch changed them');
+  db.database.prepare(`UPDATE community_jobs SET liveness_status = 'closed', last_checked_at = '2026-12-31T00:00:00.000Z', closed_at = '2026-12-31T00:00:00.000Z', published_at = '2026-12-05T00:00:00.000Z' WHERE job_id IN ('${job(1)}', '${job(3)}')`).run();
 
-  assert.deepEqual(returned(db, sql['Undo a batch']), ['1', '2']);
+  assert.deepEqual(returned(db, undoWith(sql, finished)), ['1', '2']);
   let rows = state(db);
   assert.equal(rows[1].publication_status, 'rejected');
   assert.equal(rows[2].publication_status, 'rejected');
-  assert.equal(rows[1].published_at, publishedAt, 'history kept');
+  assert.equal(rows[1].published_at, '2026-12-05T00:00:00.000Z', 'history kept');
   assert.equal(rows[3].publication_status, 'rejected', 'the batch rejection stays rejected');
   assert.equal(rows[4].publication_status, 'published', 'a published job outside the saved list is not touched');
 
-  assert.equal(db.database.prepare(sql['Set a wrongly rejected job back to waiting']).run().changes, 1);
+  assert.deepEqual(returned(db, sql['Set a wrongly rejected job back to waiting']), ['3']);
   rows = state(db);
   assert.equal(rows[3].publication_status, 'pending');
   assert.equal(rows[3].review_status, 'unreviewed');
   assert.equal(rows[3].liveness_status, 'unknown');
   assert.equal(rows[3].last_checked_at, null);
   assert.equal(rows[3].closed_at, null);
+  assert.equal(rows[3].published_at, '2026-12-05T00:00:00.000Z', 'published_at kept as history');
   assert.ok(rows[3].rejected_at, 'rejected_at kept as history');
-  assert.equal(db.database.prepare(sql['Set a wrongly rejected job back to waiting']).run().changes, 0, 'only a rejected job changes');
+  assert.deepEqual(returned(db, sql['Set a wrongly rejected job back to waiting']), [], 'only a rejected job changes');
   assert.equal(count(db), 4, 'nothing deleted');
+});
+
+sqliteTest('undo and Reject 42 never reject a waiting job', async () => {
+  const sql = await batchStatements();
+  const db = await freshDb();
+  seed(db);
+  returned(db, sql['Publish the approved jobs']);
+  const finished = batchTime(db, sql);
+  db.database.prepare(`UPDATE community_jobs SET publication_status = 'pending' WHERE job_id = '${job(2)}'`).run();
+  assert.deepEqual(returned(db, undoWith(sql, finished)), ['1']);
+  assert.equal(state(db)[2].publication_status, 'pending');
+  assert.deepEqual(returned(db, undoWith(sql, finished, [2])), [], 'Reject 42 on a waiting job changes nothing');
+});
+
+sqliteTest('undoing an older batch leaves a job that a later batch published again', async () => {
+  const sql = await batchStatements();
+  const db = await freshDb();
+  seed(db);
+  assert.deepEqual(returned(db, sql['Publish the approved jobs']), ['1', '2']);
+  const batch1Finished = batchTime(db, sql);
+  await sleep(5);
+  assert.deepEqual(returned(db, undoWith(sql, batch1Finished, [1])), ['1'], 'Reject 42 takes job 1 back');
+  const recheck = sql['Set a wrongly rejected job back to waiting'].replace(job(3), job(1));
+  assert.deepEqual(returned(db, recheck), ['1']);
+  assert.deepEqual(returned(db, sql['Publish the approved jobs']), ['1'], 'a later batch publishes job 1 again');
+
+  assert.deepEqual(returned(db, undoWith(sql, batch1Finished)), ['2'], 'undo batch 1 changes only its own still-published job');
+  assert.equal(state(db)[1].publication_status, 'published');
+  assert.equal(state(db)[2].publication_status, 'rejected');
 });

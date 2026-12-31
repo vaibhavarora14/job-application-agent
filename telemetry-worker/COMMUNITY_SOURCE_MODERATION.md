@@ -150,10 +150,17 @@ Rules for every statement below:
 - Each job in the list carries the link, provider URL, company and role that were checked. A job whose link, provider URL, company, role or state changed after the check is skipped, never overwritten.
 - The job text comes from anonymous reports and can contain `'`, `"`, `$` or backticks. In each value write every `'` twice (`Domino''s`). Save each statement in its own file and run it with `--json --command "$(cat batch-1-publish-1.sql)"`. Never paste a statement or a value straight into the quoted command: the shell would run what is inside `$(…)` or backticks on your machine.
 - The publishing and rejecting statements end with `RETURNING job_id`, so the `--json` output lists the jobs that each one changed. Save the job IDs that the publishing statements return: that list, not the approved list, is the batch's published list, and the undo uses only it. An approved job that was not returned was skipped.
-- If a statement fails or stops answering, do not run it again straight away. First list its jobs with "Check which jobs changed" below, add those already published to the saved list, and run the statement only for the rest.
+- Save the database time with "Save the batch time" below twice: just before the batch's first statement (its start time) and just after its last publishing statement (its finish time). Keep both with the saved list.
+- If a statement fails or stops answering, do not run it again straight away. First list its jobs with "Check which jobs changed" below. Add to the saved list only the jobs that are `published` with a `reviewed_at` at or after the batch's start time, and run the statement only for the rest. A job published before the batch started belongs to an earlier batch and stays off this list.
 - Only use a check that is at most 2 days old. Otherwise check the batch again.
-- Never backdate `published_at`. It must be the moment a job became public, because the new-jobs line at session start (#445) counts jobs by that day.
+- Never backdate `published_at`. It must be the moment a job first became public, never earlier, because the new-jobs line at session start (#445) counts jobs by that day.
 - Nothing is deleted. Every change can be reversed with the statements at the end.
+
+### Save the batch time
+
+```sql
+SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS batch_time;
+```
 
 ### Publish the approved jobs
 
@@ -202,21 +209,21 @@ WHERE publication_status = 'pending'
 RETURNING job_id;
 ```
 
-Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs.
+Then confirm that the feed serves every job in the batch (see "Correct a job link during review" above). A job appears on the site job board only after the automatic open-check has confirmed it. The check takes 5 jobs every 5 minutes, and the board's list and caches add up to about an hour, so allow 5 to 6 hours for 300 jobs. If the feed refuses any published job, no further batch starts until that job is fixed (`Reject 42`) or the batch is undone.
 
 ### Check which jobs changed
 
-Use this after a statement failed or stopped answering, and before continuing a batch. List the jobs of that statement.
+Use this after a statement failed or stopped answering, and before continuing a batch. List the jobs of that statement. A job published again keeps its first `published_at`, so use `reviewed_at` to tell which jobs this batch changed.
 
 ```sql
-SELECT job_id, publication_status, published_at, rejected_at
+SELECT job_id, publication_status, reviewed_at, published_at, rejected_at
 FROM community_jobs
 WHERE job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002');
 ```
 
 ### Undo a batch
 
-This uses the saved list of job IDs that the publishing statements returned, never the approved list. A job that was skipped, or that a later batch published, is therefore not touched. Only jobs that are still published change. The batch's rejected jobs stay rejected.
+This uses the saved list of job IDs that the publishing statements returned, never the approved list, and the batch's saved finish time in place of `2027-01-05T10:30:00.000Z`. Only jobs that are still published and have not been reviewed since the batch finished change. A job that was skipped is not on the list. A job that was later rejected, set back to waiting and published again by a later batch has a newer `reviewed_at`, so it is not touched. The batch's rejected jobs stay rejected.
 
 ```sql
 UPDATE community_jobs
@@ -225,11 +232,12 @@ SET publication_status = 'rejected',
     rejected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
     reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE publication_status = 'published'
+  AND reviewed_at <= '2027-01-05T10:30:00.000Z'
   AND job_id IN ('community-job-0000000000000001', 'community-job-0000000000000002')
 RETURNING job_id;
 ```
 
-To take back a single published job of a batch (`Reject 42`), run this statement with that one ID. It changes the job only while it is published, so a job that is waiting is never rejected by mistake.
+To take back a single published job of a batch (`Reject 42`), run this statement with that one ID and the batch's finish time. It changes the job only while it is still published by that batch, so a job that is waiting is never rejected by mistake.
 
 ### Set a wrongly rejected job back to waiting
 
@@ -244,7 +252,10 @@ SET publication_status = 'pending',
     closed_at = NULL,
     reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE job_id = 'community-job-0000000000000003'
-  AND publication_status = 'rejected';
+  AND publication_status = 'rejected'
+RETURNING job_id;
 ```
+
+The `--json` output lists the job when it changed. An empty list means the job was not rejected, and nothing changed.
 
 The site job board's list is rebuilt every 30 minutes, so a change shows there within about an hour.
